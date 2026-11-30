@@ -18,11 +18,12 @@ from zoneinfo import ZoneInfo
 from . import config
 from .config import label, log_action, select_boxes
 from .state import latest_checks
-from .transport import run_on, scp_to
+from .transport import run_local, run_on, scp_to
 
 LEASE_KEY = Path(os.environ.get("FLEET_LEASE_KEY", "/etc/iiab/fleet-lease.key"))
 LOCAL_ETC = Path(os.environ.get("FLEET_LEASE_LOCAL_ETC", "/etc/iiab"))     # where a lease lands on the hub itself
 BOX_LEASE, BOX_PUB = "/etc/iiab/fleet-lease.json", "/etc/iiab/fleet-lease.pub"
+AGENT = "/usr/local/sbin/fleet-agent"
 NOTICE_DAYS = 14
 DAYS = {"offline": (90, 30)}           # connectivity -> (lease days, grace days); anything else: 30 and the box's grace_days
 GATE = {"unpaid", "offsite"}           # CRIT findings in the last check that refuse a renewal (without --anyway)
@@ -99,10 +100,13 @@ def deliver(box: dict, doc: dict) -> str:
         LOCAL_ETC.mkdir(parents=True, exist_ok=True)
         (LOCAL_ETC / "fleet-lease.json").write_text(json.dumps(doc, indent=1))
         (LOCAL_ETC / "fleet-lease.pub").write_bytes(pub_path().read_bytes())
+        if Path(AGENT).exists():                        # the hub's own agent reads it at once, as a box's does
+            rc, out, _ = run_local([AGENT, "lease"])
+            return "installed on this hub; " + (out.strip()[-200:] or f"agent rc={rc}")
         return "installed on this hub"
     scp_to(box, p, BOX_LEASE, "0644")
     scp_to(box, pub_path(), BOX_PUB, "0644")
-    rc, out = run_on(box, "test -x /usr/local/sbin/fleet-agent && /usr/local/sbin/fleet-agent lease || echo 'no agent on this box: fleet lease deploy'", timeout=120)
+    rc, out = run_on(box, f"test -x {AGENT} && {AGENT} lease || echo 'no agent on this box: fleet lease deploy'", timeout=120)
     return out.strip()[-300:] or f"rc={rc}"
 
 
@@ -111,15 +115,76 @@ def gate(box: dict, inv: dict) -> list[str]:
     return [f["message"] for f in last.get("findings", []) if f["level"] == "CRIT" and f["code"] in GATE]
 
 
+class Blocked(SystemExit):
+    """A box that does not meet its obligations: the renewal is refused (an exit for one box, a line for a loop)."""
+
+
 def issue(box: dict, inv: dict, days: int | None, grace: int | None, ladder: bool | None, anyway: bool, expires: dt.date | None = None) -> dict:
     blocked = [] if anyway else gate(box, inv)
     if blocked:
-        sys.exit(f"fleet: {label(box)} does not meet its obligations: " + "; ".join(blocked) + "\n  (renew anyway with --anyway)")
+        raise Blocked(f"fleet: {label(box)} does not meet its obligations: " + "; ".join(blocked) + "\n  (renew anyway with --anyway)")
     d_days, d_grace = DAYS.get(box["connectivity"], (30, int(box.get("grace_days") or 15)))
     today = today_for(box)
     lease = {"v": 1, "box": box["id"], "issued": today.isoformat(), "expires": (expires or today + dt.timedelta(days=days or d_days)).isoformat(),
              "grace_days": d_grace if grace is None else grace, "ladder": (box["owner"] != "self") if ladder is None else ladder}
+    # who to call: the provider block at the top of the inventory travels inside the signed lease,
+    # so the notice on the box (and a lease handed over by hand) names the right person
+    prov = inv.get("provider") or {}
+    for k in ("name", "contact"):
+        if prov.get(k):
+            lease["provider" if k == "name" else k] = str(prov[k]).strip()
     return sign(lease)
+
+
+def due(box: dict) -> tuple[dict | None, str, int]:
+    """The stored lease of a box and its state today: (document or None, state, days left)."""
+    doc = stored(box["id"])
+    if not doc:
+        return None, "none", 0
+    st, left = lease_state(doc["lease"], today_for(box))
+    return doc, st, left
+
+
+def renew(box: dict, inv: dict, days: int | None, anyway: bool) -> tuple[str, bool]:
+    """Renew one box's lease with the ladder and grace of the one it holds. The line says what
+    happened; the flag whether a lease went out. A box the obligations block gets a line, not
+    an exit, so a loop over the fleet goes on."""
+    doc, st, left = due(box)
+    if not doc:
+        return f"{label(box)}: no lease issued yet (fleet lease issue {box['id']})", False
+    try:
+        new = issue(box, inv, days, int(doc["lease"]["grace_days"]), bool(doc["lease"]["ladder"]), anyway)
+    except Blocked as e:
+        return f"{label(box)}: NOT renewed, {str(e).split('does not meet its obligations: ', 1)[-1].splitlines()[0]}", False
+    le = new["lease"]
+    log_action(f"lease renew {box['id']} was={st}({left:+d}d) expires={le['expires']} grace={le['grace_days']} ladder={le['ladder']} anyway={anyway}")
+    return f"{label(box)}: renewed to {le['expires']} (was {st}, {left:+d} d); " + deliver(box, new).splitlines()[0], True
+
+
+def renew_due(inv: dict, boxes: list[dict] | None = None, days: int | None = None, anyway: bool = False) -> list[str]:
+    """Renew every lease that is inside its notice or beyond (the nightly check with
+    `auto_renew: true` in the inventory; `fleet lease renew --all`). One line per box touched."""
+    out = []
+    for b in boxes or sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
+        doc, st, _ = due(b)
+        if doc and st != "valid" and b.get("status") not in ("suspended", "offboarded"):
+            out.append(renew(b, inv, days, anyway)[0])
+    return out
+
+
+def digest_lines(inv: dict) -> list[str]:
+    """What the digest says about the leases: nothing while every lease is valid; otherwise one
+    line naming the boxes inside their notice (with the days left) and the expired ones."""
+    rows = []
+    for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
+        doc, st, left = due(b)
+        if doc and st != "valid":
+            what = {"notice": f"ends {doc['lease']['expires']} ({left} d)", "restricted": f"EXPIRED {doc['lease']['expires']}, paused",
+                    "readonly": f"EXPIRED {doc['lease']['expires']}, suspended"}[st]
+            rows.append(f"{label(b)} {what}")
+    if not rows:
+        return []
+    return [f"Leases: {'; '.join(rows)}" + ("" if inv.get("auto_renew") else " · fleet lease renew --all")]
 
 
 def cmd_lease(a, inv):
@@ -145,6 +210,13 @@ def cmd_lease(a, inv):
             st, left = lease_state(le, today_for(b))
             print(f"{b['id']:<8} {b['alias']:<17} {le['issued']:<11} {le['expires']:<11} {le['grace_days']:<6} {str(le['ladder']).lower():<7} {st} ({left:+d} d)")
         return 0
+    if a.action == "renew":
+        if not a.ids and not a.all:
+            sys.exit("fleet: name the box(es), or --all for every lease inside its notice or beyond")
+        lines = ([renew(b, inv, a.days, a.anyway)[0] for b in select_boxes(inv, a.ids, False)] if a.ids
+                 else renew_due(inv, None, a.days, a.anyway) or ["nothing due: every lease is valid (fleet lease status)"])
+        print("\n".join(lines))
+        return 1 if any("NOT renewed" in line for line in lines) else 0
     box = select_boxes(inv, [a.id], False)[0]
     if a.action == "show":
         doc = stored(box["id"])

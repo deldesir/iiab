@@ -302,7 +302,11 @@ def judge_lease(raw: dict, f) -> None:
     state, expires = parts[0], parts[1] if len(parts) > 1 else "?"
     enforced, clock = (parts[2] if len(parts) > 2 else "-"), (parts[3] if len(parts) > 3 else "ok")
     if state == "notice":
-        f("WARN", "lease", f"lease ends {expires}: renew (fleet lease issue) or the ladder starts")
+        try:
+            left = f" ({(dt.date.fromisoformat(expires) - dt.date.today()).days} d)"
+        except ValueError:
+            left = ""
+        f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
     elif state == "restricted":
         f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" else " (not enforced on the box)"))
     elif state == "readonly":
@@ -389,14 +393,22 @@ def fmt_age(h) -> str:
     return f"{h:.0f}h" if h < 48 else f"{h / 24:.1f}d"
 
 
-def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None = None) -> str:
-    """The digest text: the counts, the release, one line per box with its findings. hub_notes
-    are lines about the hub itself (the tool's copies drifted), printed before the boxes."""
+def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None = None, lease_notes: list[str] | None = None) -> str:
+    """The digest text: the counts, the release, the leases that need attention, one line per box
+    with its findings. hub_notes are lines about the hub itself (the tool's copies drifted),
+    lease_notes what the nightly renewal did; both printed before the boxes. A lease inside its
+    notice or expired is also counted in the first line, the mail's subject."""
+    from .lease import digest_lines
     tz = ZoneInfo(inv["defaults"].get("timezone") or "UTC")
     now = dt.datetime.now(tz).strftime("%a %d %b %H:%M")
     counts = {s: sum(1 for c in checks.values() if c.get("status") == s) for s in ("OK", "WARN", "STALE", "CRIT")}
-    lines = [f"Fleet {now}: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.items() if v) + f" of {len(inv['boxes'])}",
+    leases = digest_lines(inv)
+    n_due = leases[0].count("; ") + 1 if leases else 0
+    lines = [f"Fleet {now}: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.items() if v) + f" of {len(inv['boxes'])}"
+             + (f"; {n_due} lease{'s' if n_due > 1 else ''} to renew" if n_due else ""),
              f"Release: {inv.get('current_release') or 'none'}"]
+    lines += leases
+    lines += [f"    · {n}" for n in (lease_notes or [])]
     lines += [f"    · WARN: {n}" for n in (hub_notes or [])]
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
         c = checks.get(b["id"])
@@ -473,8 +485,14 @@ def cmd_check(a, inv):
         hub_notes.append("hub: the installed fleet tool differs from the repository (" + ", ".join(drift[:4])
                          + (", …" if len(drift) > 4 else "") + "): run scripts/fleet-install/install-fleet.sh")
         print(f"   {state('WARN', 5)} {hub_notes[-1]}")
+    lease_notes = []
+    if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
+        from .lease import renew_due
+        lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+        for line in lease_notes:
+            print(f"   {state('WARN' if 'NOT renewed' in line else 'INFO', 5)} {line}")
     all_checks = latest_checks(inv)
-    (STATE / "latest-digest.txt").write_text(build_digest(inv, all_checks, hub_notes) + "\n")
+    (STATE / "latest-digest.txt").write_text(build_digest(inv, all_checks, hub_notes, lease_notes) + "\n")
     os.chmod(STATE / "latest-digest.txt", 0o644)
     if not a.no_push:
         push(inv, quiet=True)
