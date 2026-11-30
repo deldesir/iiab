@@ -14,7 +14,7 @@ set -euo pipefail
 STAMP=$(date +%Y%m%d-%H%M%S); OUT=${1:-/library/backups/control-plane-export-$STAMP.tar.gpg}
 B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passphrase
 [ -s "$PASS" ] || { echo "missing $PASS"; exit 2; }
-T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T" "$OUT.part"' EXIT
 mkdir -p "$T/etc/iiab" "$T/var/lib" "$T/site" "$T/app" "$T/semaphore" "$T/nginx" "$T/kuma"
 for f in fleet.yml fleet.conf fleet-catalog.yml second-brain-offsite.conf fleet-backup.conf fleet-backup.passphrase fleet-hub-watchdog.conf fleet-lease.key fleet-lease.pub; do
   [ -e /etc/iiab/$f ] && cp -a /etc/iiab/$f "$T/etc/iiab/"
@@ -68,7 +68,12 @@ snipeit/: Snipe-IT database dump + files.tar (.env, storage/app, public/uploads)
 erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by hand: bench --site <site> restore erp/<site>/<db>.sql.gz --with-public-files ... --with-private-files ...
 import with: import-control-plane.sh $OUT
 M
-tar -C "$T" -cf - . | gpg --batch --yes --quiet --symmetric --cipher-algo AES256 --passphrase-file "$PASS" > "$OUT"
-chmod 0600 "$OUT"
+# Written beside its final name and read back to its end before it takes that name: the mailer and
+# the retention below only ever see whole bundles (a full disk used to leave a cut-short file as
+# the newest "backup", and push a good one out of the seven kept).
+( umask 077; tar -C "$T" -cf - . | gpg --batch --yes --quiet --symmetric --cipher-algo AES256 --passphrase-file "$PASS" > "$OUT.part" )
+gpg --batch --quiet --passphrase-file "$PASS" -d "$OUT.part" | tar -tf - | grep -x './MANIFEST.txt' >/dev/null \
+  || { echo "EXPORT-FAILED: the bundle does not read back; the earlier bundles are untouched"; exit 1; }
+chmod 0600 "$OUT.part"; mv -f "$OUT.part" "$OUT"
 ls -t /library/backups/control-plane-export-*.tar.gpg 2>/dev/null | tail -n +$(( ${KEEP:-7} + 1 )) | xargs -r rm -f
 echo "EXPORT-OK $OUT ($(du -h "$OUT" | cut -f1))"

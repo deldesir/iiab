@@ -26,6 +26,11 @@
   include_tasks: install.yml
   when: tailscale_installed is undefined
 
+# Fork: on every run, not only at install, so a box installed earlier loses them too.
+- name: "Take the remote-support ssh keys off root unless 'tailscale_support_keys: True'"
+  include_tasks: support-keys-off.yml
+  when: not (tailscale_support_keys | default(false) | bool)
+
 
 #- include_tasks: enable-or-disable.yml
 

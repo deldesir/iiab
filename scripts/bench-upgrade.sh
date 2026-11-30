@@ -22,8 +22,11 @@
 # services were stopped they are started again: a box serving slightly mixed code
 # is better than a till that is down.
 set -uo pipefail
-B=/home/frappe/frappe-bench
+B=${BENCH:-/home/frappe/frappe-bench}; U=${BENCH_USER:-frappe}   # tests only: another bench and its owner
 SITE=site.local
+# The rollback record and the folder that holds the backup it names (see the backup step).
+REC=${REC:-/root/bench-upgrade.last.env}
+HOLD=${HOLD:-/var/backups/bench-upgrade}
 # Apps: every app the bench has installed (sites/apps.txt), so a box carrying extra apps is
 # covered and one without them is not blocked. APPS=... in the environment overrides.
 APPS=${APPS:-$(tr "\n" " " < $B/sites/apps.txt 2>/dev/null)}
@@ -38,10 +41,17 @@ ALLOW_DISCARD=${ALLOW_DISCARD:-}
 # Release manifest (app=commit). Empty = follow the fork heads.
 MANIFEST=${MANIFEST:-}
 [ -z "$MANIFEST" ] || [ -r "$MANIFEST" ] || { echo "UPGRADE-FAILED: manifest $MANIFEST unreadable"; exit 1; }
-LOG=/root/bench-upgrade-$(date +%F).log
+LOG=${LOG:-/root/bench-upgrade-$(date +%F).log}
 exec >>"$LOG" 2>&1   # plain append: a tee in a process substitution gets killed at unit exit before it flushes the last lines
+# One run at a time on a bench: an upgrade and a rollback together leave one's code over the
+# other's database. (A preflight changes nothing and may read beside a run.)
+LOCK=${LOCK:-/run/lock/bench-release.lock}
+if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
+  exec 9>"$LOCK" || { echo "UPGRADE-FAILED: the lock $LOCK cannot be opened"; exit 1; }
+  flock -n 9 || { echo "UPGRADE-FAILED: another upgrade or rollback is running on this bench. Nothing was touched"; exit 1; }
+fi
 
-asf()  { sudo -u frappe -H bash -lc "cd $B && $*"; }     # login shell: uv/bench live on frappe's PATH
+asf()  { sudo -u "$U" -H bash -lc "cd $B && $*"; }     # login shell: uv/bench live on the bench user's PATH
 # val: a single value from a command run as frappe. Login shells may print banner/blank
 # lines before the command output, so only the last non-empty line is the value.
 val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
@@ -54,23 +64,110 @@ step "pre-state ($(hostname -f 2>/dev/null || hostname))"
 for a in $APPS; do printf '%-9s %s\n' "$a" "$(val "git -C apps/$a log -1 --format='%h %cd' --date=short")"; done
 df -h / | awk 'NR==2{print "disk free:", $4}'; free -m | awk 'NR==2{print "ram avail MB:", $7}'
 
+# Code and the venv must belong to the bench user. One file it cannot write (a root shell that
+# ran the bench's python leaves such bytecode behind) stops the package install half way and
+# leaves the venv without its tools: the site then answers 502 until a person repairs it.
+# Refuse here, before anything is stopped. Logs under logs/ may be root's; these may not.
+foreign=$(find "$B/env" "$B/apps" -xdev ! -user "$U" -print -quit 2>/dev/null)
+if [ -n "$foreign" ]; then
+  n=$(find "$B/env" "$B/apps" -xdev ! -user "$U" 2>/dev/null | wc -l)
+  fail "$n file(s) under env/ or apps/ do not belong to the bench user (first: $foreign). Repair, then run again: find $B/env $B/apps -xdev ! -user $U -exec chown -h $U:$U {} +"
+fi
+echo "ownership: env/ and apps/ belong to the bench user"
+
+# A site whose database holds no tables has nothing to upgrade: a backup of it would be a
+# backup of nothing, and a migrate would build an empty site. (This is what a rollback leaves
+# when it dropped the database and stopped before putting it back.) Read from the database
+# itself, not from a note of an earlier run.
+dbn=$(python3 -c "import json;print(json.load(open('$B/sites/$SITE/site_config.json')).get('db_name',''))" 2>/dev/null)
+if [ -n "$dbn" ] && [ "$(mysql -N -e "select count(*) from information_schema.tables where table_schema='$dbn'" 2>/dev/null | awk 'NF{l=$1} END{print l}')" = 0 ]; then
+  fail "the site's database ($dbn) holds no tables, so there is nothing to upgrade. If a rollback dropped it and stopped, run that rollback again (it says what it needs). Nothing was touched"
+fi
+# A rollback with a restore that began and did not end: the code and the database may not
+# belong together, and the database may be a piece of one. An upgrade over that would record
+# the mixture as a place to return to. The way out destroys nothing unasked: that rollback, run
+# again, holds what is in the database before it replaces anything.
+if [ -r "$REC" ] && grep -q '^ROLLBACK_STARTED=' "$REC" && ! grep -q '^ROLLED_BACK=' "$REC"; then
+  fail "a rollback with a restore began here ($(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1)) and did not end. Run that rollback again first. Nothing was touched"
+fi
+
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
 if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   step "backup (db + files)"
+  declare -A was=()
+  for f in "$B/sites/$SITE/private/backups"/*; do was["$f"]=1; done
   asf "bench --site $SITE backup --with-files" || fail "backup"
   # Record what this upgrade starts from, for bench-rollback.sh: the backup just taken and
   # the commit each app runs now. Written before anything changes.
-  bk=$B/sites/$SITE/private/backups
+  bk=$B/sites/$SITE/private/backups; stamp=$(date +%Y%m%dT%H%M%S)
+  # this run's own set: the files the backup wrote now, not the newest by date in the folder
+  db=""; pub=""; priv=""
+  for f in "$bk"/*; do
+    [ -e "$f" ] && [ -z "${was[$f]:-}" ] || continue
+    case "$f" in
+      *-database*.sql.gz) db=$f;;
+      *-private-files*.tar) priv=$f;;
+      *-files*.tar) pub=$f;;
+    esac
+  done
+  [ -s "$db" ] || fail "backup: no database dump under $bk"
+  [[ "$db" == *-enc.* ]] || gzip -t "$db" 2>/dev/null || fail "backup: $db does not read to its end"
+  # Frappe deletes its own backups after a day and keeps three sets, so by the afternoon after
+  # a night upgrade the set recorded here would be gone. Hold it where Frappe does not look
+  # (a hard link costs no disk; a copy when the folder sits on another filesystem).
+  hold=$HOLD/$stamp; install -d -m 0700 "$HOLD" "$hold" || fail "backup: cannot create $hold"
+  for f in "$db" "$pub" "$priv"; do
+    [ -n "$f" ] || continue
+    ln "$f" "$hold/" 2>/dev/null || cp -a "$f" "$hold/" || fail "backup: cannot hold $f for the rollback"
+  done
+  db=$hold/$(basename "$db"); [ -n "$pub" ] && pub=$hold/$(basename "$pub"); [ -n "$priv" ] && priv=$hold/$(basename "$priv")
+  heads=$(for a in $APPS; do printf '%s=%s ' "$a" "$(val "git -C apps/$a rev-parse HEAD")"; done)
+  # The record of this run: where it starts and what it holds. It is written once, beside the
+  # backup it names, and no later run rewrites it: an earlier state is never lost to a later
+  # attempt. $REC is a link to the newest. The rollback returns to one record, the last by
+  # default, and a person chooses another when the last is no place to return to.
+  #
+  # One thing is said about the start, for that person: whether the run before this one left
+  # the box whole. It did not if it changed the box and neither finished nor was rolled back,
+  # or if a rollback began after it and did not end, or went back with the code alone. Then
+  # the commits and the backup recorded here may not belong together, and the rollback will
+  # not return here with a restore.
+  after=""
+  if [ -r "$REC" ]; then
+    pdone=$(sed -n 's/^DONE=//p' "$REC" | tail -n 1); pstamp=$(sed -n 's/^STAMP=//p' "$REC" | tail -n 1)
+    if grep -q '^ROLLED_BACK=' "$REC"; then
+      :   # its backup went back, code and data together: a whole box, whatever was tried before that
+    elif grep -q '^CODE_ONLY_ROLLBACK=' "$REC"; then
+      after="a rollback of the code alone on $(sed -n 's/^CODE_ONLY_ROLLBACK=//p' "$REC" | tail -n 1)"
+    elif [ "$pdone" = 0 ] && grep -q '^CHANGED=1$' "$REC" && ! grep -q '^MIGRATE_DONE=1$' "$REC"; then
+      after="the upgrade begun $pstamp, which changed the box and did not finish"
+    elif [ "$pdone" != 1 ] && grep -q '^STARTED_AFTER=' "$REC"; then
+      after=$(sed -n 's/^STARTED_AFTER="\(.*\)"$/\1/p' "$REC" | tail -n 1)   # a run that started on a mixed state and changed nothing left it mixed
+    fi
+    [ -z "$after" ] || echo "this run starts after $after: its record says so, and the rollback will not return to it with a restore"
+  fi
+  # A record left by the version before this one is a plain file: it is kept as the oldest run, not written over.
+  if [ -f "$REC" ] && [ ! -L "$REC" ]; then install -d -m 0700 "$HOLD/00000000T000000" && mv "$REC" "$HOLD/00000000T000000/record.env"; fi
+  rec=$hold/record.env
   {
-    echo "STAMP=$(date +%Y%m%dT%H%M%S)"; echo "SITE=$SITE"
-    echo "DB_BACKUP=$(ls -t $bk/*-database*.sql.gz 2>/dev/null | head -1)"
-    echo "FILES_BACKUP=$(find "$bk" -maxdepth 1 -name '*-files*.tar' ! -name '*-private-files*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)"
-    echo "PRIVATE_BACKUP=$(ls -t $bk/*-private-files*.tar 2>/dev/null | head -1)"
-    printf 'PREV_HEADS="'; for a in $APPS; do printf '%s=%s ' "$a" "$(val "git -C apps/$a rev-parse HEAD")"; done; printf '"\n'
+    echo "STAMP=$stamp"; echo "SITE=$SITE"
+    echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
+    printf 'PREV_HEADS="%s"\n' "$heads"
     echo "RELEASE=$([ -n "$MANIFEST" ] && awk -F= '$1=="release"{print $2}' "$MANIFEST")"
-  } > /root/bench-upgrade.last.env
-  chmod 600 /root/bench-upgrade.last.env
-  echo "rollback state recorded in /root/bench-upgrade.last.env"
+    echo "DONE=0"; [ -z "$after" ] || printf 'STARTED_AFTER="%s"\n' "$after"
+  } > "$rec" && chmod 600 "$rec" && ln -sfn "$rec" "$REC" || fail "could not write the record $rec"
+  # History is kept until an upgrade ends well: every set older than the newest earlier run
+  # that reached UPGRADE-OK goes, and nothing else. While upgrades keep failing nothing is
+  # pruned (a set is a few megabytes), so the last state known to work stays on disk.
+  sets=("$HOLD"/*/); newest_ok=""
+  for ((i = ${#sets[@]} - 1; i >= 0; i--)); do
+    d=${sets[i]%/}; [ "$d" = "$hold" ] && continue
+    if grep -qs '^DONE=1$' "$d/record.env" && ! grep -qs '^STARTED_AFTER=' "$d/record.env"; then newest_ok=$d; break; fi   # ended well, and from a whole start
+  done
+  if [ -n "$newest_ok" ]; then
+    for d in "${sets[@]}"; do d=${d%/}; [ "$d" != "$hold" ] && [[ "$d" < "$newest_ok" ]] && rm -rf -- "$d"; done   # never this run's own set, whatever the clock says
+  fi
+  echo "rollback state recorded in $rec (backup held beside it)"
 fi
 
 step "fetch fork heads"
@@ -117,7 +214,7 @@ for a in $APPS; do
   dirty=$(asf "git -C apps/$a status --porcelain --untracked-files=no" | grep -v -E "^[[:space:]]*\$|yarn\.lock\$|\.d\.ts\$|package-lock\.json\$${ALLOW_DISCARD:+|$ALLOW_DISCARD}" || true)
   [ -z "$dirty" ] || fail "$a has local changes that are not disposable:
 $dirty"
-  asf "git -C apps/$a merge-base --is-ancestor HEAD ${TARGET[$a]}" || fail "$a: target commit is not a fast-forward of the deployed commit (the box is ahead of the release or diverged; a rollback is a manual checkout)"
+  asf "git -C apps/$a merge-base --is-ancestor HEAD ${TARGET[$a]}" || fail "$a: target commit is not a fast-forward of the deployed commit (the box is ahead of the release or diverged; going back is bench-rollback.sh)"
 done
 
 if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
@@ -126,6 +223,7 @@ if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
 fi
 
 step "stop web + workers (redis stays up)"
+[ ! -f "$REC" ] || echo "CHANGED=1" >> "$REC"     # from here this run changes the box; one that failed before this line left it as it was
 systemctl stop frappe-bench-web.target frappe-bench-workers.target
 systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
 STOPPED=1
@@ -149,7 +247,7 @@ done
 
 # The asset build can peak at several GB. On a box with little free memory and no swap,
 # add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
-SWAPFILE=/var/tmp/.bench_upgrade_swap
+SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); swap=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
 if [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ]; then
   echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"
@@ -175,7 +273,7 @@ migrate_once() {
       stuck=$(val "bench --site $site mariadb -N -e \"select count(*) from information_schema.processlist where db = database() and state like 'Waiting for table metadata lock' and time > 120\"")
       if [[ "${stuck:-0}" =~ ^[0-9]+$ ]] && [ "$stuck" -ge 1 ]; then
         echo "WATCHDOG: migrate has waited >120s on a metadata lock held by its own process; terminating it so the retry can run"
-        pkill -TERM -u frappe -f "frappe.utils.bench_helper frappe --site $site migrate"
+        pkill -TERM -u "$U" -f "frappe.utils.bench_helper frappe --site $site migrate"
         break
       fi
     done
@@ -192,6 +290,7 @@ SITES=$SITE
 for d in "$B"/sites/*/; do
   s=$(basename "$d"); [ -f "$d/site_config.json" ] && [ "$s" != "$SITE" ] && SITES="$SITES $s"
 done
+[ -f "$REC" ] && { grep -q '^MIGRATE_STARTED=1$' "$REC" || echo "MIGRATE_STARTED=1" >> "$REC"; }
 for s in $SITES; do
   step "migrate $s"
   if ! migrate_once "$s"; then
@@ -200,6 +299,7 @@ for s in $SITES; do
   fi
 done
 
+[ ! -f "$REC" ] || echo "MIGRATE_DONE=1" >> "$REC"     # the code and every site's database have both arrived
 step "start services"
 start_services; STOPPED=0
 for s in $SITES; do asf "bench --site $s clear-cache >/dev/null && bench --site $s clear-website-cache >/dev/null" || true; done
@@ -216,4 +316,5 @@ for i in $(seq 1 40); do
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s"
 systemctl --no-legend list-units 'frappe-bench*' --state=failed | sed 's/^/FAILED UNIT: /'
+[ -f "$REC" ] && sed -i --follow-symlinks 's/^DONE=0$/DONE=1/' "$REC"   # only now is this release the state to come back to
 echo "UPGRADE-OK"

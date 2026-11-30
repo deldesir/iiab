@@ -24,7 +24,8 @@ and contacts live in the hub's private inventory, never in this repository.
   at risk (bench target down, a critical probe failing, disk < 5 GB, backup > 72 h, a
   control-plane unit down). WARN = attention this week (TLS < 14 d, domain < 30 d, behind the
   release, failed timer units, error-log rows, disk < 15 GB). STALE = an offline box past its
-  reporting allowance. Only CRIT/STALE trip the monitors and exit 1.
+  reporting allowance. Only CRIT/STALE trip the monitors; `fleet check` exits 0 when it ran
+  (a finding is not a failed run) and 1 on CRIT/STALE only with `--strict`.
 - **Catalog** (`scripts/fleet-catalog.yml`): services a box or the hub provides, with
   probes, units, maturity (ready / on-request / candidate) and a billing item. A box lists
   its `services`; probes derive from them. Mirrored into the fleet site as Fleet Service.
@@ -102,8 +103,8 @@ A check records app heads, the three bench targets, failed units, Error Log rows
 local midnight, HTTP codes (login, ping, POS, storefront), disk, RAM, the age of the
 newest backup on the box and of the hub's copy, TLS days left, the domain's registrar and
 expiry (RDAP, cached a day), open POS shifts, and whether the heads match the current
-release. Any problem makes the box FAILED; `fleet check` exits 1 and the push monitor goes
-down, so a failed nightly check alerts like an outage.
+release. Any problem makes the box FAILED and its push monitor goes down, so a failed box
+alerts like an outage (the command itself exits 1 only with `--strict`).
 
 ## Releases and upgrades
 
@@ -129,22 +130,74 @@ fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
-fleet rollback <id> [--release ID] [--no-restore] [--dry-run]   # undo the last upgrade (code + data)
+fleet rollback <id> [--dry-run] [--confirm STAMP] [--no-restore] [--release ID] [--same-code] [--old-backup]   # undo the last upgrade (code + data); refuses when unsure
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets
-are rebuilt, the database and files are restored from that backup. `dunning` turns unpaid
+are rebuilt, the database and files are restored from that backup.
+
+The rollback is a tool for a person at the keyboard, and it is built to refuse. The design
+that replaces it is decided separately (a release as one transaction, the previous release
+kept whole). Until then:
+
+- **Plan, then confirm.** `--dry-run` prints the plan: the commits, the backup, when it was
+  taken, how many hours of entries go with it, and the record's stamp. A restore is carried
+  out only with `--confirm <stamp>`: by someone who has read that plan.
+- **The last run only.** It returns the box to where its last upgrade started. An earlier run
+  is put back by a person, by hand, from the sets held under `/var/backups/bench-upgrade/`
+  (each holds its `record.env` and the backup it names). A named release (`--release`) is gone
+  to with the code alone (`--no-restore`).
+- **One record per run.** Every upgrade writes its record once, beside the backup it names;
+  `/root/bench-upgrade.last.env` is a link to the newest. No run rewrites an earlier record.
+  History is pruned only behind an upgrade that ended well from a whole start.
+- **A record says whether its run started on a whole box.** It did not if the run before it
+  changed the box and neither finished nor was rolled back, or went back with the code alone.
+  To such a record the rollback does not return with a restore. An upgrade does not start at
+  all over a rollback with a restore that began and did not end: that rollback is run again
+  first.
+- **It decides from the machine, not from notes.** Whether the site has a database is whether
+  that database holds tables. A database with tables is dumped and held before it is replaced,
+  always, after the services are stopped; when the site cannot back itself up, the server's
+  own dump is taken and the files are copied as they are.
+- **It takes up nothing by itself.** A second run after one that stopped is a new run and is
+  asked everything again.
+- **Two more words it asks of a person:** a backup older than seventy-two hours over a
+  database that holds tables (`--old-backup`); a restore with no commit to move
+  (`--same-code`). What no word opens: a record whose backup has already gone back; a bench
+  that carries other sites (the upgrade migrates them all and this returns one); a backup that
+  does not read to its end.
+- **One run at a time.** An upgrade and a rollback do not run together on a bench.
+- **When it refuses it changes nothing** and lists the runs on record.
+
+Its limits, known and not corrected: it moves the code before the data, so a run that stops
+between the two leaves old code over the migrated database until it is run again; and the
+"started on a whole box" mark is a note, read from the record before. Four independent
+readings found defects in four versions of this script. Treat it as a convenience with a net
+under it (nothing with tables is replaced without a held dump), not as a proven mechanism.
+
+None of this has run on a real bench. The cases are in `scripts/tests/test_bench_scripts.py`,
+against a lab bench.
+
+`dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's
 `grace_days`), moves the status active/grace with the money, and with `--apply` (or
 `auto_suspend: true` in the inventory, nightly) suspends past the grace and lifts automatic
-suspensions once paid. The backup mailer can also copy every bundle to object storage
+suspensions once paid; when the fleet site does not answer it changes nothing and exits 1
+(silence is not a payment). The backup mailer can also copy every bundle to object storage
 (`RCLONE_REMOTE` in its conf).
 
 `suspend` and `offboard` refuse our own boxes. Every action is appended to
-`/var/lib/fleet/actions.log`.
+`/var/lib/fleet/actions.log` with who ran it: `FLEET_ACTOR` when the caller names itself (a
+console task, an automation), else the login behind sudo, and where the session came from. A
+`maintenance_window` that cannot be read (anything but `HH:MM-HH:MM`) counts as closed.
+
+Who can sign in as root: the upstream project's tailscale role adds its maintainers'
+remote-support ssh keys to root. In this fork they are opt-in (`tailscale_support_keys: True`
+in the box's `local_vars.yml`). Without it, a run of the role (`fleet runrole <id> tailscale`,
+or `./runrole tailscale` on the box) takes them off a box that was installed before the change.
 
 ## Leases
 
@@ -247,7 +300,8 @@ has the runbook). The list below is what those scripts install, for a first buil
   /var/lib/fleet/venv/bin/python "python-socketio[client]" requests pyyaml websocket-client`).
 - Units (`scripts/fleet-units/`): `fleet-check.timer` → `fleet-check.service` → `fleet-digest.service`
   (the digest unit runs as the gateway user with the gateway's environment and calls
-  `notify_admin`); `fleet-backup-pull.timer` mirrors the observer's backup copies daily;
+  `notify_admin`); `fleet-backup-pull.timer` mirrors the observer's backup copies daily (and refuses a
+  source that holds no file of the last two days, since the mirror follows deletions);
   `fleet-export.timer` writes the nightly control-plane export, which is the hub's own backup:
   the observer's `fleet-backup-mail` pulls and mails it (`BOXES` entry `hub=<hub address>`).
 - Uptime Kuma 2.x: `git clone -b <tag> https://github.com/louislam/uptime-kuma /opt/uptime-kuma`,
@@ -277,4 +331,4 @@ erpnext=<40-hex commit>
 
 `bench-upgrade.sh` with `MANIFEST=/root/bench-upgrade.manifest` pins each app to its
 line; a commit that is not a fast-forward of the deployed one stops the run (rolling back
-is a deliberate manual checkout, never an automatic one).
+is `fleet rollback`, a deliberate act, never an automatic one).

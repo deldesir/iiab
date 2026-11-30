@@ -5,6 +5,7 @@ import argparse
 import datetime as dt
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -33,14 +34,25 @@ def box_log(box: dict, prefix: str) -> tuple[str, int]:
     return log, start
 
 
+def _verdict_then_last(markers: str) -> str:
+    """The verdict line wherever it stands in this run's part of the log (a failure can be
+    followed by a list of files, and three lines of tail would miss it for an hour), then the
+    last line, which is the progress to show."""
+    return "awk '/^(" + markers + ")/{m=$0} {l=$0} END{if(m)print m; if(NR)print l}'"
+
+
 def upgrade_box(box: dict, rid: str | None, preflight: bool, allow_discard: str | None) -> bool:
     if not UPGRADE_SCRIPT.exists():
         sys.exit(f"fleet: {UPGRADE_SCRIPT} missing")
-    scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
     env = []
-    if rid:
-        scp_to(box, manifest_path(rid), "/root/bench-upgrade.manifest", "0644")
-        env.append("--setenv=MANIFEST=/root/bench-upgrade.manifest")
+    try:
+        scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
+        if rid:
+            scp_to(box, manifest_path(rid), "/root/bench-upgrade.manifest", "0644")
+            env.append("--setenv=MANIFEST=/root/bench-upgrade.manifest")
+    except (subprocess.CalledProcessError, OSError) as e:      # an unreachable box is a failed box with a line in the log, not a traceback
+        print(f"   could not copy the upgrade to the box ({e.__class__.__name__}); nothing was started there")
+        return False
     if preflight:
         env.append("--setenv=PREFLIGHT_ONLY=1")
     if allow_discard:
@@ -57,7 +69,7 @@ def upgrade_box(box: dict, rid: str | None, preflight: bool, allow_discard: str 
     deadline, last = time.time() + 3600, ""
     while time.time() < deadline:
         time.sleep(20)
-        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | tail -n 3")
+        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("UPGRADE-OK|UPGRADE-FAILED|PREFLIGHT-OK")}")
         tail = out.splitlines()[-1] if out else ""
         if tail != last:
             print(f"   {tail}")
@@ -111,6 +123,10 @@ def cmd_upgrade(a, inv):
 def cmd_rollback(a, inv):
     """Undo the box's last upgrade (bench-rollback.sh on the box, followed like an upgrade)."""
     box = select_boxes(inv, [a.id], False)[0]
+    if a.confirm and not re.fullmatch(r"\d{8}T\d{6}|[A-Za-z0-9_.-]{1,40}", a.confirm):        # before anything is sent to the box
+        sys.exit("fleet: --confirm takes the stamp the plan printed, like 20261130T035852")
+    if a.release and not a.no_restore and not a.dry_run:
+        sys.exit("fleet: a named release is gone to with the code alone: add --no-restore (which data belongs under another release's code is not something the tool can know)")
     if box["mode"] == "push":
         sys.exit("fleet: an offline box rolls back from its own console (bench-rollback.sh on the box)")
     if not (a.dry_run or a.now or in_window(box)):
@@ -127,8 +143,14 @@ def cmd_rollback(a, inv):
         env.append("--setenv=MANIFEST=/root/bench-rollback.manifest")
     if a.no_restore:
         env.append("--setenv=RESTORE=0")
+    if a.confirm:
+        env.append(f"--setenv=CONFIRM={a.confirm}")
+    if a.same_code:
+        env.append("--setenv=SAME_CODE_OK=1")
+    if a.old_backup:
+        env.append("--setenv=OLD_BACKUP_OK=1")
     if a.dry_run:
-        rc, out = run_on(box, f"DRY_RUN=1 {' '.join(e.replace('--setenv=', '') for e in env)} /bin/bash /root/bench-rollback.sh", timeout=120)
+        rc, out = run_on(box, f"DRY_RUN=1 {' '.join(e.replace('--setenv=', '') for e in env)} /bin/bash /root/bench-rollback.sh", timeout=1800)
         print(out[-1500:])
         return 0 if "ROLLBACK-PLAN-OK" in out else 1
     print(f"== {label(box)} {box['host']}: rollback {'to release ' + a.release if a.release else 'of the last upgrade'}{' (code only)' if a.no_restore else ''}")
@@ -142,7 +164,7 @@ def cmd_rollback(a, inv):
     deadline, last, ok = time.time() + 3600, "", None
     while time.time() < deadline:
         time.sleep(20)
-        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | tail -n 3")
+        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("ROLLBACK-OK|ROLLBACK-FAILED")}")
         tail = out.splitlines()[-1] if out else ""
         if tail != last:
             print(f"   {tail}")
@@ -153,7 +175,8 @@ def cmd_rollback(a, inv):
     if ok is None:
         print("   timed out after 60 minutes")
         return 1
-    log_action(f"rollback {box['id']} release={a.release or 'last-upgrade'} restore={not a.no_restore} result={'ok' if ok else 'FAILED'}")
+    said = (f" confirmed={a.confirm}" if a.confirm else "") + (" same-code" if a.same_code else "") + (" old-backup" if a.old_backup else "")
+    log_action(f"rollback {box['id']} release={a.release or 'last-upgrade'} restore={not a.no_restore}{said} result={'ok' if ok else 'FAILED'}")
     if ok:
         r = check_box(box, inv, load_catalog())
         write_check(r)
@@ -171,6 +194,14 @@ def cmd_backup_pull(a, inv):
     dest = Path(a.dest or str(HUB_BACKUPS))
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     src = f"{mail_box['ssh_user']}@{mail_box['reach']['ssh']}:{HUB_BACKUPS}/"
+    # The mirror follows deletions, so a source that stopped receiving backups (a disk that did
+    # not mount, a folder rebuilt, a stray file in an empty one) would empty the second copy on
+    # the very day it is needed. Refuse unless the source holds a file of the last two days.
+    rc, seen = run_on(mail_box, f"find {HUB_BACKUPS} -type f -mtime -2 2>/dev/null | head -n 1", timeout=60)
+    if rc == 0 and not seen.strip():
+        log_action(f"backup-pull from={mail_box['id']} REFUSED: the source holds no file of the last two days")
+        print(f"{mail_box['id']} holds no backup of the last two days under {HUB_BACKUPS}: refusing to mirror it over the copies kept here")
+        return 1
     rc, err = rsync(src, str(dest) + "/", delete=True)
     print(err[-300:] if rc else f"backup copies mirrored from {mail_box['id']} to {dest}")
     log_action(f"backup-pull from={mail_box['id']} rc={rc}")

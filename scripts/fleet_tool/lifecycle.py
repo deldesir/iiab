@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import shlex
 import sys
 
 from .checks import judge_receivables
@@ -30,7 +31,7 @@ def set_field(inv: dict, box: dict, key: str, value) -> None:
 def maintenance_reload(box: dict) -> str:
     """gunicorn workers cache the site config: after flipping maintenance_mode, clear the cache
     and restart the web service (about ten seconds) or some workers keep answering the old way."""
-    return bench(box, f"--site {box['site']} clear-cache") + " >/dev/null; systemctl restart frappe-bench-frappe-web.service"
+    return "{ " + bench(box, f"--site {box['site']} clear-cache") + " >/dev/null; systemctl restart frappe-bench-frappe-web.service; }"
 
 
 def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> tuple[bool, str]:
@@ -39,7 +40,15 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
         return False, "refusing to suspend one of our own boxes"
     if box["mode"] == "push":
         return False, "an offline box cannot be suspended from the hub (the agent does not apply status yet)"
-    rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + maintenance_reload(box))
+    # All or nothing: a flag left on behind a failed restart would sit under status "active",
+    # which nothing lifts afterwards. It is taken back, unless it was already on before this
+    # command (the lease's last step, an operator's own), which is not this command's to undo.
+    read_flag = "import json,sys;print(int(bool(json.load(open(sys.argv[1])).get('maintenance_mode'))))"
+    conf = f"{box['bench']}/sites/{box['site']}/site_config.json"
+    off = bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box)
+    rc, out = run_on(box, f"was=$(python3 -c {shlex.quote(read_flag)} {shlex.quote(conf)} 2>/dev/null); "
+                     + bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + maintenance_reload(box)
+                     + ' || { [ "$was" = 1 ] || { ' + off + "; } >/dev/null 2>&1; false; }")
     if rc != 0:
         return False, out[-300:]
     set_status(inv, box, "suspended")
@@ -113,9 +122,16 @@ def apply_dunning(inv: dict, results: dict[str, dict], apply: bool, quiet: bool 
 
 
 def cmd_dunning(a, inv):
-    catalog = {"_receivables": site_get("fleet_ops.api.receivables") or {}}
-    if not catalog["_receivables"]:
-        print("no receivables (fleet site unreachable, or no invoices)")
+    rec = site_get("fleet_ops.api.receivables")
+    if rec is None:
+        # "no answer" is not "everybody paid": lifting a grace or a suspension on silence would
+        # undo the ledger for a night. Change nothing and say so.
+        print("the fleet site did not answer: nothing is known about payments tonight, nothing was changed")
+        log_action("dunning skipped: the fleet site did not answer")
+        return 1
+    catalog = {"_receivables": rec}
+    if not rec:
+        print("no receivables (no invoices)")
     results = {}
     for b in inv["boxes"]:
         res = {"findings": []}

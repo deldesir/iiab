@@ -51,11 +51,15 @@
     line: 'TS_NO_LOGS_NO_SUPPORT=true'
     state: present
 
-- name: "Install ssh public keys for remote support (only runs if 'tailscale_install: True')"
+# Fork: the upstream project's remote-support keys give its maintainers root on the machine.
+# That is a choice for the machine's owner, never a default: off unless
+# 'tailscale_support_keys: True' is set in local_vars.yml, and removed when it is off.
+- name: "Install ssh public keys for remote support (only if 'tailscale_support_keys: True')"
   lineinfile:
     line: "{{ item.pubkey }}"
     regexp: "{{ item.regexp }}"
     path: /root/.ssh/authorized_keys
+  when: tailscale_support_keys | default(false) | bool
   with_items:
     - regexp: "LvCSAAcfYIdZPR4ePVpVUZ/IbkGjpQSoRMa5HuVjMO3cZNR27ptqjNjq2husJOyhMFCOBTzo4thioGyTpBr4u3s=$" # Tim Moody
       pubkey: "ssh-rsa AAAAB3NzaC1yc2EAAAABJQAAAIEAhlQIh8ZPx4awdM0O6QNcPbx3qIZ39FHjF2YJ2SX3z7iLnYiz03Ek6Bux9P4HvaVAqlApiz2I68Vq8TfU2s/+LvCSAAcfYIdZPR4ePVpVUZ/IbkGjpQSoRMa5HuVjMO3cZNR27ptqjNjq2husJOyhMFCOBTzo4thioGyTpBr4u3s="
@@ -73,16 +77,8 @@
 # being used (instead of the full key) as an abbreviated regexp for now.
 # A backslash in front of each plus sign (+) would also work.
 
-# - name: Remove those ssh public keys, if not tailscale_enabled
-#   lineinfile:
-#     regexp: "{{ item }}"
-#     path: /root/.ssh/authorized_keys
-#     state: absent
-#   with_items:
-#     - "LvCSAAcfYIdZPR4ePVpVUZ/IbkGjpQSoRMa5HuVjMO3cZNR27ptqjNjq2husJOyhMFCOBTzo4thioGyTpBr4u3s=$"
-#     - "tUM4hl009fbXY4Yy3bAadWL1CquVrZmKfBBWhyhz8zLD6TQ== ghunt@ip-192-168-123-123.ec2.internal$"
-#     - "heOMXXNU6skxdPh2fcHh0bzQcaCSQ== holt@crank$"
-#   when: not tailscale_enabled
+# Fork: the removal lives in support-keys-off.yml, which main.yml runs on EVERY run of the role
+# (this file runs once, at install, so a box installed earlier would keep the keys for ever).
 
 - name: Install /usr/bin/iiab-vpn & /usr/bin/iiab-vpn-off (BACKS UP FILES IF CHANGED)
   template:

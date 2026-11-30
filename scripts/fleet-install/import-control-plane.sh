@@ -22,17 +22,24 @@ gpg --batch --quiet --passphrase-file "$PASS" -d "$BUNDLE" | tar -C "$T" -xf -
 cat "$T/MANIFEST.txt"
 echo "=== /etc/iiab + /var/lib/fleet"
 install -d -m 0750 /etc/iiab; install -d -m 0755 /var/lib/fleet
-cp -an "$T/etc/iiab/." /etc/iiab/            # never overwrites this machine's own files
+# This machine's own files are never overwritten, but a kept file that differs from the bundle's is
+# named: a stale inventory left here from an earlier life would otherwise become the fleet's truth.
+# (fleet.conf is compared without the two addresses this script rewrites below, or a second run
+# of the import would always end with a warning about its own first run.)
+same() { if [ "${1##*/}" = fleet.conf ]; then cmp -s <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$1") <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$2"); else cmp -s "$1" "$2"; fi; }
+KEPT=$(cd "$T/etc/iiab" && find . -type f | while read -r f; do [ -e "/etc/iiab/$f" ] && ! same "$f" "/etc/iiab/$f" && echo "/etc/iiab/${f#./}"; done || true)
+cp -an "$T/etc/iiab/." /etc/iiab/
 rsync -a "$T/var/lib/fleet/" /var/lib/fleet/
 chmod 0640 /etc/iiab/fleet.yml; chmod 0600 /etc/iiab/fleet.conf
 TAILIP=$(tailscale ip -4 2>/dev/null || hostname -I | cut -d' ' -f1)
 sed -i "s#^FLEET_PUBLIC_URL=.*#FLEET_PUBLIC_URL=http://$TAILIP:8931#; s#^SEMAPHORE_URL=.*#SEMAPHORE_URL=http://$TAILIP:3002#" /etc/iiab/fleet.conf
 echo "=== fleet site"
 WARN=0; warn() { echo "IMPORT-WARN: $*" >&2; WARN=1; }
+[ -z "$KEPT" ] || warn "kept this machine's own copy where the bundle's differs (compare, then choose): $(echo $KEPT)"
 bash "$R/scripts/fleet-install/fleet-site-create.sh" || warn "fleet site creation failed"   # creates DB/user/site with a fresh password (kept in fleet.conf)
 db=$(ls "$T"/site/*-database.sql.gz | head -1)
 gunzip -c "$db" | mysql "$(python3 -c "import json;print(json.load(open('$B/sites/$SITE/site_config.json'))['db_name'])")"
-for x in files private-files; do f=$(ls "$T"/site/*-$x.tar 2>/dev/null | head -1); [ -n "$f" ] && tar -xf "$f" -C "$B/sites/$SITE/" && chown -R frappe:frappe "$B/sites/$SITE"; done
+for x in files private-files; do f=$(ls "$T"/site/*-$x.tar 2>/dev/null | head -1); [ -n "$f" ] && tar -xf "$f" -C "$B/sites/$SITE/" --strip-components=2 && chown -R frappe:frappe "$B/sites/$SITE"; done   # the archive names ./<site>/public/files/...: land it in this site whatever it was called
 python3 - "$T/site/site_config.json" "$B/sites/$SITE/site_config.json" <<'PY'
 import json, sys
 old, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))

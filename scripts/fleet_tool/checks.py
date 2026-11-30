@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from .config import CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, TARGETS, frozen, label, load_catalog, paint, parse_conf, select_boxes, state
 from .releases import heads_of, manifest_apps, read_manifest
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
-from .state import latest_checks, write_check
+from .state import latest_check, latest_checks, write_check
 from .transport import box_http_code, http_code, local_addresses, rdap_fetch, run_local, run_on, scp_to, tailscale_status, tls_days_left
 
 
@@ -301,6 +301,7 @@ def judge_lease(raw: dict, f) -> None:
         return
     state, expires = parts[0], parts[1] if len(parts) > 1 else "?"
     enforced, clock = (parts[2] if len(parts) > 2 else "-"), (parts[3] if len(parts) > 3 else "ok")
+    enforced, _, lagging = enforced.partition("!")      # "!nginx": the agent wrote its include and nginx did not take it
     if state == "notice":
         try:
             left = f" ({(dt.date.fromisoformat(expires) - dt.date.today()).days} d)"
@@ -308,29 +309,60 @@ def judge_lease(raw: dict, f) -> None:
             left = ""
         f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
     elif state == "restricted":
-        f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" else " (not enforced on the box)"))
+        f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
+    if lagging == "absent":
+        f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
+    elif lagging:
+        f("CRIT" if state in ("valid", "notice") else "WARN", "lease",
+          "the box's nginx did not take the lease include (nginx -t on the box): its pages still show the stage before"
+          + (", so a renewed shop may still be paused" if state in ("valid", "notice") else ""))
     if clock == "back":
         f("WARN", "lease", "the box's clock went backwards since the last lease check")
 
 
 def judge_receivables(box: dict, res: dict, catalog: dict, f) -> None:
-    """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace."""
-    r = (catalog.get("_receivables") or {}).get(box["id"])
+    """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace.
+    A check that has no answer from the fleet site (it did not answer tonight, or this check
+    never asked: the one after an upgrade, a rollback, a reboot) carries what the last check
+    held, and says so. Without that, the first check that did not ask would wipe the finding,
+    and the lease's gate, which reads the last check, would open for a box that owes."""
+    carried = ""
+    if "_receivables" not in catalog:
+        if box["owner"] == "self":
+            return
+        last = latest_check(box["id"]) or {}
+        r = last.get("receivable")
+        if not r:                               # a check written before the row itself was kept: its finding is carried as it reads
+            for x in last.get("findings", []):
+                if x.get("code") == "unpaid":
+                    f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer]")
+            return
+        # The row the fleet site last gave, judged at today's date: nobody has said it was
+        # paid, so the days keep counting and a box that passes its grace in the silence says so.
+        r = dict(r)
+        try:
+            r["overdue_days"] = max(int(r.get("overdue_days") or 0), (dt.date.today() - dt.date.fromisoformat(str(r.get("oldest_due"))[:10])).days)
+        except ValueError:
+            pass
+        carried = " [as of the fleet site's last answer]"
+    else:
+        r = (catalog.get("_receivables") or {}).get(box["id"])
     if not r or box["owner"] == "self":
         return
+    res["receivable"] = r                       # kept with the check, so the next one can carry it
     res["outstanding"], res["overdue_days"], res["oldest_due"] = r.get("outstanding", 0), int(r.get("overdue_days") or 0), r.get("oldest_due")
     if res["overdue_days"] <= 0:
         return
     amount = f"{float(r.get('outstanding') or 0):,.0f} {r.get('currency') or ''}".strip()
     grace = int(box.get("grace_days") or 0)
     if res["overdue_days"] > grace:
-        f("CRIT", "unpaid", f"unpaid {res['overdue_days']} d past due ({amount}, {r.get('invoices', 0)} invoice(s)); grace of {grace} d is over: fleet dunning --apply")
+        f("CRIT", "unpaid", f"unpaid {res['overdue_days']} d past due ({amount}, {r.get('invoices', 0)} invoice(s)); grace of {grace} d is over: fleet dunning --apply" + carried)
     else:
-        f("WARN", "unpaid", f"invoice overdue {res['overdue_days']} d ({amount}); grace ends in {grace - res['overdue_days']} d")
+        f("WARN", "unpaid", f"invoice overdue {res['overdue_days']} d ({amount}); grace ends in {grace - res['overdue_days']} d" + carried)
 
 
 def check_box(box: dict, inv: dict, catalog: dict) -> dict:
@@ -449,7 +481,9 @@ def _set_backup_box(inv: dict) -> dict | None:
 def cmd_check(a, inv):
     catalog = load_catalog()
     _set_backup_box(inv)
-    catalog["_receivables"] = site_get("fleet_ops.api.receivables") or {}
+    rec = site_get("fleet_ops.api.receivables")
+    if rec is not None:
+        catalog["_receivables"] = rec       # an answer, even an empty one. No answer is not "everybody paid": the key stays out, and each box carries what its last check held
     wd_id = inv.get("hub_watchdog_box")
     if wd_id:
         catalog["_watchdog_box"] = next((b for b in inv["boxes"] if b["id"] == wd_id), None)
@@ -488,7 +522,10 @@ def cmd_check(a, inv):
     lease_notes = []
     if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
         from .lease import renew_due
-        lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+        try:
+            lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+        except (Exception, SystemExit) as e:        # an exit too (a missing signing key leaves that way): the digest and the heartbeats still have to go out
+            lease_notes = [f"lease: the renewal stage stopped ({e.__class__.__name__}: {str(e)[:120]}); leases NOT renewed, run fleet lease renew --all"]
         for line in lease_notes:
             print(f"   {state('WARN' if 'NOT renewed' in line else 'INFO', 5)} {line}")
     all_checks = latest_checks(inv)

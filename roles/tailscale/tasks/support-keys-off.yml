@@ -1,0 +1,18 @@
+# Fork: the upstream project's remote-support keys give its maintainers root on the machine.
+# They are opt-in ('tailscale_support_keys: True' in local_vars.yml). This file takes them off
+# a machine that has them and did not opt in. main.yml includes it on every run of the role,
+# because install.yml runs only once: './runrole tailscale' on a box installed before this
+# change is what removes them there.
+#
+# The tail end of each key (after its last plus sign) is the regexp, as in install.yml: a plus
+# sign has a meaning of its own in a regular expression.
+
+- name: "Remove the remote-support ssh public keys unless 'tailscale_support_keys: True'"
+  lineinfile:
+    regexp: "{{ item }}"
+    path: /root/.ssh/authorized_keys
+    state: absent
+  with_items:
+    - "LvCSAAcfYIdZPR4ePVpVUZ/IbkGjpQSoRMa5HuVjMO3cZNR27ptqjNjq2husJOyhMFCOBTzo4thioGyTpBr4u3s=$"
+    - "tUM4hl009fbXY4Yy3bAadWL1CquVrZmKfBBWhyhz8zLD6TQ== ghunt@ip-192-168-123-123.ec2.internal$"
+    - "heOMXXNU6skxdPh2fcHh0bzQcaCSQ== holt@crank$"
