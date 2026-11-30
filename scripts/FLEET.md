@@ -128,6 +128,7 @@ the customer till last.
 fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
+fleet lease …           # the signed lease every box applies itself: see Leases below
 fleet rollback <id> [--release ID] [--no-restore] [--dry-run]   # undo the last upgrade (code + data)
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
@@ -144,6 +145,57 @@ suspensions once paid. The backup mailer can also copy every bundle to object st
 
 `suspend` and `offboard` refuse our own boxes. Every action is appended to
 `/var/lib/fleet/actions.log`.
+
+## Leases
+
+Every box carries a small signed lease (`/etc/iiab/fleet-lease.json`, Ed25519 through the
+`openssl` binary; the hub holds the key at `/etc/iiab/fleet-lease.key`, the boxes its public
+half). The box's own agent reads it daily (`fleet-lease.timer`, 06:10) and applies the ladder
+itself; the hub only issues, renews and revokes. Thirty days for an online box, ninety for an
+offline one; the grace after expiry is the box's `grace_days` (thirty offline).
+
+```
+fleet lease keygen                 # once, on the hub (backed up with the control plane)
+fleet lease deploy <id>            # the agent, the public key and the daily timer onto a box
+fleet lease issue <id> [--days N] [--grace N] [--ladder on|off] [--anyway]
+fleet lease renew --all            # every lease inside its notice or beyond, keeping its ladder and grace
+fleet lease renew <id> [--days N]  # one box now, whatever its state
+fleet lease status                 # every box: issued, expires, grace, ladder, state today
+fleet lease show <id>              # the lease and its paste line (an offline box takes it by hand)
+fleet lease revoke <id> --reason "…"   # the ladder's last step at once
+```
+
+What the shop sees, where the ladder is on (a customer's box; our own carry `ladder: off`,
+status only), everything through one nginx include the agent rewrites
+(`/etc/nginx/fleet-lease.conf`, read inside the site's `/erp/` location by the erpnext role):
+
+| state | when | the desk, the login page, the till, the staff apps | the storefront |
+|---|---|---|---|
+| valid | more than fourteen days left | nothing | nothing |
+| notice | the last fourteen days | a bar at the foot of every page, French and English: renewal due by this date, the provider's contact; closable for the day | nothing: the shop's customers are not party to the subscription |
+| restricted | expired, inside the grace | the desk answers a paused page naming the date, the grace and the contact; the login page and the till keep working, with the bar | the paused page |
+| readonly | past the grace | maintenance mode (the bench), the bar on the maintenance page | maintenance mode |
+
+The contact in the bar comes from the `provider` block at the top of the inventory
+(`provider: {name: …, contact: …}`), signed into every lease issued after it is set, so a
+lease handed to an offline box by hand names the right person too. Without it the bar says
+"contact your service provider".
+
+The hub's side: the nightly check reports a lease inside its notice as a WARN with the days
+left, an expired one as a CRIT, and the digest's first line (the mail's subject) counts the
+leases to renew, with a `Leases:` line naming them. With `auto_renew: true` at the top of the
+inventory the nightly check renews every lease inside its notice whose obligations hold (no
+unpaid invoice past the grace, the offsite copy fresh) and writes what it did, or why it
+refused, into the digest; without it, `fleet lease renew --all` is the one command to run
+when the digest says so. `fleet lease issue`/`renew` refuse a box with those CRIT findings
+unless `--anyway`.
+
+A full expiry was run on the live fleet once (2026-11), without renewing: the ladder's
+restricted stage arrived on the morning after expiry exactly as designed (desk and storefront
+503, login, API and the till 200), and the renewal lifted it within a minute of `fleet lease
+issue`. What was missing was the notice: the two weeks before expiry had produced only a
+WARN line in the digest and a journal line on each box, nothing the shops could see. The bar,
+the paused page's wording, `renew` and `auto_renew` are what that test added.
 
 ## Adding a box
 

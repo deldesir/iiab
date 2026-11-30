@@ -7,10 +7,12 @@
                         the maintenance window, run /root/bench-upgrade.sh pinned to it
                         (only when the manifest changed since the last applied one)
   fleet-agent lease     verify this box's signed lease (/etc/iiab/fleet-lease.json against
-                        /etc/iiab/fleet-lease.pub) and apply the ladder it carries: notice,
-                        then the desk and storefront paused with the till still selling,
-                        then maintenance mode once the grace is over. State in
-                        /var/lib/fleet/lease-state.json, read by the probe. Runs without
+                        /etc/iiab/fleet-lease.pub) and apply the ladder it carries: a renewal
+                        notice on the staff pages during the last fortnight, then the desk and
+                        storefront paused with the till still selling, then maintenance mode
+                        once the grace is over. Everything goes through one nginx include
+                        (/etc/nginx/fleet-lease.conf, read inside the site's /erp/ location).
+                        State in /var/lib/fleet/lease-state.json, read by the probe. Runs without
                         the agent configuration (every box has a lease, not every box reports).
 
 Config: /etc/iiab/fleet-agent.conf (FLEET_BOX_ID, FLEET_HUB_URL, FLEET_AGENT_TOKEN, KUMA_PUSH_URL,
@@ -20,6 +22,7 @@ ssh to the boxes it can reach, so a report and a pull check measure the same thi
 """
 import base64
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -39,13 +42,104 @@ LEASE = Path(os.environ.get("FLEET_LEASE", "/etc/iiab/fleet-lease.json"))
 LEASE_PUB = Path(os.environ.get("FLEET_LEASE_PUB", "/etc/iiab/fleet-lease.pub"))
 LEASE_NGINX = Path(os.environ.get("FLEET_LEASE_NGINX", "/etc/nginx/fleet-lease.conf"))   # included by the site's nginx file (erpnext role)
 NOTICE_DAYS = 14
-RESTRICTED_NGINX = """# written by fleet-agent lease: the lease has expired. The desk and the storefront pause;
-# the till (/pos), the API and the assets keep working. Removed when a valid lease arrives.
-default_type text/html;
-if ($request_uri ~ "^/erp/(app($|/)|$|shop|products|item/|category/|categories|collection/|collections)") {
-    return 503 "<!doctype html><title>Paused</title><h1>This part of the service is paused</h1><p>The till keeps working. Please contact your provider to renew the service.</p>";
-}
-"""
+# Where the lease speaks to the people who run the shop: the desk, the login page, the till and
+# the staff apps. Never the storefront: the shop's customers are not party to the subscription.
+STAFF_PATHS = r"^/erp/(app|login|pos|insights|helpdesk|lms)($|[/?#])"
+# What the restricted stage pauses: the desk and the storefront. The till, the API, the login
+# page and the assets keep working.
+PAUSED_PATHS = r"^/erp/(app($|/)|$|shop|products|item/|category/|categories|collection/|collections)"
+MONTHS_FR = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+BAR_STYLE = ("position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:9px 44px 9px 16px;"
+             "font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#f9fafb;box-shadow:0 -1px 4px rgba(0,0,0,.35)")
+CLOSE_STYLE = "position:absolute;right:6px;top:4px;background:none;border:0;color:#f9fafb;font-size:22px;line-height:1;cursor:pointer;padding:4px 8px"
+PAGE_STYLE = ("body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f4f6;color:#111827}"
+              "main{max-width:36rem;margin:8vh auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.12)}"
+              "h1{font-size:1.35rem;margin:0 0 .75rem}h1+p{margin-top:0}p{margin:.5rem 0}a{color:#1d4ed8}.en{color:#4b5563}hr{border:0;border-top:1px solid #e5e7eb;margin:1.5rem 0}")
+
+
+def nginx_text(s: str) -> str:
+    """A string that is safe both as HTML and inside an nginx single-quoted directive: entities
+    for what HTML needs, and for the quote, the dollar and the backslash nginx would read."""
+    return html.escape(str(s), quote=True).replace("$", "&#36;").replace("\\", "&#92;")
+
+
+def date_fr(d: dt.date) -> str:
+    return f"{d.day} {MONTHS_FR[d.month - 1]} {d.year}"
+
+
+def date_en(d: dt.date) -> str:
+    return f"{d.day} {MONTHS_EN[d.month - 1]} {d.year}"
+
+
+def lease_texts(stage: str, st: dict) -> dict:
+    """The words of a stage, French then English, with the dates and the provider's contact
+    from the lease: the bar on every staff page, and the paused page's two paragraphs."""
+    expires = dt.date.fromisoformat(st["expires"])
+    grace_end = expires + dt.timedelta(days=int(st.get("grace_days") or 0))
+    left = int(st.get("days_left") or 0)
+    contact, provider = nginx_text(st.get("contact") or ""), nginx_text(st.get("provider") or "")
+    who = f"{provider} : {contact}" if provider and contact else (contact or provider)
+    t = {"contact_fr": f"Contact : {who}." if who else "Contactez votre fournisseur de service.",
+         "contact_en": f"Contact: {who}." if who else "Please contact your service provider."}
+    if stage == "notice":
+        t["fr"] = f"Renouvellement du service dû le {date_fr(expires)}" + (f" (dans {left} j)." if left else " (aujourd&#39;hui).")
+        t["en"] = f"Service renewal due by {date_en(expires)}" + (f" ({left} d)." if left else " (today).")
+        t["color"] = "#1f2937"
+    elif stage == "restricted":
+        t["fr"] = (f"Service en pause depuis le {date_fr(expires)} : bureau et boutique en ligne suspendus, la caisse continue."
+                   f" Renouvelez avant le {date_fr(grace_end)}.")
+        t["en"] = (f"Service paused since {date_en(expires)}: the desk and the online shop are off, the till keeps working."
+                   f" Renew by {date_en(grace_end)}.")
+        t["color"] = "#7f1d1d"
+    else:
+        t["fr"] = f"Service suspendu : abonnement échu le {date_fr(expires)}, délai dépassé le {date_fr(grace_end)}."
+        t["en"] = f"Service suspended: the subscription ended on {date_en(expires)}, the grace ran out on {date_en(grace_end)}."
+        t["color"] = "#7f1d1d"
+    return t
+
+
+def bar_html(stage: str, st: dict, today: dt.date) -> str:
+    """The bar nginx appends to every staff page (sub_filter on the closing body tag): one line in
+    French and one in English, the contact, a close button that hides it for the day (the
+    browser's local storage; it is back tomorrow). Double quotes only: the whole thing sits in
+    a single-quoted nginx string, and nothing in it starts with '="/' (the site's own
+    sub_filters would prefix it)."""
+    t = lease_texts(stage, st)
+    key = f"{stage}-{st['expires']}-{today.isoformat()}"
+    return (f'<div id="fleet-lease-bar" role="status" style="{BAR_STYLE};background:{t["color"]}">'
+            f'<span lang="fr">{t["fr"]} {t["contact_fr"]}</span> <span style="opacity:.6">&middot;</span> '
+            f'<span lang="en">{t["en"]} {t["contact_en"]}</span>'
+            f'<button type="button" aria-label="Fermer / Close" style="{CLOSE_STYLE}" '
+            f'onclick="try{{localStorage.setItem(&quot;fleet-lease-bar&quot;,&quot;{key}&quot;)}}catch(e){{}}this.parentNode.remove()">&times;</button></div>'
+            f'<script>try{{if(localStorage.getItem("fleet-lease-bar")==="{key}")document.getElementById("fleet-lease-bar").remove()}}catch(e){{}}</script>')
+
+
+def paused_page(st: dict) -> str:
+    """The page the desk and the storefront answer with during the restricted stage. It ends
+    without a closing body tag (HTML allows it) so the bar is not appended to it as well; its
+    till link is absolute under /erp/, which the site's sub_filters leave alone."""
+    t = lease_texts("restricted", st)
+    return (f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>Service en pause / Service paused</title><style>{PAGE_STYLE}</style></head><body><main>'
+            f'<h1>Service en pause</h1><p>{t["fr"]} <a href="/erp/pos">Ouvrir la caisse</a>.</p><p>{t["contact_fr"]}</p>'
+            f'<hr><h1 class="en">Service paused</h1><p class="en">{t["en"]} <a href="/erp/pos">Open the till</a>.</p><p class="en">{t["contact_en"]}</p></main>')
+
+
+def render_nginx(stage: str, st: dict, today: dt.date) -> str:
+    """The include the site's nginx file reads inside its /erp/ location, for the stage the lease
+    asks for: the bar on the staff pages (notice, restricted, readonly) and, when restricted,
+    the pause on the desk and the storefront. Empty when nothing is enforced."""
+    if not stage:
+        return ""
+    lines = [f"# written by fleet-agent lease: stage {stage} (lease expires {st['expires']}, checked {today}). Rewritten daily; empty once a valid lease arrives.",
+             "default_type text/html;",
+             "set $fleet_lease_bar '';",
+             f'if ($request_uri ~ "{STAFF_PATHS}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today)}\'; }}',
+             "sub_filter '</body>' '$fleet_lease_bar</body>';"]
+    if stage == "restricted":
+        lines.append(f'if ($request_uri ~ "{PAUSED_PATHS}") {{ return 503 \'{paused_page(st)}\'; }}')
+    return "\n".join(lines) + "\n"
 
 
 def conf() -> dict:
@@ -233,11 +327,17 @@ def maintenance(c: dict, on: bool) -> int:
     return run(bench_cmd(c, f"set-maintenance-mode {'on' if on else 'off'}") + " && " + bench_cmd(c, "clear-cache") + " >/dev/null && systemctl restart frappe-bench-frappe-web.service")
 
 
-def apply_stage(c: dict, old: str, new: str) -> tuple[str, str]:
+def current_nginx() -> str:
+    return LEASE_NGINX.read_text() if LEASE_NGINX.exists() else ""
+
+
+def apply_stage(c: dict, old: str, new: str, text: str) -> tuple[str, str]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
     what is enforced afterwards. Only what this agent set is ever undone: an operator's own
     maintenance mode is not touched. A bench failure changes nothing that was enforced before
-    (the pause stays up on the way down) and is retried on the next run."""
+    (the pause stays up on the way down) and is retried on the next run. `text` is the nginx
+    include the new stage wants (empty for none); it is written when it differs from what is
+    there, so the bar's day count moves daily."""
     notes = []
     if new == "readonly" and old != "readonly":
         rc = maintenance(c, True)
@@ -249,12 +349,11 @@ def apply_stage(c: dict, old: str, new: str) -> tuple[str, str]:
         if rc:
             return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old
         notes.append("maintenance mode off")
-    if new == "restricted" and old != "restricted":
-        LEASE_NGINX.write_text(RESTRICTED_NGINX)
-        notes.append("desk and storefront paused" if nginx_reload() else "desk pause written but nginx did not reload it")
-    elif old == "restricted" and new != "restricted":
-        LEASE_NGINX.write_text("")
-        notes.append("desk and storefront back" if nginx_reload() else "desk pause lifted but nginx did not reload")
+    if text != current_nginx():
+        LEASE_NGINX.write_text(text)
+        what = {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
+                "readonly": "the notice on the staff pages"}.get(new, "notice and pause removed")
+        notes.append(what if nginx_reload() else what + " (written, but nginx did not reload it)")
     return "; ".join(notes), new
 
 
@@ -288,10 +387,13 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         else:
             le = doc["lease"]
             st["state"], st["days_left"] = lease_state(le, today)
-            st.update(issued=le.get("issued"), expires=le["expires"], grace_days=le.get("grace_days", 0), ladder=bool(le.get("ladder")))
-    want = st["state"] if st["ladder"] and st["state"] in ("restricted", "readonly") else ""
-    if want != (prev.get("enforced") or ""):
-        st["applied"], st["enforced"] = apply_stage(c, prev.get("enforced") or "", want)
+            st.update(issued=le.get("issued"), expires=le["expires"], grace_days=le.get("grace_days", 0), ladder=bool(le.get("ladder")),
+                      provider=le.get("provider") or "", contact=le.get("contact") or "")
+    # the ladder, where it is on: the notice bar a fortnight ahead, then the pause, then maintenance mode
+    want = st["state"] if st["ladder"] and st["state"] in ("notice", "restricted", "readonly") else ""
+    text = render_nginx(want, st, today) if want else ""
+    if want != (prev.get("enforced") or "") or (want and text != current_nginx()):
+        st["applied"], st["enforced"] = apply_stage(c, prev.get("enforced") or "", want, text)
     sp.write_text(json.dumps(st, indent=1))
     print(f"lease: {st['state']}" + (f" (expires {st['expires']}, {st['days_left']:+d} d, ladder {'on' if st['ladder'] else 'off'})" if "expires" in st else "")
           + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + ("; CLOCK WENT BACK" if st["clock"] == "back" else ""))

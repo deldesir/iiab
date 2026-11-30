@@ -566,11 +566,18 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     assert st["state"] == "unleased" and not st["enforced"] and (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-11-01"
     doc = lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})
     agent.LEASE.write_text(json.dumps(doc))
-    assert agent.lease(c, dt.date(2026, 11, 20)) == 0
-    assert json.loads((tmp_path / "state" / "lease-state.json").read_text())["state"] == "notice" and not ran
+    assert agent.lease(c, dt.date(2026, 11, 20)) == 0                  # the last fortnight: the notice bar on the staff pages, nothing paused
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    text = agent.LEASE_NGINX.read_text()
+    assert st["state"] == "notice" and st["enforced"] == "notice" and not ran
+    assert "fleet-lease-bar" in text and "(dans 11 j)" in text and "(11 d)" in text and "return 503" not in text
+    assert agent.lease(c, dt.date(2026, 11, 21)) == 0                  # a day later: the count moves, the include is rewritten
+    assert "(dans 10 j)" in agent.LEASE_NGINX.read_text() and "rewritten" not in st.get("applied", "")
     assert agent.lease(c, dt.date(2026, 12, 5)) == 0                   # expired, inside the grace: the desk pauses, no bench call
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "restricted" and st["enforced"] == "restricted" and "return 503" in agent.LEASE_NGINX.read_text() and not ran
+    text = agent.LEASE_NGINX.read_text()
+    assert st["state"] == "restricted" and st["enforced"] == "restricted" and "return 503" in text and "fleet-lease-bar" in text and not ran
+    assert "Service en pause" in text and "Service paused" in text and 'href="/erp/pos"' in text and "16 déc. 2026" in text   # renew by the grace's end
     monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 1)   # bench fails (say, missing): the pause stays, retried tomorrow
     assert agent.lease(c, dt.date(2026, 12, 20)) == 0
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
@@ -578,9 +585,10 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     assert len(ran) == 1 and "not set" in st["applied"]
     ran.clear()
     monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
-    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: maintenance mode, the pause file emptied
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: maintenance mode; the pause goes, the bar stays
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "readonly" and st["enforced"] == "readonly" and agent.LEASE_NGINX.read_text() == ""
+    text = agent.LEASE_NGINX.read_text()
+    assert st["state"] == "readonly" and st["enforced"] == "readonly" and "return 503" not in text and "Service suspendu" in text
     assert len(ran) == 1 and "set-maintenance-mode on" in ran[0] and "bash -lc" in ran[0]
     assert agent.lease(c, dt.date(2026, 12, 18)) == 0                  # the clock went back: recorded, nothing bypassed
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
@@ -589,7 +597,7 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     agent.LEASE.write_text(json.dumps(doc))
     assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # renewed: only what the agent set is undone
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1]
+    assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1] and agent.LEASE_NGINX.read_text() == ""
     other = lease.sign({"v": 1, "box": "box-003", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})
     agent.LEASE.write_text(json.dumps(other))
     assert agent.lease(c, dt.date(2026, 12, 22)) == 0                  # another box's lease: invalid, and the ladder is not run on it
@@ -600,6 +608,99 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     assert agent.lease(c, dt.date(2026, 12, 23)) == 0
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
     assert st["state"] == "readonly" and st["enforced"] == "" and len(ran) == before   # our own box: state only
+    assert agent.LEASE_NGINX.read_text() == ""                          # and no bar either: nothing is enforced there
+
+
+def test_the_notice_names_the_provider_from_the_lease_and_is_safe_inside_nginx(lease_key, fake, tmp_path, monkeypatch, scratch, capsys):
+    """The provider block at the top of the inventory travels inside the signed lease; the agent
+    spells it into the bar with entities, so a quote, a dollar or a tag in it cannot break the
+    nginx include or the page."""
+    import datetime as dt
+    lease = lease_key
+    inv_text = (scratch / "fleet.yml").read_text() + "provider:\n  name: Example Provider\n  contact: \"O'Brien <ops@example.test> $5\"\n"
+    (scratch / "fleet.yml").write_text(inv_text)
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    le = lease.stored("box-002")["lease"]
+    assert le["provider"] == "Example Provider" and le["contact"] == "O'Brien <ops@example.test> $5"
+    agent = _agent()
+    monkeypatch.setattr(agent, "STATE", tmp_path / "state")
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "fleet-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", lease.pub_path())
+    monkeypatch.setattr(agent, "LEASE_NGINX", tmp_path / "fleet-lease.conf")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.LEASE.write_text(json.dumps(lease.stored("box-002")))
+    c = {"FLEET_BOX_ID": "box-002", "TIMEZONE": "UTC"}
+    expires = dt.date.fromisoformat(le["expires"])
+    assert agent.lease(c, expires - dt.timedelta(days=3)) == 0
+    text = agent.LEASE_NGINX.read_text()
+    assert "Example Provider : O&#x27;Brien &lt;ops@example.test&gt; &#36;5" in text
+    assert "$5" not in text and "O'Brien" not in text and "<ops" not in text
+    for line in text.splitlines():                                    # every nginx string closes on the line it opened
+        assert line.count("'") % 2 == 0, line
+    assert "(dans 3 j)" in text and f"{expires.day} " in text
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert st["contact"].startswith("O'Brien") and st["enforced"] == "notice"
+    bare = lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})
+    agent.LEASE.write_text(json.dumps(bare))                            # a lease without a provider block: the generic line
+    assert agent.lease(c, dt.date(2026, 11, 25)) == 0
+    assert "Contactez votre fournisseur de service" in agent.LEASE_NGINX.read_text()
+
+
+def test_lease_renew_keeps_the_ladder_and_grace_and_only_the_due_ones_with_all(lease_key, fake, capsys, scratch):
+    import datetime as dt
+    lease = lease_key
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    assert cli.main(["lease", "issue", "hotel", "--grace", "7", "--ladder", "off"]) == 0
+    capsys.readouterr()
+    assert cli.main(["lease", "renew", "--all"]) == 0
+    assert "nothing due" in capsys.readouterr().out
+    inv = config.load_inventory()
+    soon = lease.today_for(_box(inv, "box-003")) + dt.timedelta(days=3)   # the hotel's lease inside its notice
+    lease.stored_path("box-003").write_text(json.dumps(lease.sign({"v": 1, "box": "box-003", "issued": "2026-11-01", "expires": soon.isoformat(), "grace_days": 7, "ladder": False})))
+    assert cli.main(["lease", "renew", "--all"]) == 0
+    out = capsys.readouterr().out
+    assert "box-003 hotel: renewed to" in out and "(was notice, +3 d)" in out and "box-002" not in out
+    le = lease.stored("box-003")["lease"]
+    assert le["grace_days"] == 7 and le["ladder"] is False and le["expires"] == (lease.today_for(_box(inv, "box-003")) + dt.timedelta(days=30)).isoformat()
+    assert cli.main(["lease", "renew", "shop", "--days", "60"]) == 0   # named: renewed although valid, with the length asked
+    assert "box-002 shop: renewed to" in capsys.readouterr().out
+    assert lease.stored("box-002")["lease"]["expires"] == (lease.today_for(_box(inv, "box-002")) + dt.timedelta(days=60)).isoformat()
+    assert "lease renew box-002" in (scratch / "state" / "actions.log").read_text()
+    with pytest.raises(SystemExit, match="name the box"):
+        cli.main(["lease", "renew"])
+    from fleet_tool import state
+    state.write_check({"id": "box-002", "checked_at": "2026-10-29T00:00:00+00:00", "status": "CRIT",
+                       "findings": [{"level": "CRIT", "code": "unpaid", "message": "unpaid 20 d past due"}]})
+    lease.stored_path("box-002").write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": soon.isoformat(), "grace_days": 14, "ladder": True})))
+    assert cli.main(["lease", "renew", "--all"]) == 1                 # the obligations block one box; the loop reports it and goes on
+    out = capsys.readouterr().out
+    assert "box-002 shop: NOT renewed, unpaid 20 d past due" in out
+    assert cli.main(["lease", "renew", "--all", "--anyway"]) == 0
+
+
+def test_the_digest_counts_the_leases_to_renew_and_the_nightly_check_renews_them(lease_key, fake, capsys, scratch):
+    import datetime as dt
+    lease = lease_key
+    inv = config.load_inventory()
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    assert "lease" not in checks.build_digest(inv, {}).splitlines()[0]          # valid: not a word about it
+    soon = lease.today_for(_box(inv, "box-002")) + dt.timedelta(days=2)
+    lease.stored_path("box-002").write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": soon.isoformat(), "grace_days": 14, "ladder": True})))
+    gone = lease.today_for(_box(inv, "box-003")) - dt.timedelta(days=2)
+    lease.stored_path("box-003").write_text(json.dumps(lease.sign({"v": 1, "box": "box-003", "issued": "2026-10-01", "expires": gone.isoformat(), "grace_days": 14, "ladder": True})))
+    text = checks.build_digest(inv, {})
+    assert "; 2 leases to renew" in text.splitlines()[0]
+    assert f"Leases: box-002 shop ends {soon} (2 d); box-003 hotel EXPIRED {gone}, paused · fleet lease renew --all" in text
+    capsys.readouterr()
+    assert cli.main(["check", "--all", "--no-push"]) == 0                      # auto_renew off: the check only reports
+    assert lease.stored("box-002")["lease"]["expires"] == soon.isoformat()
+    (scratch / "fleet.yml").write_text((scratch / "fleet.yml").read_text() + "auto_renew: true\n")
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    out = capsys.readouterr().out
+    assert "lease: box-002 shop: renewed to" in out and "lease: box-003 hotel: renewed to" in out
+    digest = (scratch / "state" / "latest-digest.txt").read_text()
+    assert "to renew" not in digest.splitlines()[0] and "· lease: box-002 shop: renewed to" in digest and "Leases:" not in digest
+    assert lease.stored("box-002")["lease"]["expires"] == (lease.today_for(_box(inv, "box-002")) + dt.timedelta(days=30)).isoformat()
 
 
 def test_check_judges_the_lease_the_probe_reports(scratch):
