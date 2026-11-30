@@ -18,7 +18,8 @@ never printed). Then:
   5. one push monitor "fleet-check" that `fleet check` feeds (down = a box failed)
   6. a status page /status/fleet listing the ERP api monitors
 
-Re-running only adds what is missing; --prune also deletes a box's monitors of kinds it no
+Re-running adds what is missing and re-points a probe whose address moved in the inventory;
+--prune also deletes a box's monitors of kinds it no
 longer warrants (a box that lost a service, a hub that carries no shop). Exit 0 on success.
   --rename OLD NEW [--alias A]: rename one box's monitors (and refresh its push token) and exit;
   used by `fleet rename`.
@@ -276,8 +277,16 @@ def main() -> int:
 
     def ensure(spec: dict, legacy: str | None = None) -> int | None:
         if spec["name"] in have:
-            print("monitor exists:", spec["name"])
-            return have[spec["name"]]["id"]
+            cur = have[spec["name"]]
+            # A probe that points at yesterday's address is a monitor that is down for ever and
+            # says nothing new: when the inventory's address moved, move the probe with it.
+            if spec.get("url") and cur.get("url") != spec["url"]:
+                m = dict(cur); m["url"] = spec["url"]
+                r = sio.call("editMonitor", m, timeout=30)
+                print(("monitor re-pointed: " if r.get("ok") else "monitor re-point FAILED: ") + spec["name"])
+            else:
+                print("monitor exists:", spec["name"])
+            return cur["id"]
         if legacy and legacy in have:                      # same monitor under its pre-alias name
             m = dict(have[legacy]); m["name"] = spec["name"]
             r = sio.call("editMonitor", m, timeout=30)

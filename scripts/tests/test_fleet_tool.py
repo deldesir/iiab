@@ -931,3 +931,208 @@ def test_manifest_capture_reads_the_hub_by_role_when_no_box_is_named(scratch, fa
     assert "captured 2026.10-r3" in out
     assert {c[1] for c in fake.calls if c[0] == "run_on"} == {"box-001"}        # the hub record, not a box called "hub"
     assert releases.manifest_apps(releases.read_manifest("2026.10-r3"))
+
+
+def _scp_fails_for(fake, monkeypatch, box_id):
+    real = fake.scp_to
+
+    def scp_to(box, src, dest, mode="0755"):
+        if box.get("id") == box_id:
+            raise subprocess.CalledProcessError(255, ["scp"])
+        return real(box, src, dest, mode)
+    monkeypatch.setattr(fake, "scp_to", scp_to)
+
+
+def test_a_lease_that_did_not_reach_the_box_stays_due_and_the_night_goes_on(lease_key, fake, capsys, scratch, monkeypatch):
+    import datetime as dt
+    lease = lease_key
+    inv = config.load_inventory()
+    for bid in ("box-002", "box-003"):
+        soon = lease.today_for(_box(inv, bid)) + dt.timedelta(days=2)
+        lease.stored_path(bid).parent.mkdir(parents=True, exist_ok=True)
+        lease.stored_path(bid).write_text(json.dumps(lease.sign({"v": 1, "box": bid, "issued": "2026-11-01", "expires": soon.isoformat(), "grace_days": 14, "ladder": True})))
+    _scp_fails_for(fake, monkeypatch, "box-002")
+    capsys.readouterr()
+    assert cli.main(["lease", "renew", "--all"]) == 1
+    out = capsys.readouterr().out
+    assert "box-002 shop: NOT renewed" in out and "box-003 hotel: renewed to" in out        # one box out of reach does not stop the others
+    assert lease.stored("box-002")["lease"]["expires"] == soon.isoformat()                   # the hub's record still says what the box holds
+    assert not list(lease.stored_path("box-002").parent.glob("*.sending")) and not list(lease.stored_path("box-002").parent.glob("*.tmp"))
+    log = (scratch / "state" / "actions.log").read_text()
+    assert "lease renew box-002 NOT DELIVERED" in log and "lease renew box-003 was=notice" in log
+    assert "; 1 lease to renew" in checks.build_digest(inv, {}).splitlines()[0]             # and it is still due tomorrow
+    with pytest.raises(SystemExit, match="did not reach the box"):
+        cli.main(["lease", "issue", "shop"])
+    assert lease.stored("box-002")["lease"]["expires"] == soon.isoformat()
+
+
+def test_the_nightly_check_writes_its_digest_when_the_renewal_stage_breaks(lease_key, fake, capsys, scratch, monkeypatch):
+    (scratch / "fleet.yml").write_text((scratch / "fleet.yml").read_text() + "auto_renew: true\n")
+
+    def boom(inv, boxes):
+        raise RuntimeError("signing key unreadable")
+    monkeypatch.setattr(checks, "renew_due", boom, raising=False)
+    from fleet_tool import lease
+    monkeypatch.setattr(lease, "renew_due", boom)
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    digest = (scratch / "state" / "latest-digest.txt").read_text()
+    assert "the renewal stage stopped (RuntimeError: signing key unreadable)" in digest and "leases NOT renewed" in digest
+
+
+def test_a_window_nobody_can_read_is_closed_on_the_hub_and_on_the_box():
+    agent = _agent()
+    for bad in ("20:00–05:00", "20h-5h", "8pm-5am", "25:00-05:00", "20:00-05:00 "[:-1] + "x"):
+        assert config.in_window({"maintenance_window": bad, "timezone": "UTC"}) is False, bad
+        assert agent.in_window({"MAINTENANCE_WINDOW": bad, "TIMEZONE": "UTC"}) is False, bad
+    assert config.in_window({"maintenance_window": None}) is True and agent.in_window({}) is True      # no window recorded: nothing to respect
+    assert config.in_window({"maintenance_window": " 00:00-23:59 ", "timezone": "UTC"}) is True
+
+
+def test_the_action_log_names_who_ran_the_command(scratch, monkeypatch):
+    monkeypatch.setenv("SUDO_USER", "someone")
+    monkeypatch.setenv("SSH_CONNECTION", "host-a.example.test 50000 host-b.example.test 22")
+    monkeypatch.delenv("FLEET_ACTOR", raising=False)
+    config.log_action("resume box-002")
+    monkeypatch.setenv("FLEET_ACTOR", "console task 12; rm -rf")
+    config.log_action("suspend box-002")
+    first, second = (scratch / "state" / "actions.log").read_text().splitlines()
+    assert first.endswith("[someone@host-a.example.test] resume box-002")
+    assert "[console_task_12__rm_-rf@host-a.example.test] suspend box-002" in second       # one token, whatever the caller put in it
+
+
+def test_dunning_changes_nothing_when_the_fleet_site_does_not_answer(scratch, fake, capsys, monkeypatch):
+    inv = config.load_inventory()
+    _box(inv, "box-002").update(status="suspended", suspended_for="unpaid")
+    config.save_inventory(inv)
+    monkeypatch.setattr(lifecycle, "site_get", lambda *a, **k: None)
+    import argparse
+    assert lifecycle.cmd_dunning(argparse.Namespace(apply=True, auto=False), config.load_inventory()) == 1
+    assert "nothing was changed" in capsys.readouterr().out
+    assert _box(config.load_inventory(), "box-002")["status"] == "suspended" and not fake.calls   # silence is not a payment
+    assert "dunning skipped" in (scratch / "state" / "actions.log").read_text()
+
+
+def test_suspend_does_not_report_success_when_only_the_restart_worked(scratch, fake):
+    box = _box(config.load_inventory(), "box-002")
+    cmd = lifecycle.bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + lifecycle.maintenance_reload(box)
+    stub = re.sub(r"sudo -u frappe -H bash -lc '[^']*set-maintenance-mode on[^']*'", "false", cmd)
+    stub = re.sub(r"sudo -u frappe -H bash -lc '[^']*clear-cache[^']*'", "true", stub).replace("systemctl restart frappe-bench-frappe-web.service", "true")
+    assert "sudo" not in stub and "systemctl" not in stub
+    assert subprocess.run(["bash", "-c", stub]).returncode != 0                  # the flag failed: the answer is the flag's, not the restart's
+
+
+def test_upgrade_counts_a_box_it_cannot_copy_to_as_failed(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    _scp_fails_for(fake, monkeypatch, "box-002")
+    assert cli.main(["upgrade", "shop", "hotel", "--now"]) == 1
+    out = capsys.readouterr().out
+    assert "could not copy the upgrade to the box" in out and "stopping the rollout" in out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]]
+    assert "result=FAILED" in (scratch / "state" / "actions.log").read_text()
+
+
+def test_the_followed_log_gives_its_verdict_wherever_the_line_stands():
+    reader = upgrade._verdict_then_last("UPGRADE-OK|UPGRADE-FAILED|PREFLIGHT-OK")
+    log = "step 1\nUPGRADE-FAILED: local changes\n" + "".join(f" M file{i}\n" for i in range(9))
+    out = subprocess.run(["bash", "-c", reader], input=log, capture_output=True, text=True).stdout.splitlines()
+    assert out == ["UPGRADE-FAILED: local changes", " M file8"]
+    assert subprocess.run(["bash", "-c", reader], input="", capture_output=True, text=True).stdout == ""
+
+
+def test_backup_pull_refuses_to_mirror_an_empty_source(scratch, fake, tmp_path, capsys):
+    inv = config.load_inventory()
+    inv["backup_mail_box"] = "box-002"
+    config.save_inventory(inv)
+    fake.hosts["shop.example.test"]["run"]["-type f"] = (0, "")                  # the folder is there and holds nothing
+    assert cli.main(["backup-pull", "--dest", str(tmp_path / "copies")]) == 1
+    assert "refusing to mirror an empty folder" in capsys.readouterr().out
+    assert not [c for c in fake.calls if c[0] == "rsync"]
+    assert "REFUSED" in (scratch / "state" / "actions.log").read_text()
+
+
+def _lab_agent(lease, tmp_path, monkeypatch):
+    agent = _agent()
+    monkeypatch.setattr(agent, "STATE", tmp_path / "state")
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "fleet-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", lease.pub_path())
+    monkeypatch.setattr(agent, "LEASE_NGINX", tmp_path / "fleet-lease.conf")
+    return agent, {"FLEET_BOX_ID": "box-002", "TIMEZONE": "UTC", "BENCH": "/home/frappe/frappe-bench", "SITE": "site.local"}
+
+
+def test_the_agent_survives_an_unreadable_record_and_still_lifts_what_it_set(lease_key, tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    lease = lease_key
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    ran = []
+    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: maintenance mode
+    sp = tmp_path / "state" / "lease-state.json"
+    assert json.loads(sp.read_text())["enforced"] == "readonly" and "set-maintenance-mode on" in ran[-1]
+    sp.write_text("")                                                   # a full disk, a power cut
+    (tmp_path / "state" / "lease-clock").write_text("not a date\n")
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})))
+    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # the shop renewed: the run goes on and lifts the maintenance mode
+    st = json.loads(sp.read_text())
+    assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1] and agent.LEASE_NGINX.read_text() == ""
+    assert (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-12-21"
+    assert "state file was unreadable" in capsys.readouterr().out
+    assert not list((tmp_path / "state").glob("*.tmp"))
+
+
+def test_the_agent_tries_nginx_again_until_the_pages_follow_the_lease(lease_key, tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    lease = lease_key
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    reloads = []
+    monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
+    assert agent.lease(c, dt.date(2026, 12, 5)) == 0                   # paused
+    sp = tmp_path / "state" / "lease-state.json"
+    assert json.loads(sp.read_text())["enforced"] == "restricted" and "nginx" not in json.loads(sp.read_text())
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-05", "expires": "2027-01-04", "grace_days": 15, "ladder": True})))
+    monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(0) or False)
+    assert agent.lease(c, dt.date(2026, 12, 6)) == 0                   # renewed, but nginx would not reload: the pause is still on the pages
+    st = json.loads(sp.read_text())
+    assert st["nginx"] == "pending" and "still the stage before" in st["applied"] and "NGINX DID NOT TAKE THE CHANGE" in capsys.readouterr().out
+    n = len(reloads)
+    assert agent.lease(c, dt.date(2026, 12, 6)) == 0 and len(reloads) == n + 1          # tried again, although nothing else changed
+    monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
+    assert agent.lease(c, dt.date(2026, 12, 6)) == 0
+    assert "nginx" not in json.loads(sp.read_text())
+    n = len(reloads)
+    assert agent.lease(c, dt.date(2026, 12, 6)) == 0 and len(reloads) == n              # settled: nothing more to do
+
+
+def test_maintenance_on_is_all_or_nothing(monkeypatch):
+    agent = _agent()
+    ran = []
+    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    c = {"BENCH": "/home/frappe/frappe-bench", "SITE": "site.local"}
+    agent.maintenance(c, True)
+    agent.maintenance(c, False)
+    on, off = ran
+    assert on.index("set-maintenance-mode on") < on.index("restart frappe-bench-frappe-web") < on.index("set-maintenance-mode off") and on.rstrip().endswith("false; }")
+    assert "set-maintenance-mode on" not in off and "||" not in off
+    # the shape, with the bench and the restart stubbed: a failed restart takes the flag back and says "failed"
+    stub = re.sub(r'sudo -u "\$\(stat -c %U [^)]*\)" -H bash -lc \'[^\']*set-maintenance-mode (on|off)\'', r"echo flag-\1", on)
+    stub = re.sub(r'sudo -u "\$\(stat -c %U [^)]*\)" -H bash -lc \'[^\']*clear-cache\'', "true", stub).replace("systemctl restart frappe-bench-frappe-web.service", "false")
+    assert "sudo" not in stub and "systemctl" not in stub
+    p = subprocess.run(["bash", "-c", stub], capture_output=True, text=True)
+    assert p.returncode != 0 and p.stdout.split() == ["flag-on"]          # the take-back ran (its output is discarded), and the answer is "not set"
+
+
+def test_check_says_when_a_box_nginx_did_not_take_the_lease_include(scratch):
+    inv = config.load_inventory()
+    catalog = config.load_catalog()
+    box = _box(inv, "box-002")
+    from conftest import GOOD_PROBE
+    for line, level, needle in (("lease=valid 2027-01-04 -!nginx ok", "CRIT", "a renewed shop may still be paused"),
+                                ("lease=restricted 2026-12-01 restricted!nginx ok", "CRIT", "not enforced")):
+        raw = checks.parse_probe(GOOD_PROBE[1].replace("lease=", line), [])
+        raw["heads"] = {}
+        hits = [f for f in checks.evaluate(box, raw, inv, catalog)["findings"] if f["code"] == "lease"]
+        assert any(f["level"] == level and needle in f["message"] for f in hits), line
+        assert any("did not take the lease include" in f["message"] for f in hits), line

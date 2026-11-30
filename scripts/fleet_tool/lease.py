@@ -90,22 +90,47 @@ def handover_line(doc: dict) -> str:
     return base64.b64encode(canonical(doc["lease"]) + b"." + doc["sig"].encode()).decode()
 
 
-def deliver(box: dict, doc: dict) -> str:
-    p = stored_path(box["id"])
+class Undelivered(Exception):
+    """The lease did not reach the box, so the hub's record must not say that it did."""
+
+
+def _store(box_id: str, doc: dict) -> Path:
+    p = stored_path(box_id)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(doc, indent=1))
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=1))
+    os.replace(tmp, p)                                  # whole or not at all: a cut-short file would stop every later command
+    return p
+
+
+def deliver(box: dict, doc: dict) -> str:
+    """Hand the lease to the box. The hub's stored copy is what every later command reads as
+    "the lease this box holds" (what is due, what the digest says), so for a box the hub
+    reaches it is written only once the box has the file: a lease that stayed here must
+    still read as due tomorrow."""
     if box["mode"] == "push":
+        p = _store(box["id"], doc)
         return f"offline box: hand the lease over on site (door two or three)\n  file: {p}\n  paste line: {handover_line(doc)}"
     if box.get("local"):
         LOCAL_ETC.mkdir(parents=True, exist_ok=True)
         (LOCAL_ETC / "fleet-lease.json").write_text(json.dumps(doc, indent=1))
         (LOCAL_ETC / "fleet-lease.pub").write_bytes(pub_path().read_bytes())
+        _store(box["id"], doc)
         if Path(AGENT).exists():                        # the hub's own agent reads it at once, as a box's does
             rc, out, _ = run_local([AGENT, "lease"])
             return "installed on this hub; " + (out.strip()[-200:] or f"agent rc={rc}")
         return "installed on this hub"
-    scp_to(box, p, BOX_LEASE, "0644")
-    scp_to(box, pub_path(), BOX_PUB, "0644")
+    out_p = stored_path(box["id"]).with_name(f"{box['id']}.sending")
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(doc, indent=1))
+    try:
+        scp_to(box, out_p, BOX_LEASE, "0644")
+        scp_to(box, pub_path(), BOX_PUB, "0644")
+    except (subprocess.CalledProcessError, OSError) as e:
+        raise Undelivered(f"the lease did not reach the box ({e.__class__.__name__}); the hub keeps the lease it had on record") from None
+    finally:
+        out_p.unlink(missing_ok=True)
+    _store(box["id"], doc)
     rc, out = run_on(box, f"test -x {AGENT} && {AGENT} lease || echo 'no agent on this box: fleet lease deploy'", timeout=120)
     return out.strip()[-300:] or f"rc={rc}"
 
@@ -157,8 +182,13 @@ def renew(box: dict, inv: dict, days: int | None, anyway: bool) -> tuple[str, bo
     except Blocked as e:
         return f"{label(box)}: NOT renewed, {str(e).split('does not meet its obligations: ', 1)[-1].splitlines()[0]}", False
     le = new["lease"]
+    try:
+        said = deliver(box, new).splitlines()[0]
+    except Undelivered as e:
+        log_action(f"lease renew {box['id']} NOT DELIVERED was={st}({left:+d}d)")
+        return f"{label(box)}: NOT renewed, {e}", False
     log_action(f"lease renew {box['id']} was={st}({left:+d}d) expires={le['expires']} grace={le['grace_days']} ladder={le['ladder']} anyway={anyway}")
-    return f"{label(box)}: renewed to {le['expires']} (was {st}, {left:+d} d); " + deliver(box, new).splitlines()[0], True
+    return f"{label(box)}: renewed to {le['expires']} (was {st}, {left:+d} d); " + said, True
 
 
 def renew_due(inv: dict, boxes: list[dict] | None = None, days: int | None = None, anyway: bool = False) -> list[str]:
@@ -230,14 +260,20 @@ def cmd_lease(a, inv):
         le = doc["lease"]
         log_action(f"lease issue {box['id']} expires={le['expires']} grace={le['grace_days']} ladder={le['ladder']} anyway={a.anyway}")
         print(f"lease for {label(box)}: {le['issued']} to {le['expires']}, grace {le['grace_days']} d, ladder {'on' if le['ladder'] else 'off'}")
-        print(deliver(box, doc))
+        try:
+            print(deliver(box, doc))
+        except Undelivered as e:
+            sys.exit(f"fleet: {label(box)}: {e}")
         return 0
     if a.action == "revoke":
         grace = int(DAYS.get(box["connectivity"], (0, int(box.get("grace_days") or 15)))[1])
         doc = issue(box, inv, None, grace, None, True, expires=today_for(box) - dt.timedelta(days=grace + 1))
         log_action(f"lease revoke {box['id']} reason={a.reason!r}")
         print(f"lease for {label(box)} revoked (expired, past its grace: the ladder's last step applies at once). Reason: {a.reason or '-'}")
-        print(deliver(box, doc))
+        try:
+            print(deliver(box, doc))
+        except Undelivered as e:
+            sys.exit(f"fleet: {label(box)}: {e}")
         print(f"Undo: fleet lease issue {box['id']} --anyway")
         return 0
     if a.action == "deploy":

@@ -232,11 +232,15 @@ def report(c: dict) -> int:
 
 
 def in_window(c: dict) -> bool:
-    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", c.get("MAINTENANCE_WINDOW") or "")
-    if not m:
-        return True
+    w = str(c.get("MAINTENANCE_WINDOW") or "").strip()
+    if not w:
+        return True                                 # no window recorded: nothing to respect
+    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", w)
+    try:
+        start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
+    except (TypeError, ValueError):
+        return False                                # a window nobody can read is closed (the hub's rule too)
     now = dt.datetime.now(ZoneInfo(c.get("TIMEZONE") or "UTC")).time()
-    start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
     return start <= now <= end if start <= end else (now >= start or now <= end)
 
 
@@ -323,38 +327,57 @@ def bench_cmd(c: dict, args: str) -> str:
 
 
 def maintenance(c: dict, on: bool) -> int:
-    """Flip the site's maintenance mode and restart the web service (its workers cache the site config)."""
-    return run(bench_cmd(c, f"set-maintenance-mode {'on' if on else 'off'}") + " && " + bench_cmd(c, "clear-cache") + " >/dev/null && systemctl restart frappe-bench-frappe-web.service")
+    """Flip the site's maintenance mode and restart the web service (its workers cache the site
+    config). Turning it ON is all or nothing: when a later step fails the flag is taken back,
+    because the caller then records "not set", and a flag left behind that record would never be
+    lifted by a renewal (a paid-up shop in maintenance at its next restart). Turning it OFF that
+    fails halfway is simply run again on the next check."""
+    reload_web = "{ " + bench_cmd(c, "clear-cache") + " >/dev/null 2>&1; systemctl restart frappe-bench-frappe-web.service; }"
+    if on:
+        return run(bench_cmd(c, "set-maintenance-mode on") + " && " + reload_web
+                   + " || { " + bench_cmd(c, "set-maintenance-mode off") + " >/dev/null 2>&1; false; }")
+    return run(bench_cmd(c, "set-maintenance-mode off") + " && " + reload_web)
+
+
+def put(path: Path, text: str) -> None:
+    """Whole or not at all: a file cut short by a full disk or a power cut would stop every later run."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 def current_nginx() -> str:
     return LEASE_NGINX.read_text() if LEASE_NGINX.exists() else ""
 
 
-def apply_stage(c: dict, old: str, new: str, text: str) -> tuple[str, str]:
+def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> tuple[str, str, bool]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
     what is enforced afterwards. Only what this agent set is ever undone: an operator's own
     maintenance mode is not touched. A bench failure changes nothing that was enforced before
     (the pause stays up on the way down) and is retried on the next run. `text` is the nginx
     include the new stage wants (empty for none); it is written when it differs from what is
-    there, so the bar's day count moves daily."""
+    there, so the bar's day count moves daily. The third value says whether nginx serves what
+    was written: when it does not (`retry` on the next run), the pages are still the stage
+    before, which matters most on the way down, where a renewed shop would stay paused."""
     notes = []
     if new == "readonly" and old != "readonly":
         rc = maintenance(c, True)
         if rc:
-            return f"maintenance mode not set (bench rc={rc}); retried on the next run", old
+            return f"maintenance mode not set (bench rc={rc}); retried on the next run", old, not retry
         notes.append("maintenance mode on")
     if old == "readonly" and new != "readonly":
         rc = maintenance(c, False)
         if rc:
-            return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old
+            return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old, not retry
         notes.append("maintenance mode off")
-    if text != current_nginx():
-        LEASE_NGINX.write_text(text)
+    served = True
+    if text != current_nginx() or retry:
+        put(LEASE_NGINX, text)
         what = {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
                 "readonly": "the notice on the staff pages"}.get(new, "notice and pause removed")
-        notes.append(what if nginx_reload() else what + " (written, but nginx did not reload it)")
-    return "; ".join(notes), new
+        served = nginx_reload()
+        notes.append(what if served else what + " (written, but nginx did not take it: the pages are still the stage before; tried again on the next run)")
+    return "; ".join(notes), new, served
 
 
 def nginx_reload() -> bool:
@@ -368,14 +391,28 @@ def nginx_reload() -> bool:
 def lease(c: dict, today: dt.date | None = None) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     sp = STATE / "lease-state.json"
-    prev = json.loads(sp.read_text()) if sp.exists() else {}
+    try:
+        prev = json.loads(sp.read_text()) if sp.exists() else {}
+    except (ValueError, OSError):
+        prev = None
+    if not isinstance(prev, dict):
+        # An unreadable record must not stop the lease check for good (a shop that renewed would
+        # stay paused), nor make the agent forget what it set: the include it wrote names its stage.
+        head = (current_nginx().splitlines() or [""])[0]
+        m = re.search(r"lease: stage (notice|restricted|readonly)\b", head)
+        prev = {"enforced": m[1] if m else ""}
+        print(f"lease: the state file was unreadable; taking the enforced stage from the nginx include ({prev['enforced'] or 'none'})")
     today = today or dt.datetime.now(ZoneInfo(c.get("TIMEZONE") or "UTC")).date()
     st = {"checked": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "state": "unleased", "ladder": False, "enforced": prev.get("enforced", ""), "clock": "ok"}
     hw = STATE / "lease-clock"
-    if hw.exists() and today < dt.date.fromisoformat(hw.read_text().strip()):
+    try:
+        mark = dt.date.fromisoformat(hw.read_text().strip()) if hw.exists() else None
+    except (ValueError, OSError):
+        mark = None                               # an unreadable mark is written again, not a reason to stop
+    if mark and today < mark:
         st["clock"] = "back"                      # the high-water mark stays; a clock set back is a finding, not a bypass
     else:
-        hw.write_text(today.isoformat() + "\n")
+        put(hw, today.isoformat() + "\n")
     if LEASE.exists():
         try:
             doc = json.loads(LEASE.read_text())
@@ -392,11 +429,14 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     # the ladder, where it is on: the notice bar a fortnight ahead, then the pause, then maintenance mode
     want = st["state"] if st["ladder"] and st["state"] in ("notice", "restricted", "readonly") else ""
     text = render_nginx(want, st, today) if want else ""
-    if want != (prev.get("enforced") or "") or (want and text != current_nginx()):
-        st["applied"], st["enforced"] = apply_stage(c, prev.get("enforced") or "", want, text)
-    sp.write_text(json.dumps(st, indent=1))
+    retry = prev.get("nginx") == "pending"
+    if want != (prev.get("enforced") or "") or (want and text != current_nginx()) or retry:
+        st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry)
+        if not served:
+            st["nginx"] = "pending"               # read by the probe, so the hub's check says it too
+    put(sp, json.dumps(st, indent=1))
     print(f"lease: {st['state']}" + (f" (expires {st['expires']}, {st['days_left']:+d} d, ladder {'on' if st['ladder'] else 'off'})" if "expires" in st else "")
-          + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + ("; CLOCK WENT BACK" if st["clock"] == "back" else ""))
+          + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + ("; CLOCK WENT BACK" if st["clock"] == "back" else "") + ("; NGINX DID NOT TAKE THE CHANGE" if st.get("nginx") else ""))
     return 0
 
 

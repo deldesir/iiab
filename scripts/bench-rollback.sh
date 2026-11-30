@@ -31,6 +31,14 @@ STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
 fail() { echo "ROLLBACK-FAILED: $*"; [ "$STOPPED" = 1 ] && { echo "restarting services after failure"; start_services; }; exit 1; }
 site_conf() { python3 -c "import json,sys; print(json.load(open('$B/sites/$SITE/site_config.json')).get(sys.argv[1], ''))" "$1"; }
+key=""
+decrypt() {   # Frappe encrypts backups with gpg symmetric + the site's key; names carry -enc
+  if [[ "$1" == *-enc.* ]]; then
+    [ -n "$key" ] || key=$(site_conf backup_encryption_key)
+    [ -n "$key" ] || fail "encrypted backup but no backup_encryption_key in site_config"
+    gpg --batch --yes --quiet --passphrase-fd 3 --pinentry-mode loopback -d "$1" 3<<<"$key"
+  else cat "$1"; fi
+}
 
 APPS=$(tr "\n" " " < $B/sites/apps.txt 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
@@ -69,6 +77,23 @@ else
   echo "restore: none (code only)"
 fi
 [ -n "$RELEASE" ] && echo "release: $RELEASE"
+# Every app already at its target while the database is to go back: the code would stay and the
+# data would lose everything since the backup, under a ROLLBACK-OK. That is what a record
+# overwritten by a rerun of the upgrade produces. Refuse; a person decides (SAME_CODE_OK=1).
+moves=0
+for a in $APPS; do [ -n "${TARGET[$a]:-}" ] && [ "$(val "git -C apps/$a rev-parse HEAD")" != "${TARGET[$a]}" ] && moves=$((moves + 1)); done
+if [ "$RESTORE" = 1 ] && [ "$moves" = 0 ] && [ "${SAME_CODE_OK:-0}" != 1 ]; then
+  fail "no app would change commit, so this would only put the database back to $(basename "$DB_BACKUP"); the record names no earlier code. Nothing was touched. SAME_CODE_OK=1 restores that data under the code that runs now"
+fi
+if [ "$RESTORE" = 1 ]; then
+  # Read the backup to its end now, while the site still runs on its own database: a dump
+  # that is cut short or does not decrypt must stop the rollback here, not after the drop.
+  decrypt "$DB_BACKUP" | gzip -t || fail "the database backup does not read to its end: $DB_BACKUP. Nothing was touched"
+  for f in ${FILES_BACKUP:+"$FILES_BACKUP"} ${PRIVATE_BACKUP:+"$PRIVATE_BACKUP"}; do
+    decrypt "$f" | tar -tf - >/dev/null || fail "the files backup does not read to its end: $f. Nothing was touched"
+  done
+  echo "backup read to its end: ok"
+fi
 [ "$DRY_RUN" = 1 ] && { echo "ROLLBACK-PLAN-OK"; exit 0; }
 
 step "safety backup of the current state"
@@ -104,10 +129,6 @@ fi
 
 if [ "$RESTORE" = 1 ]; then
   db=$(site_conf db_name); dbuser=$(site_conf db_user); [ -n "$dbuser" ] || dbuser=$db
-  key=$(site_conf backup_encryption_key)
-  decrypt() {   # Frappe encrypts backups with gpg symmetric + the site's key; names carry -enc
-    if [[ "$1" == *-enc.* ]]; then [ -n "$key" ] || fail "encrypted backup but no backup_encryption_key in site_config"; gpg --batch --yes --quiet --passphrase "$key" --pinentry-mode loopback -d "$1"; else cat "$1"; fi
-  }
   step "restore database $db from $(basename "$DB_BACKUP")"
   mysql -e "DROP DATABASE \`$db\`; CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON \`$db\`.* TO '$dbuser'@'localhost'; FLUSH PRIVILEGES;" || fail "recreate database"
   decrypt "$DB_BACKUP" | gunzip -c | mysql "$db" || fail "import database"

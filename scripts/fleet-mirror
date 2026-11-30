@@ -41,5 +41,6 @@ ok=0; failed=0
     fi
   done
   echo "MIRROR-DONE ok=$ok failed=$failed"
+  [ "$failed" -eq 0 ]                 # the block's own status: the counters do not outlive this pipeline
 } | tee -a "$LOG"
-exit $(( failed > 0 ))
+exit "${PIPESTATUS[0]}"

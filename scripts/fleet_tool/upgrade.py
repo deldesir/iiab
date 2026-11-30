@@ -5,6 +5,7 @@ import argparse
 import datetime as dt
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -33,14 +34,25 @@ def box_log(box: dict, prefix: str) -> tuple[str, int]:
     return log, start
 
 
+def _verdict_then_last(markers: str) -> str:
+    """The verdict line wherever it stands in this run's part of the log (a failure can be
+    followed by a list of files, and three lines of tail would miss it for an hour), then the
+    last line, which is the progress to show."""
+    return "awk '/^(" + markers + ")/{m=$0} {l=$0} END{if(m)print m; if(NR)print l}'"
+
+
 def upgrade_box(box: dict, rid: str | None, preflight: bool, allow_discard: str | None) -> bool:
     if not UPGRADE_SCRIPT.exists():
         sys.exit(f"fleet: {UPGRADE_SCRIPT} missing")
-    scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
     env = []
-    if rid:
-        scp_to(box, manifest_path(rid), "/root/bench-upgrade.manifest", "0644")
-        env.append("--setenv=MANIFEST=/root/bench-upgrade.manifest")
+    try:
+        scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
+        if rid:
+            scp_to(box, manifest_path(rid), "/root/bench-upgrade.manifest", "0644")
+            env.append("--setenv=MANIFEST=/root/bench-upgrade.manifest")
+    except (subprocess.CalledProcessError, OSError) as e:      # an unreachable box is a failed box with a line in the log, not a traceback
+        print(f"   could not copy the upgrade to the box ({e.__class__.__name__}); nothing was started there")
+        return False
     if preflight:
         env.append("--setenv=PREFLIGHT_ONLY=1")
     if allow_discard:
@@ -57,7 +69,7 @@ def upgrade_box(box: dict, rid: str | None, preflight: bool, allow_discard: str 
     deadline, last = time.time() + 3600, ""
     while time.time() < deadline:
         time.sleep(20)
-        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | tail -n 3")
+        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("UPGRADE-OK|UPGRADE-FAILED|PREFLIGHT-OK")}")
         tail = out.splitlines()[-1] if out else ""
         if tail != last:
             print(f"   {tail}")
@@ -142,7 +154,7 @@ def cmd_rollback(a, inv):
     deadline, last, ok = time.time() + 3600, "", None
     while time.time() < deadline:
         time.sleep(20)
-        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | tail -n 3")
+        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("ROLLBACK-OK|ROLLBACK-FAILED")}")
         tail = out.splitlines()[-1] if out else ""
         if tail != last:
             print(f"   {tail}")
@@ -171,6 +183,13 @@ def cmd_backup_pull(a, inv):
     dest = Path(a.dest or str(HUB_BACKUPS))
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     src = f"{mail_box['ssh_user']}@{mail_box['reach']['ssh']}:{HUB_BACKUPS}/"
+    # The mirror follows deletions, so an empty source (a disk that did not mount, a folder
+    # rebuilt) would empty the second copy on the very day it is needed. Refuse that day.
+    rc, seen = run_on(mail_box, f"find {HUB_BACKUPS} -type f 2>/dev/null | head -n 1", timeout=60)
+    if rc == 0 and not seen.strip():
+        log_action(f"backup-pull from={mail_box['id']} REFUSED: the source holds no file")
+        print(f"{mail_box['id']} holds no backup file under {HUB_BACKUPS}: refusing to mirror an empty folder over the copies kept here")
+        return 1
     rc, err = rsync(src, str(dest) + "/", delete=True)
     print(err[-300:] if rc else f"backup copies mirrored from {mail_box['id']} to {dest}")
     log_action(f"backup-pull from={mail_box['id']} rc={rc}")

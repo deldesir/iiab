@@ -301,6 +301,7 @@ def judge_lease(raw: dict, f) -> None:
         return
     state, expires = parts[0], parts[1] if len(parts) > 1 else "?"
     enforced, clock = (parts[2] if len(parts) > 2 else "-"), (parts[3] if len(parts) > 3 else "ok")
+    enforced, _, lagging = enforced.partition("!")      # "!nginx": the agent wrote its include and nginx did not take it
     if state == "notice":
         try:
             left = f" ({(dt.date.fromisoformat(expires) - dt.date.today()).days} d)"
@@ -308,11 +309,15 @@ def judge_lease(raw: dict, f) -> None:
             left = ""
         f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
     elif state == "restricted":
-        f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" else " (not enforced on the box)"))
+        f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
+    if lagging:
+        f("CRIT" if state in ("valid", "notice") else "WARN", "lease",
+          "the box's nginx did not take the lease include (nginx -t on the box): its pages still show the stage before"
+          + (", so a renewed shop may still be paused" if state in ("valid", "notice") else ""))
     if clock == "back":
         f("WARN", "lease", "the box's clock went backwards since the last lease check")
 
@@ -488,7 +493,10 @@ def cmd_check(a, inv):
     lease_notes = []
     if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
         from .lease import renew_due
-        lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+        try:
+            lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+        except Exception as e:                      # the digest, the dunning and the heartbeats still have to go out
+            lease_notes = [f"lease: the renewal stage stopped ({e.__class__.__name__}: {str(e)[:120]}); leases NOT renewed, run fleet lease renew --all"]
         for line in lease_notes:
             print(f"   {state('WARN' if 'NOT renewed' in line else 'INFO', 5)} {line}")
     all_checks = latest_checks(inv)

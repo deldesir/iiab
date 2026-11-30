@@ -24,7 +24,8 @@ and contacts live in the hub's private inventory, never in this repository.
   at risk (bench target down, a critical probe failing, disk < 5 GB, backup > 72 h, a
   control-plane unit down). WARN = attention this week (TLS < 14 d, domain < 30 d, behind the
   release, failed timer units, error-log rows, disk < 15 GB). STALE = an offline box past its
-  reporting allowance. Only CRIT/STALE trip the monitors and exit 1.
+  reporting allowance. Only CRIT/STALE trip the monitors; `fleet check` exits 0 when it ran
+  (a finding is not a failed run) and 1 on CRIT/STALE only with `--strict`.
 - **Catalog** (`scripts/fleet-catalog.yml`): services a box or the hub provides, with
   probes, units, maturity (ready / on-request / candidate) and a billing item. A box lists
   its `services`; probes derive from them. Mirrored into the fleet site as Fleet Service.
@@ -102,8 +103,8 @@ A check records app heads, the three bench targets, failed units, Error Log rows
 local midnight, HTTP codes (login, ping, POS, storefront), disk, RAM, the age of the
 newest backup on the box and of the hub's copy, TLS days left, the domain's registrar and
 expiry (RDAP, cached a day), open POS shifts, and whether the heads match the current
-release. Any problem makes the box FAILED; `fleet check` exits 1 and the push monitor goes
-down, so a failed nightly check alerts like an outage.
+release. Any problem makes the box FAILED and its push monitor goes down, so a failed box
+alerts like an outage (the command itself exits 1 only with `--strict`).
 
 ## Releases and upgrades
 
@@ -136,15 +137,24 @@ fleet push               # mirror inventory, checks and releases into the fleet 
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets
-are rebuilt, the database and files are restored from that backup. `dunning` turns unpaid
+are rebuilt, the database and files are restored from that backup. The record
+(`/root/bench-upgrade.last.env`) names the last code known to work: a run that failed and
+was started again keeps the commits and, once a migration had begun, the backup of the first
+attempt. The backup set is also held under `/var/backups/bench-upgrade/`, outside the bench's
+own retention, and `rollback` reads the dump and the archives to their end before it stops
+anything; with a restore and no commit to move it refuses (`SAME_CODE_OK=1` to insist).
+`dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's
 `grace_days`), moves the status active/grace with the money, and with `--apply` (or
 `auto_suspend: true` in the inventory, nightly) suspends past the grace and lifts automatic
-suspensions once paid. The backup mailer can also copy every bundle to object storage
+suspensions once paid; when the fleet site does not answer it changes nothing and exits 1
+(silence is not a payment). The backup mailer can also copy every bundle to object storage
 (`RCLONE_REMOTE` in its conf).
 
 `suspend` and `offboard` refuse our own boxes. Every action is appended to
-`/var/lib/fleet/actions.log`.
+`/var/lib/fleet/actions.log` with who ran it: `FLEET_ACTOR` when the caller names itself (a
+console task, an automation), else the login behind sudo, and where the session came from. A
+`maintenance_window` that cannot be read (anything but `HH:MM-HH:MM`) counts as closed.
 
 ## Leases
 
@@ -247,7 +257,8 @@ has the runbook). The list below is what those scripts install, for a first buil
   /var/lib/fleet/venv/bin/python "python-socketio[client]" requests pyyaml websocket-client`).
 - Units (`scripts/fleet-units/`): `fleet-check.timer` → `fleet-check.service` → `fleet-digest.service`
   (the digest unit runs as the gateway user with the gateway's environment and calls
-  `notify_admin`); `fleet-backup-pull.timer` mirrors the observer's backup copies daily;
+  `notify_admin`); `fleet-backup-pull.timer` mirrors the observer's backup copies daily (and refuses a
+  source that holds no file, since the mirror follows deletions);
   `fleet-export.timer` writes the nightly control-plane export, which is the hub's own backup:
   the observer's `fleet-backup-mail` pulls and mails it (`BOXES` entry `hub=<hub address>`).
 - Uptime Kuma 2.x: `git clone -b <tag> https://github.com/louislam/uptime-kuma /opt/uptime-kuma`,
@@ -277,4 +288,4 @@ erpnext=<40-hex commit>
 
 `bench-upgrade.sh` with `MANIFEST=/root/bench-upgrade.manifest` pins each app to its
 line; a commit that is not a fast-forward of the deployed one stops the run (rolling back
-is a deliberate manual checkout, never an automatic one).
+is `fleet rollback`, a deliberate act, never an automatic one).

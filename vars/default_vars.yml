@@ -235,6 +235,8 @@ remoteit_enabled: False
 # New VPN replaced OpenVPN in Sept 2024:
 tailscale_install: True
 tailscale_enabled: False    # Stub var, doesn't yet do anything!
+# The upstream project's remote-support keys (root for its maintainers) are opt-in:
+tailscale_support_keys: False
 
 # proot-distro - android/termux defined
 #is_proot: "{{ (('proot-distro' in ((ansible_facts['kernel'] | default('')) | lower))

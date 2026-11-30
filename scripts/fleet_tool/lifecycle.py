@@ -30,7 +30,7 @@ def set_field(inv: dict, box: dict, key: str, value) -> None:
 def maintenance_reload(box: dict) -> str:
     """gunicorn workers cache the site config: after flipping maintenance_mode, clear the cache
     and restart the web service (about ten seconds) or some workers keep answering the old way."""
-    return bench(box, f"--site {box['site']} clear-cache") + " >/dev/null; systemctl restart frappe-bench-frappe-web.service"
+    return "{ " + bench(box, f"--site {box['site']} clear-cache") + " >/dev/null; systemctl restart frappe-bench-frappe-web.service; }"
 
 
 def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> tuple[bool, str]:
@@ -113,9 +113,16 @@ def apply_dunning(inv: dict, results: dict[str, dict], apply: bool, quiet: bool 
 
 
 def cmd_dunning(a, inv):
-    catalog = {"_receivables": site_get("fleet_ops.api.receivables") or {}}
-    if not catalog["_receivables"]:
-        print("no receivables (fleet site unreachable, or no invoices)")
+    rec = site_get("fleet_ops.api.receivables")
+    if rec is None:
+        # "no answer" is not "everybody paid": lifting a grace or a suspension on silence would
+        # undo the ledger for a night. Change nothing and say so.
+        print("the fleet site did not answer: nothing is known about payments tonight, nothing was changed")
+        log_action("dunning skipped: the fleet site did not answer")
+        return 1
+    catalog = {"_receivables": rec}
+    if not rec:
+        print("no receivables (no invoices)")
     results = {}
     for b in inv["boxes"]:
         res = {"findings": []}

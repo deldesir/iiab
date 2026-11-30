@@ -222,11 +222,15 @@ def state(word: str, width: int = 0) -> str:
 
 
 def in_window(box: dict) -> bool:
-    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", box.get("maintenance_window") or "")
-    if not m:
-        return True
+    w = str(box.get("maintenance_window") or "").strip()
+    if not w:
+        return True                                 # no window recorded for this box: nothing to respect
+    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", w)
+    try:
+        start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
+    except (TypeError, ValueError):
+        return False                                # a window nobody can read is closed: a typed dash must not stop a shop at noon
     now = dt.datetime.now(ZoneInfo(box.get("timezone") or "UTC")).time()
-    start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
     return start <= now <= end if start <= end else (now >= start or now <= end)
 
 
@@ -245,7 +249,16 @@ def frozen(box: dict, today: dt.date | None = None) -> str | None:
     return None
 
 
+def actor() -> str:
+    """Who ran this command, for the action log: FLEET_ACTOR when the caller names itself (an
+    automation, an assistant, a console task), else the login behind sudo, and the address
+    the session came from when it came over ssh."""
+    who = os.environ.get("FLEET_ACTOR") or os.environ.get("SUDO_USER") or os.environ.get("USER") or "unknown"
+    via = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
+    return re.sub(r"[^A-Za-z0-9_.:@-]", "_", who + (f"@{via}" if via else ""))[:60]
+
+
 def log_action(text: str) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / "actions.log", "a") as fh:
-        fh.write(f"{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')} {text}\n")
+        fh.write(f"{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')} [{actor()}] {text}\n")
