@@ -6,4 +6,5 @@
 #   TAGS  optional comma-separated tags (uses the run-one-role.yml form that accepts --tags)
 set -uo pipefail
 [ -n "${BOX:-}" ] && [ -n "${ROLE:-}" ] || { echo "BOX and ROLE required"; exit 2; }
+[[ "$BOX" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [[ "$ROLE" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "BOX must be a box id or alias, ROLE a role name" >&2; exit 2; }
 exec sudo -n /usr/local/sbin/fleet runrole "$BOX" "$ROLE" ${TAGS:+--tags "$TAGS"}
