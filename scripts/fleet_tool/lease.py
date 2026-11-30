@@ -25,7 +25,8 @@ LOCAL_ETC = Path(os.environ.get("FLEET_LEASE_LOCAL_ETC", "/etc/iiab"))     # whe
 BOX_LEASE, BOX_PUB = "/etc/iiab/fleet-lease.json", "/etc/iiab/fleet-lease.pub"
 AGENT = "/usr/local/sbin/fleet-agent"
 NOTICE_DAYS = 14
-DAYS = {"offline": (90, 30)}           # connectivity -> (lease days, grace days); anything else: 30 and the box's grace_days
+DAYS = {"offline": (90, 30)}           # connectivity -> (lease days, grace days); anything else: the fleet's term and the box's grace_days
+TERM = 30                              # the fleet's term when the inventory sets no `lease_days`
 GATE = {"unpaid", "offsite"}           # CRIT findings in the last check that refuse a renewal (without --anyway)
 
 
@@ -88,6 +89,33 @@ def stored(box_id: str) -> dict | None:
 def handover_line(doc: dict) -> str:
     """The lease as one line to paste or show as a QR: what reaches an offline box by hand."""
     return base64.b64encode(canonical(doc["lease"]) + b"." + doc["sig"].encode()).decode()
+
+
+def fleet_term(inv: dict) -> int:
+    """How many days a lease runs when the command names no length: `lease_days` at the top of
+    the inventory, thirty when it is not set. A term that would begin inside its own notice is
+    refused: every shop would open on the renewal bar."""
+    raw = inv.get("lease_days")
+    if raw is None:
+        return TERM
+    if isinstance(raw, bool) or not isinstance(raw, int) or not NOTICE_DAYS < raw <= 366:
+        sys.exit(f"fleet: lease_days in the inventory must be a whole number of days from {NOTICE_DAYS + 1} to 366 (it reads {raw!r})")
+    return raw
+
+
+def ahead_of_the_notice(box: dict, doc: dict, left: int) -> bool:
+    """Whether a valid lease is already worth renewing when the leases renew themselves: once a
+    third of its own term has run. A ninety-day lease is topped up about once a month and
+    never comes near its notice while the hub is switched on now and then, so the staff of a
+    shop in good standing never see the renewal bar. Not an offline box: its lease travels by
+    hand, and one written here is one its machine does not hold."""
+    if box.get("mode") == "push":
+        return False
+    try:
+        term = (dt.date.fromisoformat(doc["lease"]["expires"]) - dt.date.fromisoformat(doc["lease"]["issued"])).days
+    except (KeyError, TypeError, ValueError):
+        return False
+    return left <= term * 2 // 3
 
 
 class Undelivered(Exception):
@@ -176,7 +204,7 @@ def issue(box: dict, inv: dict, days: int | None, grace: int | None, ladder: boo
     blocked = [] if anyway else gate(box, inv)
     if blocked:
         raise Blocked(f"fleet: {label(box)} does not meet its obligations: " + "; ".join(blocked) + "\n  (renew anyway with --anyway)")
-    d_days, d_grace = DAYS.get(box["connectivity"], (30, int(box.get("grace_days") or 15)))
+    d_days, d_grace = DAYS.get(box["connectivity"]) or (fleet_term(inv), int(box.get("grace_days") or 15))
     today = today_for(box)
     lease = {"v": 1, "box": box["id"], "issued": today.isoformat(), "expires": (expires or today + dt.timedelta(days=days or d_days)).isoformat(),
              "grace_days": d_grace if grace is None else grace, "ladder": (box["owner"] != "self") if ladder is None else ladder}
@@ -219,13 +247,15 @@ def renew(box: dict, inv: dict, days: int | None, anyway: bool) -> tuple[str, bo
     return f"{label(box)}: renewed to {le['expires']} (was {st}, {left:+d} d); " + said, True
 
 
-def renew_due(inv: dict, boxes: list[dict] | None = None, days: int | None = None, anyway: bool = False) -> list[str]:
-    """Renew every lease that is inside its notice or beyond (the nightly check with
-    `auto_renew: true` in the inventory; `fleet lease renew --all`). One line per box touched."""
+def renew_due(inv: dict, boxes: list[dict] | None = None, days: int | None = None, anyway: bool = False, ahead: bool = False) -> list[str]:
+    """Renew every lease that is inside its notice or beyond (`fleet lease renew --all`). With
+    `ahead` (the nightly check under `auto_renew: true` in the inventory), also every lease a
+    third of whose term has run, so that a lease that renews itself never reaches its notice.
+    One line per box touched."""
     out = []
     for b in boxes or sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
-        doc, st, _ = due(b)
-        if doc and st != "valid" and b.get("status") not in ("suspended", "offboarded"):
+        doc, st, left = due(b)
+        if doc and b.get("status") not in ("suspended", "offboarded") and (st != "valid" or (ahead and ahead_of_the_notice(b, doc, left))):
             out.append(renew(b, inv, days, anyway)[0])
     return out
 

@@ -704,6 +704,48 @@ def test_the_digest_counts_the_leases_to_renew_and_the_nightly_check_renews_them
     assert lease.stored("box-002")["lease"]["expires"] == (lease.today_for(_box(inv, "box-002")) + dt.timedelta(days=30)).isoformat()
 
 
+def test_the_term_comes_from_the_inventory_and_a_lease_that_renews_itself_never_reaches_its_notice(lease_key, fake, capsys, scratch):
+    import datetime as dt
+    lease = lease_key
+    yml = scratch / "fleet.yml"
+    plain = yml.read_text()
+    yml.write_text(plain + "lease_days: 90\n")
+    inv = config.load_inventory()
+    today = lease.today_for(_box(inv, "box-002"))
+    day = lambda n: (today + dt.timedelta(days=n)).isoformat()
+    assert cli.main(["lease", "issue", "shop"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(90)      # the fleet's term, no --days
+    assert cli.main(["lease", "renew", "shop", "--days", "45"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(45)   # a length asked for wins
+
+    def holds(left, term=90, box="box-002"):
+        lease.stored_path(box).write_text(json.dumps(lease.sign({"v": 1, "box": box, "issued": day(left - term), "expires": day(left), "grace_days": 14, "ladder": True})))
+
+    holds(59)                                                # a third of the term has run, a month and a half before any notice
+    capsys.readouterr()
+    assert cli.main(["lease", "renew", "--all"]) == 0 and "nothing due" in capsys.readouterr().out      # by hand, --all still means the due ones
+    assert cli.main(["check", "--all", "--no-push"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(59)   # auto_renew off: untouched
+    yml.write_text(plain + "lease_days: 90\nauto_renew: true\n")
+    capsys.readouterr()
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    assert "lease: box-002 shop: renewed to " + day(90) + " (was valid, +59 d)" in capsys.readouterr().out
+    assert cli.main(["check", "--all", "--no-push"]) == 0 and "renewed" not in capsys.readouterr().out   # topped up: the next night leaves it alone
+    holds(61)
+    assert cli.main(["check", "--all", "--no-push"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(61)   # not yet a third
+    holds(20, term=30)                                       # the rule follows the lease's own term: ten days into thirty
+    assert cli.main(["check", "--all", "--no-push"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(90)
+    inv = config.load_inventory()
+    offline = dict(_box(inv, "box-003"), mode="push", connectivity="offline")
+    doc = lease.sign({"v": 1, "box": "box-003", "issued": day(-80), "expires": day(10), "grace_days": 30, "ladder": True})
+    assert not lease.ahead_of_the_notice(offline, doc, 40) and lease.ahead_of_the_notice(_box(inv, "box-003"), doc, 40)   # an offline box is renewed on a visit
+    assert not lease.ahead_of_the_notice(_box(inv, "box-003"), {"lease": {"expires": "soon"}}, 3)                         # a lease it cannot read is left to the notice
+    for bad in ("14", "0", "400", "true", "'90'", "30.5"):   # a term inside its own notice, or not a number of days
+        yml.write_text(plain + f"lease_days: {bad}\n")
+        with pytest.raises(SystemExit, match="lease_days in the inventory must be a whole number of days from 15 to 366"):
+            cli.main(["lease", "renew", "shop"])
+    assert lease.stored("box-002")["lease"]["expires"] == day(90)                                       # and nothing was issued under it
+    yml.write_text(plain)
+    assert cli.main(["lease", "renew", "shop"]) == 0 and lease.stored("box-002")["lease"]["expires"] == day(30)   # not set: thirty, as before
+
+
 def test_check_judges_the_lease_the_probe_reports(scratch):
     inv = config.load_inventory()
     catalog = config.load_catalog()
