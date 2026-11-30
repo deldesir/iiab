@@ -147,7 +147,17 @@ def deliver(box: dict, doc: dict) -> str:
         out_p.unlink(missing_ok=True)
     rc, out = run_on(box, f"mv -f {BOX_PUB}.new {BOX_PUB} && mv -f {BOX_LEASE}.new {BOX_LEASE}", timeout=60)
     if rc != 0:
-        raise Undelivered(f"the lease was copied to the box but putting it in place did not answer as done (rc={rc}); the box may hold either lease, and fleet check {box['id']} says which. The hub keeps the lease it had on record", unchanged=False)
+        # The answer was a failure or was lost on the way (a retry of a move that had worked
+        # fails too: the file is no longer under its other name). So look at what the box holds.
+        rc2, held = run_on(box, f"cat {BOX_LEASE}", timeout=60)
+        try:
+            there = json.loads(held).get("sig") if rc2 == 0 else None
+        except (ValueError, AttributeError):
+            there = None
+        if rc2 != 0 or there is None:
+            raise Undelivered(f"the lease was copied to the box, the step that puts it in place did not answer as done (rc={rc}), and the box did not say which lease it holds. The hub keeps the lease it had on record; the same command can be run again", unchanged=False)
+        if there != doc["sig"]:
+            raise Undelivered(f"the lease was copied to the box but not put in place (rc={rc}): the box still holds the lease it had. The hub keeps the lease it had on record")
     _store(box["id"], doc)
     rc, out = run_on(box, f"test -x {AGENT} && {AGENT} lease || echo 'no agent on this box: fleet lease deploy'", timeout=120)
     return out.strip()[-300:] or f"rc={rc}"

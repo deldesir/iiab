@@ -27,8 +27,6 @@ SITE=site.local
 # The rollback record and the folder that holds the backup it names (see the backup step).
 REC=${REC:-/root/bench-upgrade.last.env}
 HOLD=${HOLD:-/var/backups/bench-upgrade}
-# A rerun this many hours after an upgrade that did not finish is still that upgrade's retry.
-RETRY_WITHIN_H=${RETRY_WITHIN_H:-12}
 # Apps: every app the bench has installed (sites/apps.txt), so a box carrying extra apps is
 # covered and one without them is not blocked. APPS=... in the environment overrides.
 APPS=${APPS:-$(tr "\n" " " < $B/sites/apps.txt 2>/dev/null)}
@@ -70,11 +68,13 @@ if [ -n "$foreign" ]; then
 fi
 echo "ownership: env/ and apps/ belong to the bench user"
 
-# A rollback that dropped the database and did not put it back has left the site with none. An
-# upgrade over that would take a backup of nothing, write it into the record in place of the
-# one good backup, and migrate an empty database. The rollback is finished first.
-if [ -r "$REC" ] && grep -q '^ROLLBACK_DROPPED=' "$REC" && ! grep -q '^ROLLBACK_RESTORED=' "$REC"; then
-  fail "a rollback begun $(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1) dropped the database and did not put it back. Finish it first: run the rollback again as it was started (fleet rollback). Nothing was touched"
+# A site whose database holds no tables has nothing to upgrade: a backup of it would be a
+# backup of nothing, and a migrate would build an empty site. (This is what a rollback leaves
+# when it dropped the database and stopped before putting it back.) Read from the database
+# itself, not from a note of an earlier run.
+dbn=$(python3 -c "import json;print(json.load(open('$B/sites/$SITE/site_config.json')).get('db_name',''))" 2>/dev/null)
+if [ -n "$dbn" ] && [ "$(mysql -N -e "select count(*) from information_schema.tables where table_schema='$dbn'" 2>/dev/null | awk 'NF{l=$1} END{print l}')" = 0 ]; then
+  fail "the site's database ($dbn) holds no tables, so there is nothing to upgrade. If a rollback dropped it and stopped, run that rollback again (it says what it needs). Nothing was touched"
 fi
 
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
@@ -99,62 +99,48 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   done
   db=$hold/$(basename "$db"); [ -n "$pub" ] && pub=$hold/$(basename "$pub"); [ -n "$priv" ] && priv=$hold/$(basename "$priv")
   heads=$(for a in $APPS; do printf '%s=%s ' "$a" "$(val "git -C apps/$a rev-parse HEAD")"; done)
-  extra=""; noted=""; carry=""
-  # A record still marked DONE=0, with no database put back by a rollback since, belongs to an
-  # upgrade that never reached UPGRADE-OK here and was not undone either. What a rollback of
-  # this run must come back to depends on whether anybody has worked on the box in between.
-  #  - A rerun within RETRY_WITHIN_H hours of that upgrade's first try is the same night's work.
-  #    The commits it started from are the last code known to work, so they stay the target:
-  #    writing today's commits over them would leave a rollback with nowhere to go. If it got as
-  #    far as the migrate, its own backup is the only one that matches those commits, and it
-  #    stays the rollback point; the backup just taken is noted beside it.
-  #  - Later than that, the shop has traded on whatever that upgrade left behind. Its old backup
-  #    would take those days of work away under a ROLLBACK-OK. So this run records the state it
-  #    starts from, like any other run, and notes the unfinished upgrade beside it for a person
-  #    to weigh: going further back than this run is a deliberate act, never the default.
-  #    That note, and the backup it names, stay through every later failed night until an
-  #    upgrade ends well here: they are the last code known to work and its only matching data.
-  if [ -r "$REC" ] && [ "$(sed -n 's/^DONE=//p' "$REC" | tail -n 1)" != 1 ] && grep -q '^EARLIER_STAMP=' "$REC"; then
-    carry=$(grep -E '^EARLIER_(STAMP|HEADS|DB_BACKUP)=' "$REC"); noted=$(dirname "$(sed -n 's/^EARLIER_DB_BACKUP=//p' "$REC" | tail -n 1)")
-  fi
-  if [ -r "$REC" ] && grep -q '^DONE=0$' "$REC" && grep -q '^ROLLBACK_RESTORED=' "$REC"; then
-    echo "the upgrade recorded here did not finish, and a rollback has put its database back since: this run starts a fresh record"
-  elif [ -r "$REC" ] && grep -q '^DONE=0$' "$REC"; then
-    kept=$(sed -n 's/^PREV_HEADS="\(.*\)"$/\1/p' "$REC"); kdb=$(sed -n 's/^DB_BACKUP=//p' "$REC")
-    kfirst=$(sed -n 's/^FIRST_STAMP=//p' "$REC"); [ -n "$kfirst" ] || kfirst=$(sed -n 's/^STAMP=//p' "$REC")
-    kstart=$(date -d "${kfirst:0:4}-${kfirst:4:2}-${kfirst:6:2} ${kfirst:9:2}:${kfirst:11:2}:${kfirst:13:2}" +%s 2>/dev/null) || kstart=0
-    kage=$(( ($(date +%s) - kstart) / 3600 ))
-    migrated=0; grep -q '^MIGRATE_STARTED=1$' "$REC" && migrated=1
-    if [ -z "$kept" ]; then
-      :   # an unfinished record that names no commits holds nothing to keep
-    elif [ "$kage" -lt "$RETRY_WITHIN_H" ] && { [ "$migrated" = 0 ] || [ -s "$kdb" ]; }; then
-      heads=$kept; extra="FIRST_STAMP=$kfirst"
-      echo "the upgrade begun $kfirst did not finish: this run is its retry, and the rollback keeps the commits it started from"
-      if [ "$migrated" = 1 ]; then
-        extra+=$'\n'"LATER_DB_BACKUP=$db"$'\n'"MIGRATE_STARTED=1"
-        db=$kdb; pub=$(sed -n 's/^FILES_BACKUP=//p' "$REC"); priv=$(sed -n 's/^PRIVATE_BACKUP=//p' "$REC")
-        echo "that upgrade had begun its migrate: the rollback point stays its backup, $(basename "$db")"
-      fi
-    elif [ -z "$carry" ]; then
-      carry="EARLIER_STAMP=$kfirst"$'\n'"EARLIER_HEADS=\"$kept\""$'\n'"EARLIER_DB_BACKUP=$kdb"; noted=$(dirname "${kdb:-/}")
-      echo "the upgrade begun $kfirst did not finish and was not rolled back; $kage h have passed and the site has run since. The rollback point of this run is the state it starts from; the unfinished upgrade is noted in $REC"
-    else
-      echo "the upgrade begun $kfirst did not finish either. The rollback point of this run is the state it starts from; the last code known to work stays the one already noted in $REC"
+  # The record of this run: where it starts and what it holds. It is written once, beside the
+  # backup it names, and no later run rewrites it: an earlier state is never lost to a later
+  # attempt. $REC is a link to the newest. The rollback returns to one record, the last by
+  # default, and a person chooses another when the last is no place to return to.
+  #
+  # One thing is said about the start, for that person: whether the run before this one left
+  # the box whole. It did not if it changed the box and neither finished nor was rolled back,
+  # or if a rollback began after it and did not end, or went back with the code alone. Then
+  # the commits and the backup recorded here may not belong together, and the rollback will
+  # not return here with a restore.
+  after=""
+  if [ -r "$REC" ]; then
+    pdone=$(sed -n 's/^DONE=//p' "$REC" | tail -n 1); pstamp=$(sed -n 's/^STAMP=//p' "$REC" | tail -n 1)
+    if grep -q '^ROLLBACK_STARTED=' "$REC" && ! grep -q '^ROLLED_BACK=' "$REC"; then
+      after="a rollback begun $(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1) that did not finish"
+    elif grep -q '^CODE_ONLY_ROLLBACK=' "$REC"; then
+      after="a rollback of the code alone on $(sed -n 's/^CODE_ONLY_ROLLBACK=//p' "$REC" | tail -n 1)"
+    elif [ "$pdone" = 0 ] && grep -q '^CHANGED=1$' "$REC" && ! grep -q '^MIGRATE_DONE=1$' "$REC"; then
+      after="the upgrade begun $pstamp, which changed the box and did not finish"
     fi
+    [ -z "$after" ] || echo "this run starts after $after: its record says so, and the rollback will not return to it with a restore"
   fi
-  [ -z "$carry" ] || { [ -z "$extra" ] || extra+=$'\n'; extra+=$carry; }
+  rec=$hold/record.env
   {
     echo "STAMP=$stamp"; echo "SITE=$SITE"
     echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
     printf 'PREV_HEADS="%s"\n' "$heads"
     echo "RELEASE=$([ -n "$MANIFEST" ] && awk -F= '$1=="release"{print $2}' "$MANIFEST")"
-    echo "DONE=0"; [ -z "$extra" ] || echo "$extra"
-  } > "$REC.new" && chmod 600 "$REC.new" && mv "$REC.new" "$REC" || fail "could not write $REC"
-  # the sets the record names and the two newest stay; older ones go
-  find "$HOLD" -mindepth 1 -maxdepth 1 -type d | sort | head -n -2 | while read -r d; do
-    [ "$d" = "$(dirname "$db")" ] || [ "$d" = "$noted" ] || rm -rf -- "$d"
+    echo "DONE=0"; [ -z "$after" ] || printf 'STARTED_AFTER="%s"\n' "$after"
+  } > "$rec" && chmod 600 "$rec" && ln -sfn "$rec" "$REC" || fail "could not write the record $rec"
+  # History is kept until an upgrade ends well: every set older than the newest earlier run
+  # that reached UPGRADE-OK goes, and nothing else. While upgrades keep failing nothing is
+  # pruned (a set is a few megabytes), so the last state known to work stays on disk.
+  sets=("$HOLD"/*/); newest_ok=""
+  for ((i = ${#sets[@]} - 1; i >= 0; i--)); do
+    d=${sets[i]%/}; [ "$d" = "$hold" ] && continue
+    if grep -qs '^DONE=1$' "$d/record.env"; then newest_ok=$d; break; fi
   done
-  echo "rollback state recorded in $REC (backup held in $(dirname "$db"))"
+  if [ -n "$newest_ok" ]; then
+    for d in "${sets[@]}"; do d=${d%/}; [[ "$d" < "$newest_ok" ]] && rm -rf -- "$d"; done
+  fi
+  echo "rollback state recorded in $rec (backup held beside it)"
 fi
 
 step "fetch fork heads"
@@ -210,6 +196,7 @@ if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
 fi
 
 step "stop web + workers (redis stays up)"
+[ ! -f "$REC" ] || echo "CHANGED=1" >> "$REC"     # from here this run changes the box; one that failed before this line left it as it was
 systemctl stop frappe-bench-web.target frappe-bench-workers.target
 systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
 STOPPED=1
@@ -285,6 +272,7 @@ for s in $SITES; do
   fi
 done
 
+[ ! -f "$REC" ] || echo "MIGRATE_DONE=1" >> "$REC"     # the code and every site's database have both arrived
 step "start services"
 start_services; STOPPED=0
 for s in $SITES; do asf "bench --site $s clear-cache >/dev/null && bench --site $s clear-website-cache >/dev/null" || true; done
@@ -301,5 +289,5 @@ for i in $(seq 1 40); do
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s"
 systemctl --no-legend list-units 'frappe-bench*' --state=failed | sed 's/^/FAILED UNIT: /'
-[ -f "$REC" ] && sed -i 's/^DONE=0$/DONE=1/' "$REC"   # only now is this release the state to come back to
+[ -f "$REC" ] && sed -i --follow-symlinks 's/^DONE=0$/DONE=1/' "$REC"   # only now is this release the state to come back to
 echo "UPGRADE-OK"

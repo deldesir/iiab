@@ -130,39 +130,41 @@ fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
-fleet rollback <id> [--release ID] [--no-restore] [--dry-run] [--same-code] [--old-backup]   # undo the last upgrade (code + data)
+fleet rollback <id> [--release ID] [--run STAMP] [--no-restore] [--dry-run] [--same-code] [--old-backup]   # undo an upgrade (code + data); refuses when unsure
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets
-are rebuilt, the database and files are restored from that backup. A rollback undoes one
-run: it returns the box to where that run began. The record (`/root/bench-upgrade.last.env`)
-says where that is. A run that failed and is started again the same night (twelve hours,
-`RETRY_WITHIN_H`) is one upgrade: the record keeps the commits of the first try and, once a
-migration had begun, its backup. A run started later than that, after an upgrade that never
-finished and was never rolled back, records the state it starts from like any other run and
-notes the unfinished one beside it (`EARLIER_*`): the shop has traded since, and its old
-backup would take that work away. That note and the backup it names stay through every later
-failed night, until an upgrade ends well: they are the last code known to work and its only
-matching data. The backup set is held under `/var/backups/bench-upgrade/`, outside the bench's
-own retention, with the backup the rollback itself takes first.
+are rebuilt, the database and files are restored from that backup.
 
-What a rollback leaves to a person, and says so in its plan (`--dry-run`): the plan names the
-backup, when it was taken and how many hours of entries go with it. Past seventy-two hours
-(`MAX_BACKUP_AGE_H`) it refuses without `--old-backup`. With a restore and no commit to move
-it refuses without `--same-code`. It reads the dump and the archives to their end before it
-stops anything. A rollback that stops half way is taken up again by running the same command,
-and what that second run does depends on where the first one stopped. Before the database was
-dropped, the site still runs on its own data, so the backup's age is asked again and a fresh
-safety backup is taken; only the `--same-code` question is waived, since the first run moved
-the code. After the drop there is nothing left to protect and it goes straight on. Once the
-database is back it is never put back a second time. An upgrade refuses to start over a
-rollback that dropped the database and did not put it back. A rollback that ended has spent its
-record: a second one from it is refused, and the next upgrade starts a fresh record. None of
-this has yet been run on a real bench (the cases are in `scripts/tests/test_bench_scripts.py`,
-against a lab bench).
+The rollback is a tool for a person at the keyboard, and it is built to refuse. The design
+that replaces it is decided separately (a release as one transaction, the previous release
+kept whole). Until then:
+
+- **One record per run.** Every upgrade writes its record once, beside the backup it names
+  (`/var/backups/bench-upgrade/<stamp>/record.env`); `/root/bench-upgrade.last.env` is a link
+  to the newest. No run rewrites an earlier record. History is pruned only behind an upgrade
+  that ended well, so while upgrades fail nothing is lost.
+- **It returns to one run's start**, the last by default, another with `--run <stamp>`. A
+  record says whether its run started on a whole box. It did not if the run before it changed
+  the box and neither finished nor was rolled back, or if a rollback began and did not end, or
+  went back with the code alone. To such a record the rollback will not return with a restore.
+- **It decides from the machine, not from notes.** Whether the site has a database is whether
+  that database holds tables. A database with tables is dumped and held before it is replaced,
+  always; when the site cannot back itself up, the server's own dump is taken.
+- **It takes up nothing by itself.** A second run after one that stopped is a new run and is
+  asked everything again.
+- **What it leaves to a person**, each said in the plan (`--dry-run`): a backup older than
+  seventy-two hours over a database that holds tables (`--old-backup`); a restore with no
+  commit to move (`--same-code`). What no word opens: a record whose backup has already gone
+  back; a bench that carries other sites (the upgrade migrates them all and this returns one);
+  a backup that does not read to its end.
+- **When it refuses it changes nothing** and lists the runs on record.
+
+None of this has run on a real bench. The cases are in `scripts/tests/test_bench_scripts.py`,
+against a lab bench.
 
 `dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's

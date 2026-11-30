@@ -330,23 +330,39 @@ def judge_receivables(box: dict, res: dict, catalog: dict, f) -> None:
     never asked: the one after an upgrade, a rollback, a reboot) carries what the last check
     held, and says so. Without that, the first check that did not ask would wipe the finding,
     and the lease's gate, which reads the last check, would open for a box that owes."""
+    carried = ""
     if "_receivables" not in catalog:
-        for x in ([] if box["owner"] == "self" else (latest_check(box["id"]) or {}).get("findings", [])):
-            if x.get("code") == "unpaid":
-                f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer]")
-        return
-    r = (catalog.get("_receivables") or {}).get(box["id"])
+        if box["owner"] == "self":
+            return
+        last = latest_check(box["id"]) or {}
+        r = last.get("receivable")
+        if not r:                               # a check written before the row itself was kept: its finding is carried as it reads
+            for x in last.get("findings", []):
+                if x.get("code") == "unpaid":
+                    f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer]")
+            return
+        # The row the fleet site last gave, judged at today's date: nobody has said it was
+        # paid, so the days keep counting and a box that passes its grace in the silence says so.
+        r = dict(r)
+        try:
+            r["overdue_days"] = max(int(r.get("overdue_days") or 0), (dt.date.today() - dt.date.fromisoformat(str(r.get("oldest_due"))[:10])).days)
+        except ValueError:
+            pass
+        carried = " [as of the fleet site's last answer]"
+    else:
+        r = (catalog.get("_receivables") or {}).get(box["id"])
     if not r or box["owner"] == "self":
         return
+    res["receivable"] = r                       # kept with the check, so the next one can carry it
     res["outstanding"], res["overdue_days"], res["oldest_due"] = r.get("outstanding", 0), int(r.get("overdue_days") or 0), r.get("oldest_due")
     if res["overdue_days"] <= 0:
         return
     amount = f"{float(r.get('outstanding') or 0):,.0f} {r.get('currency') or ''}".strip()
     grace = int(box.get("grace_days") or 0)
     if res["overdue_days"] > grace:
-        f("CRIT", "unpaid", f"unpaid {res['overdue_days']} d past due ({amount}, {r.get('invoices', 0)} invoice(s)); grace of {grace} d is over: fleet dunning --apply")
+        f("CRIT", "unpaid", f"unpaid {res['overdue_days']} d past due ({amount}, {r.get('invoices', 0)} invoice(s)); grace of {grace} d is over: fleet dunning --apply" + carried)
     else:
-        f("WARN", "unpaid", f"invoice overdue {res['overdue_days']} d ({amount}); grace ends in {grace - res['overdue_days']} d")
+        f("WARN", "unpaid", f"invoice overdue {res['overdue_days']} d ({amount}); grace ends in {grace - res['overdue_days']} d" + carried)
 
 
 def check_box(box: dict, inv: dict, catalog: dict) -> dict:

@@ -1314,35 +1314,126 @@ def test_a_check_that_does_not_ask_about_payments_does_not_forget_them(lease_key
     assert not lease.gate(box, inv) and state.latest_check("no-such-box") is None
 
 
-def test_a_lease_lands_on_a_box_whole_or_not_at_all(lease_key, fake, capsys, scratch, monkeypatch):
+def test_a_lease_lands_on_a_box_whole_or_not_at_all(lease_key, fake, capsys, scratch, monkeypatch, tmp_path):
     lease = lease_key
-    real = fake.scp_to
+    real_scp, real_run = fake.scp_to, fake.run_on
+    sent = {}
 
     def second_copy_fails(box, src, dest, mode="0755"):
         if "fleet-lease.pub" in dest:
             raise subprocess.CalledProcessError(1, ["scp"])
-        return real(box, src, dest, mode)
+        return real_scp(box, src, dest, mode)
     monkeypatch.setattr(fake, "scp_to", second_copy_fails)
     with pytest.raises(SystemExit, match="its lease is unchanged"):
         cli.main(["lease", "revoke", "shop", "--reason", "test"])
     assert [c[3] for c in fake.calls if c[0] == "scp_to"] == ["/etc/iiab/fleet-lease.json.new"]     # nothing was written where the agent reads
     assert not [c for c in fake.calls if c[0] == "run_on" and "mv -f" in c[2]]                      # and nothing was put in place
     assert lease.stored("box-002") is None
-    monkeypatch.setattr(fake, "scp_to", real)
-    fake.hosts["shop.example.test"]["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (255, "")       # both copies arrive; the last step's answer is lost
+
+    def keeping_what_was_sent(box, src, dest, mode="0755"):
+        if dest.endswith("fleet-lease.json.new"):
+            sent["lease"] = open(src).read()
+        return real_scp(box, src, dest, mode)
+    monkeypatch.setattr(fake, "scp_to", keeping_what_was_sent)
+
+    def box_answers(placing, holding):
+        """The box as the hub sees it: what the step that puts the lease in place answers, and what `cat` of the lease shows."""
+        def run_on(box, cmd, timeout=120):
+            if "mv -f" in cmd:
+                fake.calls.append(("run_on", box.get("id"), cmd))
+                return placing
+            if cmd.startswith("cat /etc/iiab/fleet-lease.json"):
+                return holding()
+            return real_run(box, cmd, timeout)
+        monkeypatch.setattr(fake, "run_on", run_on)
+
+    box_answers((255, ""), lambda: (255, ""))                                 # the last step's answer is lost, and the box does not say what it holds
     with pytest.raises(SystemExit, match="not confirmed on the box") as e:
         cli.main(["lease", "revoke", "shop", "--reason", "test"])
-    assert "its lease is unchanged" not in str(e.value) and "fleet check box-002 says which" in str(e.value)   # the hub does not claim what it cannot know
+    assert "its lease is unchanged" not in str(e.value) and "can be run again" in str(e.value)      # the hub does not claim what it cannot know
     assert lease.stored("box-002") is None
-    assert (scratch / "state" / "actions.log").read_text().count("lease revoke box-002 NOT DELIVERED") == 2
-    fake.hosts["shop.example.test"]["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (0, "")
+    box_answers((1, "mv: cannot move"), lambda: (0, json.dumps({"lease": {"box": "box-002"}, "sig": "the one it had"})))
+    with pytest.raises(SystemExit, match="its lease is unchanged"):           # the box says: still the old one
+        cli.main(["lease", "revoke", "shop", "--reason", "test"])
+    assert lease.stored("box-002") is None
+    assert (scratch / "state" / "actions.log").read_text().count("lease revoke box-002 NOT DELIVERED") == 3
+    box_answers((255, ""), lambda: (0, sent["lease"]))                        # the answer was lost, but the move had worked: the box holds the new one
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    assert lease.stored("box-002")["sig"] == json.loads(sent["lease"])["sig"]           # so the hub records it: delivered is what the box holds
+    assert "lease issue box-002 expires=" in (scratch / "state" / "actions.log").read_text()
+    monkeypatch.setattr(fake, "run_on", real_run)
     fake.calls.clear()
     assert cli.main(["lease", "issue", "shop"]) == 0
     placed = next(c[2] for c in fake.calls if c[0] == "run_on" and "mv -f" in c[2])
-    assert placed.index("fleet-lease.pub.new /etc/iiab/fleet-lease.pub") < placed.index("fleet-lease.json.new /etc/iiab/fleet-lease.json")   # the key first, then the lease
-    assert lease.stored("box-002")["lease"]["box"] == "box-002"
+    # the step itself, run on files of the test's own: the key first, and no lease in place when the key's move fails
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    here = placed.replace("/etc/iiab/", f"{etc}/")
+    assert "/etc/iiab" not in here
+    (etc / "fleet-lease.json.new").write_text("new lease")
+    (etc / "fleet-lease.json").write_text("old lease")
+    assert subprocess.run(["bash", "-c", here], capture_output=True).returncode != 0 and (etc / "fleet-lease.json").read_text() == "old lease"
+    (etc / "fleet-lease.pub.new").write_text("key")
+    assert subprocess.run(["bash", "-c", here], capture_output=True).returncode == 0
+    assert (etc / "fleet-lease.json").read_text() == "new lease" and (etc / "fleet-lease.pub").read_text() == "key" and not list(etc.glob("*.new"))
     lease.pub_path().unlink()                                                 # and with no key to send, nothing is sent at all
     fake.calls.clear()
     with pytest.raises(SystemExit, match="did not reach the box"):
         cli.main(["lease", "issue", "shop"])
     assert not [c for c in fake.calls if c[0] in ("scp_to", "run_on")]
+
+
+def test_a_check_file_is_whole_or_the_one_before_it_and_the_debt_is_not_forgotten(lease_key, fake, capsys, scratch, monkeypatch):
+    from fleet_tool import state
+    lease = lease_key
+    inv = config.load_inventory()
+    box = _box(inv, "box-003")
+    owed = {"box-003": {"outstanding": 5000, "overdue_days": 40, "currency": "HTG", "invoices": 1, "oldest_due": "2026-10-20"}}
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: owed)
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    d = scratch / "state" / "checks" / "box-003"
+    assert not list(d.glob("*.tmp")) and state.latest_check("box-003")["receivable"]["outstanding"] == 5000
+    for cut in ("", "{"):                                                     # the newest file cut short: a full disk, a stop between two writes
+        (d / "latest.json").write_text(cut)
+        assert [x for x in state.latest_check("box-003")["findings"] if x["code"] == "unpaid"]      # the one before it is read
+        state.write_check(checks.check_box(box, inv, config.load_catalog()))  # a check that does not ask: the debt is still carried
+        assert lease.gate(box, inv), cut
+    for p in d.glob("*.json"):
+        p.write_text("")
+    assert state.latest_check("box-003") is None                              # and with nothing readable at all, it says so instead of raising
+
+
+def test_a_debt_carried_through_silent_nights_keeps_counting(lease_key, fake, capsys, scratch, monkeypatch):
+    import datetime as dt
+    from fleet_tool import state
+    lease = lease_key
+    inv = config.load_inventory()
+    box = _box(inv, "box-003")                                                # grace of 14 days in this inventory
+    due = (dt.date.today() - dt.timedelta(days=10)).isoformat()
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: {"box-003": {"outstanding": 5000, "overdue_days": 10, "currency": "HTG", "invoices": 1, "oldest_due": due}})
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    assert [x["level"] for x in state.latest_check("box-003")["findings"] if x["code"] == "unpaid"] == ["WARN"] and not lease.gate(box, inv)
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: None)             # the fleet site goes silent
+    last = state.latest_check("box-003")
+    last["receivable"]["oldest_due"] = (dt.date.today() - dt.timedelta(days=20)).isoformat()        # ten days pass in that silence
+    state.write_check(last)
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    carried = [x for x in state.latest_check("box-003")["findings"] if x["code"] == "unpaid"]
+    assert len(carried) == 1 and carried[0]["level"] == "CRIT" and "unpaid 20 d past due" in carried[0]["message"]   # past its grace now: said, though nobody answered
+    assert carried[0]["message"].count("as of the fleet site's last answer") == 1 and lease.gate(box, inv)
+    assert cli.main(["check", "--all", "--no-push"]) == 0                     # and carried again the next night, said once
+    again = [x for x in state.latest_check("box-003")["findings"] if x["code"] == "unpaid"]
+    assert len(again) == 1 and again[0]["message"].count("as of the fleet site's last answer") == 1
+
+
+def test_rollback_returns_to_a_run_a_person_names(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    _script_bench_run(fake, "shop.example.test", "bench-rollback", "ROLLBACK-OK")
+    assert cli.main(["rollback", "shop", "--now", "--run", "20261130T035852"]) == 0
+    started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
+    assert "--setenv=LAST_ENV=/var/backups/bench-upgrade/20261130T035852/record.env" in started
+    assert "run=20261130T035852" in (scratch / "state" / "actions.log").read_text()
+    fake.calls.clear()
+    with pytest.raises(SystemExit, match="--run takes the stamp"):
+        cli.main(["rollback", "shop", "--now", "--run", "../../etc/passwd"])
+    assert not fake.calls
