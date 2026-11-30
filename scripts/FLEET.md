@@ -144,18 +144,25 @@ says where that is. A run that failed and is started again the same night (twelv
 migration had begun, its backup. A run started later than that, after an upgrade that never
 finished and was never rolled back, records the state it starts from like any other run and
 notes the unfinished one beside it (`EARLIER_*`): the shop has traded since, and its old
-backup would take that work away. The backup set is held under `/var/backups/bench-upgrade/`,
-outside the bench's own retention, with the backup the rollback itself takes first.
+backup would take that work away. That note and the backup it names stay through every later
+failed night, until an upgrade ends well: they are the last code known to work and its only
+matching data. The backup set is held under `/var/backups/bench-upgrade/`, outside the bench's
+own retention, with the backup the rollback itself takes first.
 
 What a rollback leaves to a person, and says so in its plan (`--dry-run`): the plan names the
 backup, when it was taken and how many hours of entries go with it. Past seventy-two hours
 (`MAX_BACKUP_AGE_H`) it refuses without `--old-backup`. With a restore and no commit to move
 it refuses without `--same-code`. It reads the dump and the archives to their end before it
-stops anything. A rollback that stops half way is taken up again by running the same command:
-it asks nothing again, takes no backup of a site half way, and does not put the database back
-a second time once that is done. A rollback that ended has spent its record: a second one
-from it is refused, and the next upgrade starts a fresh record. None of this has yet been run
-on a real bench (the cases are in `scripts/tests/test_bench_scripts.py`, against a lab bench).
+stops anything. A rollback that stops half way is taken up again by running the same command,
+and what that second run does depends on where the first one stopped. Before the database was
+dropped, the site still runs on its own data, so the backup's age is asked again and a fresh
+safety backup is taken; only the `--same-code` question is waived, since the first run moved
+the code. After the drop there is nothing left to protect and it goes straight on. Once the
+database is back it is never put back a second time. An upgrade refuses to start over a
+rollback that dropped the database and did not put it back. A rollback that ended has spent its
+record: a second one from it is refused, and the next upgrade starts a fresh record. None of
+this has yet been run on a real bench (the cases are in `scripts/tests/test_bench_scripts.py`,
+against a lab bench).
 
 `dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's

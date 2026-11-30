@@ -176,5 +176,7 @@ def fake(monkeypatch):
         "hotel-tailnet.example.test": {"run": {"rev-parse HEAD": HEADS, "targets=": HOTEL_PROBE}, "http": {"http://hotel-tailnet.example.test/erp/api/method/ping": "200", "http://hotel-tailnet.example.test/erp/app/property": "200"}},
         "hub.example.test": {"run": {"rev-parse HEAD": HEADS, "targets=": GOOD_PROBE}, "http": {"https://hub.example.test/erp/api/method/ping": "200"}, "tls": 60},
     })
+    for h in f.hosts.values():                   # a lease lands under other names, then one command puts it in place
+        h["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (0, "")
     monkeypatch.setattr(transport, "backend", f)
     return f

@@ -36,7 +36,9 @@ case "$1" in
     tar -cf "$d/$s-lab-files.tar" -C "$PWD/sites" "./$site/public/files"
     tar -cf "$d/$s-lab-private-files.tar" -C "$PWD/sites" "./$site/private/files"
     touch -d "@$n" "$d/$s-lab-"*; ls "$d/$s-lab-"*;;
-  migrate) [ -e "$LAB/fail-migrate" ] && exit 1; echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$LAB/db";;
+  migrate)
+    if [ -e "$LAB/fail-migrate" ]; then echo "half a migration" >> "$LAB/db"; exit 1; fi    # a migrate that fails leaves its mark
+    echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$LAB/db";;
   build) [ -e "$LAB/fail-build" ] && exit 1;;
   mariadb) echo 0;;
 esac
@@ -58,7 +60,7 @@ exec /usr/bin/date -d "@$(cat "$LAB/clock")" "$@"
 ''',
     "fallocate": "#!/bin/bash\nexit 1\n",
 }
-NOOPS = ("systemctl", "sleep", "chown", "pkill", "uv", "mkswap", "swapon", "swapoff", "gpg")
+NOOPS = ("systemctl", "sleep", "chown", "pkill", "uv", "mkswap", "swapon", "swapoff")
 
 
 class Lab:
@@ -159,7 +161,10 @@ class Lab:
 def lab(tmp_path):
     if not shutil.which("git"):
         pytest.skip("git is not installed")
-    return Lab(tmp_path)
+    lab = Lab(tmp_path)
+    yield lab
+    if shutil.which("gpgconf"):                      # gpg starts an agent in the lab's home: it does not outlive the test
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=lab.env, capture_output=True)
 
 
 def verdict(out: str) -> str:
@@ -351,3 +356,144 @@ def test_the_import_does_not_warn_about_the_lines_its_own_first_run_rewrote(tmp_
     a.write_text("FLEET_PUBLIC_URL=one\n")
     b.write_text("FLEET_PUBLIC_URL=two\n")
     assert not is_same(a, b)                                                  # and the exception is fleet.conf's alone
+
+
+def test_a_retry_the_same_night_after_a_rollback_starts_from_the_new_backup(lab):
+    lab.fail("migrate")
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
+    lab.sell("a sale after the rollback")
+    lab.mend("migrate")
+    lab.later(1)                                                              # well inside the same night
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    rec = lab.record()
+    assert "LATER_DB_BACKUP" not in rec and lab.dump(rec["DB_BACKUP"]) == "opening stock\na sale after the rollback\n"
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\na sale after the rollback\n"
+
+
+def test_a_retry_after_a_rollback_that_put_the_database_back_and_then_failed_its_web_check(lab):
+    lab.fail("migrate")
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.later(1)
+    lab.fail("web")
+    assert verdict(lab.rollback()) == "ROLLBACK-FAILED: web did not answer ping within 400s"
+    rec = lab.record()
+    assert rec["DONE"] == "0" and rec["ROLLBACK_RESTORED"] and lab.db() == "opening stock\n"     # the database is back; the record was not closed
+    lab.mend("web")
+    lab.mend("migrate")
+    lab.sell("the morning's sales")
+    lab.later(6)                                                              # still the same night by the clock
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and "a rollback has put its database back since" in out
+    rec = lab.record()
+    assert rec["PREV_HEADS"].strip() == f"frappe={lab.A}" and "LATER_DB_BACKUP" not in rec
+    assert lab.dump(rec["DB_BACKUP"]) == "opening stock\nthe morning's sales\n"       # this run's own backup: it matches the old code again
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and "the morning's sales" in lab.db()
+
+
+def test_an_upgrade_refuses_to_run_over_a_rollback_that_left_no_database(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(2)
+    lab.fail("import")
+    assert verdict(lab.rollback()) == "ROLLBACK-FAILED: import database"
+    assert lab.record()["ROLLBACK_DROPPED"] and lab.db() == ""
+    record, held, backups = lab.rec.read_text(), sorted(p.name for p in lab.hold.iterdir()), lab.calls().count("backup --with-files")
+    for how in ({}, {"PREFLIGHT_ONLY": "1"}):                                 # the upgrade, and the preflight that is run before it
+        out = lab.upgrade(lab.C, **how)
+        assert verdict(out).startswith("UPGRADE-FAILED: a rollback begun") and "dropped the database and did not put it back" in out, how
+    assert lab.rec.read_text() == record and sorted(p.name for p in lab.hold.iterdir()) == held     # the one good backup is still named and still held
+    assert lab.calls().count("backup --with-files") == backups                # and no backup of nothing was taken
+    lab.mend("import")
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
+
+
+def test_a_rollback_taken_up_while_the_site_still_has_its_database_protects_it_again(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(3)
+    lab.fail("build")
+    assert verdict(lab.rollback()) == "ROLLBACK-FAILED: build"                # stopped before the drop: the services are back and the shop sells on
+    rec = lab.record()
+    assert rec["ROLLBACK_STARTED"] and "ROLLBACK_DROPPED" not in rec and "schema of" in lab.db()
+    lab.mend("build")
+    assert verdict(lab.rollback(RESTORE="0")).startswith("ROLLBACK-OK")       # someone settles for the code alone
+    lab.sell("ten days of sales")
+    lab.later(24 * 10)
+    out = lab.rollback()                                                      # the same command, ten days later
+    assert verdict(out).startswith("ROLLBACK-FAILED: the backup to put back is 243 h old") and "takes it up again" in out
+    assert "ten days of sales" in lab.db() and "mysql" not in lab.calls()
+    out = lab.rollback(OLD_BACKUP_OK="1")                                     # with a person's word; no --same-code needed, the first run moved the code
+    assert verdict(out).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
+    safety = sorted(d for d in lab.hold.iterdir() if d.name.endswith("-before-rollback"))
+    assert len(safety) == 3 and "ten days of sales" in lab.dump(str(next(safety[-1].glob("*-database.sql.gz"))))   # what goes was backed up first, and held
+
+
+def test_the_last_code_known_to_work_stays_noted_through_every_failed_night(lab):
+    lab.fail("migrate")
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    first = lab.record()
+    for night in (2, 3, 4):
+        lab.later(24)
+        lab.sell(f"day {night}")
+        assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate"), night
+        rec = lab.record()
+        assert rec["EARLIER_HEADS"].strip() == f"frappe={lab.A}" and rec["EARLIER_DB_BACKUP"] == first["DB_BACKUP"], night
+        assert Path(first["DB_BACKUP"]).exists() and rec["PREV_HEADS"].strip() == f"frappe={lab.B}", night
+    lab.later(1)                                                              # and a retry the same night keeps the note too
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    rec = lab.record()
+    assert rec["FIRST_STAMP"] and rec["EARLIER_DB_BACKUP"] == first["DB_BACKUP"] and Path(first["DB_BACKUP"]).exists()
+    assert lab.dump(first["DB_BACKUP"]) == "opening stock\n"
+    lab.mend("migrate")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"                        # an upgrade ends well: from here the note has done its work
+    lab.later(24 * 7)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
+    assert "EARLIER_STAMP" not in lab.record() and not Path(first["DB_BACKUP"]).exists()
+
+
+def test_a_third_try_the_same_night_still_knows_a_migrate_had_begun(lab):
+    lab.fail("migrate")
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    first = lab.record()
+    assert "half a migration" in lab.db()
+    lab.mend("migrate")
+    lab.fail("build")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: build")    # this try stops before its own migrate
+    lab.mend("build")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    assert lab.record()["DB_BACKUP"] == first["DB_BACKUP"]                    # still the only backup that matches the old code
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"     # not a database half migrated under it
+
+
+def test_an_encrypted_backup_set_is_read_and_put_back_with_the_sites_key(lab):
+    if not shutil.which("gpg"):
+        pytest.skip("gpg is not installed")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    rec, text = lab.record(), lab.rec.read_text()
+    for name in ("DB_BACKUP", "FILES_BACKUP", "PRIVATE_BACKUP"):             # the same set, as the framework writes it when the site encrypts its backups
+        plain = Path(rec[name])
+        sealed = plain.with_name(plain.name.replace("-database.sql.gz", "-database-enc.sql.gz").replace("-files.tar", "-files-enc.tar"))
+        subprocess.run(["gpg", "--batch", "--yes", "--quiet", "--symmetric", "--cipher-algo", "AES256", "--pinentry-mode", "loopback",
+                        "--passphrase", "lab-key-123", "-o", str(sealed), str(plain)], env=lab.env, check=True, capture_output=True)
+        text = text.replace(f"{name}={plain}", f"{name}={sealed}")
+    lab.rec.write_text(text)
+    conf = lab.bench / "sites" / "site.local" / "site_config.json"
+    one = lab.bench / "sites" / "site.local" / "public" / "files" / "one.txt"
+    one.write_text("changed after the upgrade\n")
+    lab.sell("a sale on the new release")
+    lab.later(2)
+    conf.write_text('{"db_name": "lab_database_that_does_not_exist", "backup_encryption_key": "another key"}')
+    out = lab.rollback()
+    assert verdict(out).startswith("ROLLBACK-FAILED: the database backup does not read to its end") and "Nothing was touched" in out
+    assert lab.head() == lab.B and "a sale on the new release" in lab.db() and "mysql" not in lab.calls()
+    conf.write_text('{"db_name": "lab_database_that_does_not_exist", "backup_encryption_key": "lab-key-123"}')
+    out = lab.rollback()
+    assert verdict(out).startswith("ROLLBACK-OK") and "backup read to its end: ok" in out
+    assert lab.head() == lab.A and lab.db() == "opening stock\n" and one.read_text() == "public one\n"

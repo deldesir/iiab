@@ -91,7 +91,13 @@ def handover_line(doc: dict) -> str:
 
 
 class Undelivered(Exception):
-    """The lease did not reach the box, so the hub's record must not say that it did."""
+    """The lease did not reach the box, so the hub's record must not say that it did.
+    `unchanged` says whether the box certainly still holds what it held: true when nothing was
+    put in place, false when the last step was sent and its answer was lost or was a failure."""
+
+    def __init__(self, msg: str, unchanged: bool = True):
+        super().__init__(msg)
+        self.unchanged = unchanged
 
 
 def _store(box_id: str, doc: dict) -> Path:
@@ -127,13 +133,21 @@ def deliver(box: dict, doc: dict) -> str:
     out_p = stored_path(box["id"]).with_name(f"{box['id']}.sending")
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(doc, indent=1))
+    # Both files travel under other names and one command puts them in place, the key first.
+    # A copy that fails, of either file or half way through one, leaves the box exactly as it
+    # was: never a new lease beside no key, never half a file where the agent reads.
     try:
-        scp_to(box, out_p, BOX_LEASE, "0644")
-        scp_to(box, pub_path(), BOX_PUB, "0644")
+        if not pub_path().is_file():
+            raise OSError(f"no public key at {pub_path()}")
+        scp_to(box, out_p, BOX_LEASE + ".new", "0644")
+        scp_to(box, pub_path(), BOX_PUB + ".new", "0644")
     except (subprocess.CalledProcessError, OSError) as e:
         raise Undelivered(f"the lease did not reach the box ({e.__class__.__name__}); the hub keeps the lease it had on record") from None
     finally:
         out_p.unlink(missing_ok=True)
+    rc, out = run_on(box, f"mv -f {BOX_PUB}.new {BOX_PUB} && mv -f {BOX_LEASE}.new {BOX_LEASE}", timeout=60)
+    if rc != 0:
+        raise Undelivered(f"the lease was copied to the box but putting it in place did not answer as done (rc={rc}); the box may hold either lease, and fleet check {box['id']} says which. The hub keeps the lease it had on record", unchanged=False)
     _store(box["id"], doc)
     rc, out = run_on(box, f"test -x {AGENT} && {AGENT} lease || echo 'no agent on this box: fleet lease deploy'", timeout=120)
     return out.strip()[-300:] or f"rc={rc}"
@@ -277,7 +291,7 @@ def cmd_lease(a, inv):
             said = deliver(box, doc)
         except Undelivered as e:
             log_action(f"lease revoke {box['id']} NOT DELIVERED reason={a.reason!r}")
-            sys.exit(f"fleet: {label(box)}: the revocation did not reach the box, its lease is unchanged: {e}")
+            sys.exit(f"fleet: {label(box)}: " + ("the revocation did not reach the box, its lease is unchanged" if e.unchanged else "the revocation is not confirmed on the box") + f": {e}")
         log_action(f"lease revoke {box['id']} reason={a.reason!r}")
         print(f"lease for {label(box)} revoked (expired, past its grace: the ladder's last step applies at once). Reason: {a.reason or '-'}")
         print(said)

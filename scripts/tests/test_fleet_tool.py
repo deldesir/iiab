@@ -508,7 +508,7 @@ def test_lease_issue_signs_delivers_and_the_agent_verifies(lease_key, fake, caps
     out = capsys.readouterr().out
     assert "ladder on" in out and "grace 14 d" in out                 # a customer's box: the ladder; grace from the inventory
     sent = [c for c in fake.calls if c[0] == "scp_to" and c[1] == "box-002"]
-    assert [c[3] for c in sent] == ["/etc/iiab/fleet-lease.json", "/etc/iiab/fleet-lease.pub"]
+    assert [c[3] for c in sent] == ["/etc/iiab/fleet-lease.json.new", "/etc/iiab/fleet-lease.pub.new"]     # under other names, put in place by one command
     assert any(c[0] == "run_on" and "fleet-agent lease" in c[2] for c in fake.calls)
     doc = lease.stored("box-002")
     assert doc["lease"]["box"] == "box-002" and doc["lease"]["ladder"] is True and lease.verify(doc, lease.pub_path())
@@ -1039,6 +1039,14 @@ def test_suspend_is_all_or_nothing_and_never_clears_a_flag_it_did_not_set(scratc
     assert outcome("false", "true", "0") == (False, True)                        # the flag failed: the answer is the flag's, not the restart's
     assert outcome("true", "false", "0") == (False, True)                        # the restart failed: the flag is taken back, nothing stays on behind "active"
     assert outcome("true", "false", "1") == (False, False)                       # it was on before this command (the lease, an operator): not this command's to clear
+    read = re.search(r"was=\$\((.*?) 2>/dev/null\)", sent, flags=re.S).group(1)     # and the read of the flag itself, run against a config of the test's own
+    conf = tmp_path / "site_config.json"
+    assert "/home/frappe/frappe-bench/sites/site.local/site_config.json" in read
+
+    def was(text):
+        conf.write_text(text)
+        return subprocess.run(["bash", "-c", read.replace("/home/frappe/frappe-bench/sites/site.local/site_config.json", str(conf)) + " 2>/dev/null"], capture_output=True, text=True).stdout.strip()
+    assert (was('{"maintenance_mode": 1}'), was('{"maintenance_mode": 0}'), was("{}"), was("not a config")) == ("1", "0", "0", "")
 
 
 def test_upgrade_counts_a_box_it_cannot_copy_to_as_failed(scratch, fake, capsys, monkeypatch):
@@ -1156,12 +1164,11 @@ def test_maintenance_on_is_all_or_nothing(monkeypatch):
 
 def test_the_agent_takes_back_a_maintenance_flag_it_could_not_finish_setting_and_only_its_own(tmp_path, monkeypatch):
     agent = _agent()
-    for flag_fails in (True, False):                                      # the flag itself fails; or the flag goes on and the restart fails
-        ran = []
-        monkeypatch.setattr(agent, "run", lambda cmd, ran=ran: ran.append(cmd) or (1 if "set-maintenance-mode on" in cmd else 0))
-        c = {"BENCH": str(_lab_bench(tmp_path, maintenance=0)), "SITE": "site.local"}
-        assert agent.maintenance(c, True) == 1, flag_fails
-        assert len(ran) == 2 and "set-maintenance-mode off" in ran[1] and "set-maintenance-mode on" not in ran[1]   # not set, so taken back: nothing stays on behind the record
+    ran = []
+    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or (1 if "set-maintenance-mode on" in cmd else 0))
+    c = {"BENCH": str(_lab_bench(tmp_path, maintenance=0)), "SITE": "site.local"}
+    assert agent.maintenance(c, True) == 1                                # the flag or the restart failed (one command: the shape test tells them apart)
+    assert len(ran) == 2 and "set-maintenance-mode off" in ran[1] and "set-maintenance-mode on" not in ran[1]   # not set, so taken back: nothing stays on behind the record
     ran = []
     monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 124)  # a timeout: the take-back is a second command, so it still runs
     assert agent.maintenance(c, True) == 124 and len(ran) == 2
@@ -1284,3 +1291,58 @@ def test_rollback_carries_the_two_words_only_a_person_can_give(scratch, fake, ca
     assert cli.main(["rollback", "shop", "--now"]) == 0                       # and neither is ever given by default
     started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
     assert "SAME_CODE_OK" not in started and "OLD_BACKUP_OK" not in started
+
+
+def test_a_check_that_does_not_ask_about_payments_does_not_forget_them(lease_key, fake, capsys, scratch, monkeypatch):
+    from fleet_tool import state
+    lease = lease_key
+    inv = config.load_inventory()
+    box = _box(inv, "box-003")
+    owed = {"box-003": {"outstanding": 5000, "overdue_days": 40, "currency": "HTG", "invoices": 1, "oldest_due": "2026-10-20"}}
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: owed)
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    assert lease.gate(box, inv)                                               # forty days unpaid: no renewal
+    state.write_check(checks.check_box(box, inv, config.load_catalog()))      # the check an upgrade, a rollback or a reboot ends with: it never asks the fleet site
+    carried = [x for x in state.latest_check("box-003")["findings"] if x["code"] == "unpaid"]
+    assert len(carried) == 1 and carried[0]["level"] == "CRIT" and "as of the fleet site's last answer" in carried[0]["message"]
+    assert lease.gate(box, inv)                                               # the gate reads the last check, and the last check still knows
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: None)             # then a night when the fleet site is silent
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    assert lease.gate(box, inv)
+    monkeypatch.setattr(checks, "site_get", lambda *a, **k: {})               # only an answer clears it: nobody owes
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    assert not lease.gate(box, inv) and state.latest_check("no-such-box") is None
+
+
+def test_a_lease_lands_on_a_box_whole_or_not_at_all(lease_key, fake, capsys, scratch, monkeypatch):
+    lease = lease_key
+    real = fake.scp_to
+
+    def second_copy_fails(box, src, dest, mode="0755"):
+        if "fleet-lease.pub" in dest:
+            raise subprocess.CalledProcessError(1, ["scp"])
+        return real(box, src, dest, mode)
+    monkeypatch.setattr(fake, "scp_to", second_copy_fails)
+    with pytest.raises(SystemExit, match="its lease is unchanged"):
+        cli.main(["lease", "revoke", "shop", "--reason", "test"])
+    assert [c[3] for c in fake.calls if c[0] == "scp_to"] == ["/etc/iiab/fleet-lease.json.new"]     # nothing was written where the agent reads
+    assert not [c for c in fake.calls if c[0] == "run_on" and "mv -f" in c[2]]                      # and nothing was put in place
+    assert lease.stored("box-002") is None
+    monkeypatch.setattr(fake, "scp_to", real)
+    fake.hosts["shop.example.test"]["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (255, "")       # both copies arrive; the last step's answer is lost
+    with pytest.raises(SystemExit, match="not confirmed on the box") as e:
+        cli.main(["lease", "revoke", "shop", "--reason", "test"])
+    assert "its lease is unchanged" not in str(e.value) and "fleet check box-002 says which" in str(e.value)   # the hub does not claim what it cannot know
+    assert lease.stored("box-002") is None
+    assert (scratch / "state" / "actions.log").read_text().count("lease revoke box-002 NOT DELIVERED") == 2
+    fake.hosts["shop.example.test"]["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (0, "")
+    fake.calls.clear()
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    placed = next(c[2] for c in fake.calls if c[0] == "run_on" and "mv -f" in c[2])
+    assert placed.index("fleet-lease.pub.new /etc/iiab/fleet-lease.pub") < placed.index("fleet-lease.json.new /etc/iiab/fleet-lease.json")   # the key first, then the lease
+    assert lease.stored("box-002")["lease"]["box"] == "box-002"
+    lease.pub_path().unlink()                                                 # and with no key to send, nothing is sent at all
+    fake.calls.clear()
+    with pytest.raises(SystemExit, match="did not reach the box"):
+        cli.main(["lease", "issue", "shop"])
+    assert not [c for c in fake.calls if c[0] in ("scp_to", "run_on")]

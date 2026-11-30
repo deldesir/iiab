@@ -16,6 +16,14 @@ def write_check(res: dict) -> None:
         p.unlink()
 
 
+def latest_check(box_id: str) -> dict | None:
+    """The last check written for one box, or None (also when its file cannot be read)."""
+    try:
+        return json.loads((STATE / "checks" / box_id / "latest.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def latest_checks(inv: dict) -> dict[str, dict]:
     out = {}
     for b in inv["boxes"]:

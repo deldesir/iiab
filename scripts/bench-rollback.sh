@@ -20,10 +20,17 @@
 #   BENCH, BENCH_USER, HOLD, LOG   tests only: another bench, its owner, the held backups, the log
 #
 # A fresh backup of the current state is taken first and held beside the upgrade's, so a
-# rollback is itself undoable. The record follows the run. A rollback that stops half way is
-# taken up again by running the same command: it does not ask again, and it does not put the
-# database back a second time once that is done. A rollback that ended has spent its record:
-# its backup is never put back again over the work done since.
+# rollback is itself undoable. The record follows the run, and a rollback that stops half way is
+# taken up again by running the same command. What that second run does depends on where the
+# first one stopped:
+#   before the database was dropped   the site still runs on its own database, so everything
+#                                     that protects it applies again: the age of the backup,
+#                                     a fresh safety backup. Only the "no commit moves" refusal
+#                                     is waived, because the first run already moved the code.
+#   after the drop, before the end    there is no database left to protect: it goes straight on.
+#   after the database was put back   it is never put back a second time.
+# A rollback that ended has spent its record: its backup is never put back again over the work
+# done since.
 # The run ends with ROLLBACK-OK or ROLLBACK-FAILED: <reason> as the last log line.
 set -uo pipefail
 B=${BENCH:-/home/frappe/frappe-bench}; U=${BENCH_USER:-frappe}
@@ -54,7 +61,7 @@ mark() { [ -w "$LAST_ENV" ] && echo "$1" >> "$LAST_ENV"; }   # the record follow
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; EARLIER_STAMP=""
-ROLLBACK_STARTED=""; ROLLBACK_TARGETS=""; ROLLBACK_RESTORED=""; ROLLED_BACK=""
+ROLLBACK_STARTED=""; ROLLBACK_TARGETS=""; ROLLBACK_DROPPED=""; ROLLBACK_RESTORED=""; ROLLED_BACK=""
 
 if [ -n "$MANIFEST" ]; then
   [ -r "$MANIFEST" ] || fail "manifest $MANIFEST unreadable"
@@ -72,19 +79,27 @@ fi
 [ ${#TARGET[@]} -gt 0 ] || fail "nothing to roll back to"
 [ "$RESTORE" = 1 ] && [ -z "$DB_BACKUP" ] && fail "no database backup recorded; use RESTORE=0 for a code-only rollback"
 
-# Where an earlier rollback from this record stands.
+# Where an earlier rollback from this record stands. RESUME: one began, toward these same
+# commits. GONE: it dropped the database and did not put it back, so no database is left to
+# protect (and none to back up).
 sig="restore=$RESTORE $(for a in $APPS; do printf '%s=%s ' "$a" "${TARGET[$a]:-}"; done)"
-RESUME=0; NT="Nothing was touched"
+RESUME=0; GONE=0; NT="Nothing was touched"
 if [ "$RESTORE" = 1 ]; then
   [ -z "$ROLLED_BACK" ] || fail "the upgrade recorded in $LAST_ENV was already rolled back ($ROLLED_BACK) and its backup put back; a second time would take away what was entered since. $NT. RESTORE=0 moves code only"
   if [ -n "$ROLLBACK_STARTED" ]; then
     [ "$sig" = "$ROLLBACK_TARGETS" ] || fail "a rollback begun $ROLLBACK_STARTED toward other commits did not finish here; run it again the way it was started. $NT"
     RESUME=1; NT="This run changed nothing more"
+    [ -n "$ROLLBACK_DROPPED" ] && [ -z "$ROLLBACK_RESTORED" ] && GONE=1
   fi
 fi
 
 step "plan ($(hostname -f 2>/dev/null || hostname), site $SITE)"
-[ "$RESUME" = 1 ] && echo "a rollback begun $ROLLBACK_STARTED did not finish here: this run takes it up again"
+if [ "$RESUME" = 1 ]; then
+  echo "a rollback begun $ROLLBACK_STARTED did not finish here: this run takes it up again"
+  if [ -n "$ROLLBACK_RESTORED" ]; then echo "  it had put the database back ($ROLLBACK_RESTORED): that is not done twice"
+  elif [ "$GONE" = 1 ]; then echo "  it had dropped the database ($ROLLBACK_DROPPED) and not put it back: the site has none now"
+  else echo "  it stopped before the database was touched: the site still runs on its own, which is backed up again first"; fi
+fi
 for a in $APPS; do
   cur=$(val "git -C apps/$a rev-parse HEAD")
   if [ -n "${TARGET[$a]:-}" ]; then
@@ -111,12 +126,17 @@ fi
 if [ "$RESTORE" = 1 ] && [ "$RESUME" = 0 ]; then
   # Every app already at its target while the database is to go back: the code would stay and
   # the data would lose everything since the backup, under a ROLLBACK-OK. A person decides.
+  # (Waived when a rollback is taken up again: its first run is what moved the code.)
   moves=0
   for a in $APPS; do [ -n "${TARGET[$a]:-}" ] && [ "$(val "git -C apps/$a rev-parse HEAD")" != "${TARGET[$a]}" ] && moves=$((moves + 1)); done
   if [ "$moves" = 0 ] && [ "${SAME_CODE_OK:-0}" != 1 ]; then
     fail "no app would change commit, so this would only put the database back to $(basename "$DB_BACKUP"); the record names no earlier code.${EARLIER_STAMP:+ An upgrade begun $EARLIER_STAMP never finished here: its commits and backup are noted in $LAST_ENV.} $NT. SAME_CODE_OK=1 (fleet rollback --same-code) restores that data under the code that runs now"
   fi
-  # A backup of several days puts several days of sales away. That is never the silent default.
+fi
+if [ "$RESTORE" = 1 ] && [ -z "$ROLLBACK_RESTORED" ] && [ "$GONE" = 0 ]; then
+  # A backup of several days puts several days of sales away. That is never the silent default,
+  # and it is asked again of a rollback taken up while the site still runs on its own database:
+  # days may have passed since its first run.
   if [ "$age_h" -gt "$MAX_BACKUP_AGE_H" ] && [ "${OLD_BACKUP_OK:-0}" != 1 ]; then
     fail "the backup to put back is $age_h h old (the limit is $MAX_BACKUP_AGE_H): everything entered in that time would go. $NT. OLD_BACKUP_OK=1 (fleet rollback --old-backup) accepts that loss; RESTORE=0 (--no-restore) moves code only"
   fi
@@ -141,8 +161,10 @@ if [ "$RESTORE" = 1 ] && [ -z "$ROLLBACK_RESTORED" ]; then
 fi
 [ "$DRY_RUN" = 1 ] && { echo "ROLLBACK-PLAN-OK"; exit 0; }
 
-if [ "$RESUME" = 1 ]; then
-  step "safety backup: the first attempt's stands (the site is half way, a backup of it would help nobody)"
+if [ "$GONE" = 1 ]; then
+  step "safety backup: the first attempt's stands (the site has no database now)"
+elif [ "$RESTORE" = 1 ] && [ -n "$ROLLBACK_RESTORED" ]; then
+  step "safety backup: none (the database is not touched again)"
 else
   step "safety backup of the current state"
   asf "bench --site $SITE backup --with-files" | grep -E '\.sql|\.tar' | sed 's/^/  /' || fail "safety backup"
@@ -159,7 +181,7 @@ else
   else
     echo "  could not create $hold: this backup stays only in the site's own folder, which is emptied within a day"
   fi
-  if [ "$RESTORE" = 1 ]; then
+  if [ "$RESTORE" = 1 ] && [ "$RESUME" = 0 ]; then
     mark "ROLLBACK_STARTED=$(now)" && mark "ROLLBACK_TARGETS=\"$sig\"" || fail "cannot note the start of the rollback in $LAST_ENV. $NT"
   fi
 fi
@@ -197,6 +219,7 @@ if [ "$RESTORE" = 1 ] && [ -n "$ROLLBACK_RESTORED" ]; then
 elif [ "$RESTORE" = 1 ]; then
   db=$(site_conf db_name); dbuser=$(site_conf db_user); [ -n "$dbuser" ] || dbuser=$db
   step "restore database $db from $(basename "$DB_BACKUP")"
+  [ -n "$ROLLBACK_DROPPED" ] || mark "ROLLBACK_DROPPED=$(now)" || fail "cannot note the drop in $LAST_ENV; the database was not touched"
   mysql -e "DROP DATABASE \`$db\`; CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON \`$db\`.* TO '$dbuser'@'localhost'; FLUSH PRIVILEGES;" || fail "recreate database"
   decrypt "$DB_BACKUP" | gunzip -c | mysql "$db" || fail "import database"
   for pair in "$FILES_BACKUP:public" "$PRIVATE_BACKUP:private"; do

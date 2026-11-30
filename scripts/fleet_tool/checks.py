@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from .config import CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, TARGETS, frozen, label, load_catalog, paint, parse_conf, select_boxes, state
 from .releases import heads_of, manifest_apps, read_manifest
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
-from .state import latest_checks, write_check
+from .state import latest_check, latest_checks, write_check
 from .transport import box_http_code, http_code, local_addresses, rdap_fetch, run_local, run_on, scp_to, tailscale_status, tls_days_left
 
 
@@ -326,11 +326,14 @@ def judge_lease(raw: dict, f) -> None:
 
 def judge_receivables(box: dict, res: dict, catalog: dict, f) -> None:
     """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace.
-    When the fleet site did not answer, what the last check found is carried, and says so."""
-    last = catalog.get("_receivables_last")
-    if last is not None:
-        for x in ([] if box["owner"] == "self" else last.get(box["id"], [])):
-            f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer: it did not answer this time]")
+    A check that has no answer from the fleet site (it did not answer tonight, or this check
+    never asked: the one after an upgrade, a rollback, a reboot) carries what the last check
+    held, and says so. Without that, the first check that did not ask would wipe the finding,
+    and the lease's gate, which reads the last check, would open for a box that owes."""
+    if "_receivables" not in catalog:
+        for x in ([] if box["owner"] == "self" else (latest_check(box["id"]) or {}).get("findings", [])):
+            if x.get("code") == "unpaid":
+                f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer]")
         return
     r = (catalog.get("_receivables") or {}).get(box["id"])
     if not r or box["owner"] == "self":
@@ -463,11 +466,8 @@ def cmd_check(a, inv):
     catalog = load_catalog()
     _set_backup_box(inv)
     rec = site_get("fleet_ops.api.receivables")
-    catalog["_receivables"] = rec or {}
-    if rec is None:
-        # No answer is not "everybody paid": the unpaid finding of the last check stands, or a
-        # box past its grace would read as paid tonight and have its lease renewed.
-        catalog["_receivables_last"] = {bid: [x for x in c.get("findings", []) if x.get("code") == "unpaid"] for bid, c in latest_checks(inv).items()}
+    if rec is not None:
+        catalog["_receivables"] = rec       # an answer, even an empty one. No answer is not "everybody paid": the key stays out, and each box carries what its last check held
     wd_id = inv.get("hub_watchdog_box")
     if wd_id:
         catalog["_watchdog_box"] = next((b for b in inv["boxes"] if b["id"] == wd_id), None)

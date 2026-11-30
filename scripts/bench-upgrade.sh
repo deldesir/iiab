@@ -70,6 +70,13 @@ if [ -n "$foreign" ]; then
 fi
 echo "ownership: env/ and apps/ belong to the bench user"
 
+# A rollback that dropped the database and did not put it back has left the site with none. An
+# upgrade over that would take a backup of nothing, write it into the record in place of the
+# one good backup, and migrate an empty database. The rollback is finished first.
+if [ -r "$REC" ] && grep -q '^ROLLBACK_DROPPED=' "$REC" && ! grep -q '^ROLLBACK_RESTORED=' "$REC"; then
+  fail "a rollback begun $(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1) dropped the database and did not put it back. Finish it first: run the rollback again as it was started (fleet rollback). Nothing was touched"
+fi
+
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
 if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   step "backup (db + files)"
@@ -92,10 +99,10 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   done
   db=$hold/$(basename "$db"); [ -n "$pub" ] && pub=$hold/$(basename "$pub"); [ -n "$priv" ] && priv=$hold/$(basename "$priv")
   heads=$(for a in $APPS; do printf '%s=%s ' "$a" "$(val "git -C apps/$a rev-parse HEAD")"; done)
-  extra=""; noted=""
-  # A record still marked DONE=0 belongs to an upgrade that never reached UPGRADE-OK here and was
-  # not rolled back either (a rollback closes its record). What a rollback of this run must come
-  # back to depends on whether anybody has worked on the box in between.
+  extra=""; noted=""; carry=""
+  # A record still marked DONE=0, with no database put back by a rollback since, belongs to an
+  # upgrade that never reached UPGRADE-OK here and was not undone either. What a rollback of
+  # this run must come back to depends on whether anybody has worked on the box in between.
   #  - A rerun within RETRY_WITHIN_H hours of that upgrade's first try is the same night's work.
   #    The commits it started from are the last code known to work, so they stay the target:
   #    writing today's commits over them would leave a rollback with nowhere to go. If it got as
@@ -105,7 +112,14 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   #    would take those days of work away under a ROLLBACK-OK. So this run records the state it
   #    starts from, like any other run, and notes the unfinished upgrade beside it for a person
   #    to weigh: going further back than this run is a deliberate act, never the default.
-  if [ -r "$REC" ] && grep -q '^DONE=0$' "$REC"; then
+  #    That note, and the backup it names, stay through every later failed night until an
+  #    upgrade ends well here: they are the last code known to work and its only matching data.
+  if [ -r "$REC" ] && [ "$(sed -n 's/^DONE=//p' "$REC" | tail -n 1)" != 1 ] && grep -q '^EARLIER_STAMP=' "$REC"; then
+    carry=$(grep -E '^EARLIER_(STAMP|HEADS|DB_BACKUP)=' "$REC"); noted=$(dirname "$(sed -n 's/^EARLIER_DB_BACKUP=//p' "$REC" | tail -n 1)")
+  fi
+  if [ -r "$REC" ] && grep -q '^DONE=0$' "$REC" && grep -q '^ROLLBACK_RESTORED=' "$REC"; then
+    echo "the upgrade recorded here did not finish, and a rollback has put its database back since: this run starts a fresh record"
+  elif [ -r "$REC" ] && grep -q '^DONE=0$' "$REC"; then
     kept=$(sed -n 's/^PREV_HEADS="\(.*\)"$/\1/p' "$REC"); kdb=$(sed -n 's/^DB_BACKUP=//p' "$REC")
     kfirst=$(sed -n 's/^FIRST_STAMP=//p' "$REC"); [ -n "$kfirst" ] || kfirst=$(sed -n 's/^STAMP=//p' "$REC")
     kstart=$(date -d "${kfirst:0:4}-${kfirst:4:2}-${kfirst:6:2} ${kfirst:9:2}:${kfirst:11:2}:${kfirst:13:2}" +%s 2>/dev/null) || kstart=0
@@ -121,11 +135,14 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
         db=$kdb; pub=$(sed -n 's/^FILES_BACKUP=//p' "$REC"); priv=$(sed -n 's/^PRIVATE_BACKUP=//p' "$REC")
         echo "that upgrade had begun its migrate: the rollback point stays its backup, $(basename "$db")"
       fi
-    else
-      extra="EARLIER_STAMP=$kfirst"$'\n'"EARLIER_HEADS=\"$kept\""$'\n'"EARLIER_DB_BACKUP=$kdb"; noted=$(dirname "${kdb:-/}")
+    elif [ -z "$carry" ]; then
+      carry="EARLIER_STAMP=$kfirst"$'\n'"EARLIER_HEADS=\"$kept\""$'\n'"EARLIER_DB_BACKUP=$kdb"; noted=$(dirname "${kdb:-/}")
       echo "the upgrade begun $kfirst did not finish and was not rolled back; $kage h have passed and the site has run since. The rollback point of this run is the state it starts from; the unfinished upgrade is noted in $REC"
+    else
+      echo "the upgrade begun $kfirst did not finish either. The rollback point of this run is the state it starts from; the last code known to work stays the one already noted in $REC"
     fi
   fi
+  [ -z "$carry" ] || { [ -z "$extra" ] || extra+=$'\n'; extra+=$carry; }
   {
     echo "STAMP=$stamp"; echo "SITE=$SITE"
     echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
