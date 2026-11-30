@@ -43,6 +43,13 @@ MANIFEST=${MANIFEST:-}
 [ -z "$MANIFEST" ] || [ -r "$MANIFEST" ] || { echo "UPGRADE-FAILED: manifest $MANIFEST unreadable"; exit 1; }
 LOG=${LOG:-/root/bench-upgrade-$(date +%F).log}
 exec >>"$LOG" 2>&1   # plain append: a tee in a process substitution gets killed at unit exit before it flushes the last lines
+# One run at a time on a bench: an upgrade and a rollback together leave one's code over the
+# other's database. (A preflight changes nothing and may read beside a run.)
+LOCK=${LOCK:-/run/lock/bench-release.lock}
+if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
+  exec 9>"$LOCK" || { echo "UPGRADE-FAILED: the lock $LOCK cannot be opened"; exit 1; }
+  flock -n 9 || { echo "UPGRADE-FAILED: another upgrade or rollback is running on this bench. Nothing was touched"; exit 1; }
+fi
 
 asf()  { sudo -u "$U" -H bash -lc "cd $B && $*"; }     # login shell: uv/bench live on the bench user's PATH
 # val: a single value from a command run as frappe. Login shells may print banner/blank
@@ -76,17 +83,33 @@ dbn=$(python3 -c "import json;print(json.load(open('$B/sites/$SITE/site_config.j
 if [ -n "$dbn" ] && [ "$(mysql -N -e "select count(*) from information_schema.tables where table_schema='$dbn'" 2>/dev/null | awk 'NF{l=$1} END{print l}')" = 0 ]; then
   fail "the site's database ($dbn) holds no tables, so there is nothing to upgrade. If a rollback dropped it and stopped, run that rollback again (it says what it needs). Nothing was touched"
 fi
+# A rollback with a restore that began and did not end: the code and the database may not
+# belong together, and the database may be a piece of one. An upgrade over that would record
+# the mixture as a place to return to. The way out destroys nothing unasked: that rollback, run
+# again, holds what is in the database before it replaces anything.
+if [ -r "$REC" ] && grep -q '^ROLLBACK_STARTED=' "$REC" && ! grep -q '^ROLLED_BACK=' "$REC"; then
+  fail "a rollback with a restore began here ($(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1)) and did not end. Run that rollback again first. Nothing was touched"
+fi
 
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
 if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   step "backup (db + files)"
+  declare -A was=()
+  for f in "$B/sites/$SITE/private/backups"/*; do was["$f"]=1; done
   asf "bench --site $SITE backup --with-files" || fail "backup"
   # Record what this upgrade starts from, for bench-rollback.sh: the backup just taken and
   # the commit each app runs now. Written before anything changes.
   bk=$B/sites/$SITE/private/backups; stamp=$(date +%Y%m%dT%H%M%S)
-  db=$(ls -t $bk/*-database*.sql.gz 2>/dev/null | head -1)
-  pub=$(find "$bk" -maxdepth 1 -name '*-files*.tar' ! -name '*-private-files*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
-  priv=$(ls -t $bk/*-private-files*.tar 2>/dev/null | head -1)
+  # this run's own set: the files the backup wrote now, not the newest by date in the folder
+  db=""; pub=""; priv=""
+  for f in "$bk"/*; do
+    [ -e "$f" ] && [ -z "${was[$f]:-}" ] || continue
+    case "$f" in
+      *-database*.sql.gz) db=$f;;
+      *-private-files*.tar) priv=$f;;
+      *-files*.tar) pub=$f;;
+    esac
+  done
   [ -s "$db" ] || fail "backup: no database dump under $bk"
   [[ "$db" == *-enc.* ]] || gzip -t "$db" 2>/dev/null || fail "backup: $db does not read to its end"
   # Frappe deletes its own backups after a day and keeps three sets, so by the afternoon after
@@ -112,15 +135,19 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   after=""
   if [ -r "$REC" ]; then
     pdone=$(sed -n 's/^DONE=//p' "$REC" | tail -n 1); pstamp=$(sed -n 's/^STAMP=//p' "$REC" | tail -n 1)
-    if grep -q '^ROLLBACK_STARTED=' "$REC" && ! grep -q '^ROLLED_BACK=' "$REC"; then
-      after="a rollback begun $(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1) that did not finish"
+    if grep -q '^ROLLED_BACK=' "$REC"; then
+      :   # its backup went back, code and data together: a whole box, whatever was tried before that
     elif grep -q '^CODE_ONLY_ROLLBACK=' "$REC"; then
       after="a rollback of the code alone on $(sed -n 's/^CODE_ONLY_ROLLBACK=//p' "$REC" | tail -n 1)"
     elif [ "$pdone" = 0 ] && grep -q '^CHANGED=1$' "$REC" && ! grep -q '^MIGRATE_DONE=1$' "$REC"; then
       after="the upgrade begun $pstamp, which changed the box and did not finish"
+    elif [ "$pdone" != 1 ] && grep -q '^STARTED_AFTER=' "$REC"; then
+      after=$(sed -n 's/^STARTED_AFTER="\(.*\)"$/\1/p' "$REC" | tail -n 1)   # a run that started on a mixed state and changed nothing left it mixed
     fi
     [ -z "$after" ] || echo "this run starts after $after: its record says so, and the rollback will not return to it with a restore"
   fi
+  # A record left by the version before this one is a plain file: it is kept as the oldest run, not written over.
+  if [ -f "$REC" ] && [ ! -L "$REC" ]; then install -d -m 0700 "$HOLD/00000000T000000" && mv "$REC" "$HOLD/00000000T000000/record.env"; fi
   rec=$hold/record.env
   {
     echo "STAMP=$stamp"; echo "SITE=$SITE"
@@ -135,10 +162,10 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   sets=("$HOLD"/*/); newest_ok=""
   for ((i = ${#sets[@]} - 1; i >= 0; i--)); do
     d=${sets[i]%/}; [ "$d" = "$hold" ] && continue
-    if grep -qs '^DONE=1$' "$d/record.env"; then newest_ok=$d; break; fi
+    if grep -qs '^DONE=1$' "$d/record.env" && ! grep -qs '^STARTED_AFTER=' "$d/record.env"; then newest_ok=$d; break; fi   # ended well, and from a whole start
   done
   if [ -n "$newest_ok" ]; then
-    for d in "${sets[@]}"; do d=${d%/}; [[ "$d" < "$newest_ok" ]] && rm -rf -- "$d"; done
+    for d in "${sets[@]}"; do d=${d%/}; [ "$d" != "$hold" ] && [[ "$d" < "$newest_ok" ]] && rm -rf -- "$d"; done   # never this run's own set, whatever the clock says
   fi
   echo "rollback state recorded in $rec (backup held beside it)"
 fi

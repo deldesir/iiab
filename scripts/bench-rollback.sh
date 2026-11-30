@@ -14,18 +14,20 @@
 # run, asked every question again. When it refuses it changes nothing and lists the runs on
 # record. The design that replaces it is in the blueprint (a release as a transaction).
 #
-#   LAST_ENV=file    the record to return to (default: the last upgrade's,
-#                    /root/bench-upgrade.last.env; an earlier run's is
-#                    /var/backups/bench-upgrade/<stamp>/record.env)
-#   MANIFEST=file    go to a release manifest (app=commit) instead of the recorded commits;
-#                    the database is still restored from the record's backup unless
-#   RESTORE=0        keep the current database and files (code-only rollback)
+# It returns to the last run only: an earlier one is put back by a person, by hand. And it
+# restores only a plan a person has read: the plan prints the record's stamp, and the run that
+# carries it out must be given that stamp back.
+#
 #   DRY_RUN=1        print the plan and exit (ROLLBACK-PLAN-OK)
+#   CONFIRM=stamp    carry out the plan with a restore: the stamp the plan printed
+#   RESTORE=0        keep the current database and files (code-only rollback)
+#   MANIFEST=file    go to a release manifest (app=commit) instead of the recorded commits:
+#                    with the code alone (RESTORE=0), never with a restore
 #   SAME_CODE_OK=1   put the backup back although no app changes commit
 #   OLD_BACKUP_OK=1  put back a backup older than MAX_BACKUP_AGE_H hours (default 72)
 #   SITE=...         another site on this bench (tests)
 #   KEEP_RUNNING=1   tests only: do not stop/start services and skip the asset build
-#   BENCH, BENCH_USER, HOLD, LOG   tests only: another bench, its owner, the held backups, the log
+#   LAST_ENV, BENCH, BENCH_USER, HOLD, LOG, LOCK   tests only: the record, another bench, its owner, the held backups, the log, the lock
 #
 # One site only: on a bench that carries several sites the upgrade migrated all of them and
 # this returns one. It refuses there with a restore.
@@ -36,9 +38,10 @@ SITE=${SITE:-site.local}
 LAST_ENV=${LAST_ENV:-/root/bench-upgrade.last.env}
 HOLD=${HOLD:-/var/backups/bench-upgrade}
 MANIFEST=${MANIFEST:-}; RESTORE=${RESTORE:-1}; DRY_RUN=${DRY_RUN:-0}; KEEP_RUNNING=${KEEP_RUNNING:-0}; ALLOW_DISCARD=${ALLOW_DISCARD:-}
-MAX_BACKUP_AGE_H=${MAX_BACKUP_AGE_H:-72}
+MAX_BACKUP_AGE_H=${MAX_BACKUP_AGE_H:-72}; CONFIRM=${CONFIRM:-}; LOCK=${LOCK:-/run/lock/bench-release.lock}
 LOG=${LOG:-/root/bench-rollback-$(date +%F).log}
 [ "$DRY_RUN" = 1 ] || exec >>"$LOG" 2>&1
+[[ "$MAX_BACKUP_AGE_H" =~ ^[0-9]+$ ]] || { echo "ROLLBACK-FAILED: MAX_BACKUP_AGE_H must be a whole number of hours (it is: $MAX_BACKUP_AGE_H). Nothing was touched"; exit 1; }
 
 asf()  { sudo -u "$U" -H bash -lc "cd $B && $*"; }
 val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
@@ -65,11 +68,11 @@ runs() {      # the runs on record, newest first: what a person chooses from whe
     echo "  $(sed -n 's/^STAMP=//p' "$r"): to release $(sed -n 's/^RELEASE=//p' "$r" | tail -n 1), $(case "$(sed -n 's/^DONE=//p' "$r" | tail -n 1)" in 1) echo finished;; rolled-back) echo "rolled back";; *) echo "did not finish";; esac)$(grep -q '^STARTED_AFTER=' "$r" && echo ", began on a mixed state"); record $r"
   done
 }
-refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record (LAST_ENV=<record> returns to one of them):"; runs; exit 1; }
+refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record (this returns to the newest only; an earlier one is put back by a person, by hand):"; runs; exit 1; }
 
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
-DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""
+DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""
 dbname=""
 
 if [ -n "$MANIFEST" ]; then
@@ -92,6 +95,13 @@ REC_FILE=$(readlink -f "$LAST_ENV" 2>/dev/null || echo "$LAST_ENV")      # the r
 dbname=$(site_conf db_name 2>/dev/null)
 if [ "$RESTORE" = 1 ]; then
   [ -n "$dbname" ] || refuse "the site's database name could not be read from $B/sites/$SITE/site_config.json"
+  # Which data belongs under another release's code is not something this can know.
+  [ -z "$MANIFEST" ] || refuse "a named release is gone to with the code alone: RESTORE=0 (fleet rollback --release … --no-restore)"
+  # The last run only. Returning to an earlier one leaves the later records standing, and the next plain rollback would then go to one of them.
+  recs=("$HOLD"/*/record.env)
+  if [ -e "${recs[0]}" ]; then
+    [ "$REC_FILE" -ef "${recs[-1]}" ] || refuse "this returns to the last run only, and $REC_FILE is not the newest record under $HOLD. An earlier run is put back by a person, by hand (scripts/FLEET.md)"
+  fi
   # A record whose backup has been put back is spent: a second time would take away what was entered since.
   [ -z "$ROLLED_BACK" ] || refuse "the upgrade recorded in $LAST_ENV was already rolled back ($ROLLED_BACK) and its backup put back; a second time would take away what was entered since. RESTORE=0 moves code only"
   # A run that began while a rollback was unfinished started from old code over a migrated database: no place to return to.
@@ -159,39 +169,13 @@ if [ "$RESTORE" = 1 ]; then
   done
   echo "backup read to its end: ok"
 fi
+[ "$RESTORE" != 1 ] || echo "to carry this plan out, give its stamp back: CONFIRM=$STAMP (fleet rollback … --confirm $STAMP)"
 [ "$DRY_RUN" = 1 ] && { echo "ROLLBACK-PLAN-OK"; exit 0; }
-
-# What is in the database now is held before anything is replaced. Always: no note from an
-# earlier run can say there is nothing worth keeping. Only a database with no tables is skipped.
-hold=$HOLD/$(now)-before-rollback
-if [ "$RESTORE" = 1 ] && [ "$have" = 0 ]; then
-  step "safety backup: none (the site's database holds no tables)"
-else
-  step "safety backup of the current state"
-  install -d -m 0700 "$HOLD" "$hold" || fail "cannot create $hold to hold the safety backup. Nothing was touched"
-  bk=$B/sites/$SITE/private/backups
-  if asf "bench --site $SITE backup --with-files" | grep -E '\.sql|\.tar' | sed 's/^/  /'; then
-    sdb=$(ls -t "$bk"/*-database*.sql.gz 2>/dev/null | head -1)
-    mapfile -t stars < <(ls -t "$bk"/*-files*.tar 2>/dev/null | head -2)   # the public and the private archive of this set
-    for f in "$sdb" "${stars[@]}"; do
-      [ -n "$f" ] || continue
-      ln "$f" "$hold/" 2>/dev/null || cp -a "$f" "$hold/" || fail "cannot hold $f. Nothing was touched"
-    done
-  elif [ "$RESTORE" = 1 ]; then
-    # The site cannot back itself up (a database half put back, say). The server still can.
-    echo "  the site's own backup failed: dumping the database as it is"
-    mysqldump --single-transaction "$dbname" | gzip > "$hold/$(now)-as-found-database.sql.gz" || fail "the database could not be dumped as it is. Nothing was touched"
-  else
-    fail "safety backup"
-  fi
-  if [ "$RESTORE" = 1 ]; then     # what is about to be replaced must be readable where it is held
-    for f in "$hold"/*-database*.sql.gz; do
-      if [[ "$f" == *-enc.* ]]; then [ -n "$key" ] || key=$(site_conf backup_encryption_key); fi
-      decrypt "$f" | gzip -t || fail "the safety backup does not read to its end ($f). Nothing was touched"
-    done
-  fi
-  echo "  held in $hold"
-fi
+# A restore is carried out only for someone who has read this plan: they give back the stamp it printed.
+[ "$RESTORE" != 1 ] || { [ -n "$STAMP" ] && [ "$CONFIRM" = "$STAMP" ]; } || refuse "the plan above was not confirmed (CONFIRM=$STAMP carries it out)"
+# One run at a time on a bench: an upgrade and a rollback together leave one's code over the other's database.
+exec 9>"$LOCK" || refuse "the lock $LOCK cannot be opened"
+flock -n 9 || refuse "another upgrade or rollback is running on this bench"
 
 if [ "$KEEP_RUNNING" != 1 ]; then
   step "stop web + workers (redis stays up)"
@@ -199,9 +183,52 @@ if [ "$KEEP_RUNNING" != 1 ]; then
   systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
   STOPPED=1
 fi
-# A fact for the next upgrade to read: a rollback began here. It is closed below when the backup
-# is back. An upgrade that finds it open records that it started on a mixed state.
-if [ "$RESTORE" = 1 ]; then echo "ROLLBACK_STARTED=$(now)" >> "$REC_FILE" || fail "cannot write to $REC_FILE. Nothing was changed"; fi
+
+# What is in the database now is held before anything is replaced. Always: no note from an
+# earlier run can say there is nothing worth keeping. Only a database with no tables is skipped.
+# It is taken after the stop, so nothing is entered between the dump and the drop, and it is
+# this run's own dump: the files the backup wrote now, not the newest by date in the folder.
+hold=$HOLD/$(now)-before-rollback
+if [ "$RESTORE" = 1 ] && [ "$have" = 0 ]; then
+  step "safety backup: none (the site's database holds no tables)"
+else
+  step "safety backup of the current state"
+  install -d -m 0700 "$HOLD" "$hold" || fail "cannot create $hold to hold the safety backup. Nothing was changed"
+  bk=$B/sites/$SITE/private/backups
+  declare -A was=()
+  for f in "$bk"/*; do was["$f"]=1; done
+  if asf "bench --site $SITE backup --with-files" | grep -E '\.sql|\.tar' | sed 's/^/  /'; then
+    for f in "$bk"/*-database*.sql.gz "$bk"/*-files*.tar; do
+      [ -e "$f" ] && [ -z "${was[$f]:-}" ] || continue
+      ln "$f" "$hold/" 2>/dev/null || cp -a "$f" "$hold/" || fail "cannot hold $f. Nothing was changed"
+    done
+  elif [ "$RESTORE" = 1 ]; then
+    # The site cannot back itself up (a database half put back, say). The server still can,
+    # and the files are copied as they are.
+    echo "  the site's own backup failed: dumping the database and copying the files as they are"
+    mysqldump --single-transaction "$dbname" | gzip > "$hold/$(now)-as-found-database.sql.gz" || fail "the database could not be dumped as it is. Nothing was changed"
+    asis=()
+    for kind in public private; do [ -d "$B/sites/$SITE/$kind/files" ] && asis+=("./$SITE/$kind/files"); done
+    [ ${#asis[@]} -eq 0 ] || tar -cf "$hold/$(now)-as-found-files.tar" -C "$B/sites" "${asis[@]}" || fail "the files could not be copied as they are. Nothing was changed"
+  else
+    fail "safety backup"
+  fi
+  if [ "$RESTORE" = 1 ]; then     # what is about to be replaced must be there, and readable, where it is held
+    held=("$hold"/*-database*.sql.gz)
+    [ -e "${held[0]}" ] || fail "the safety backup wrote no database dump of its own. Nothing was changed"
+    for f in "${held[@]}"; do
+      if [[ "$f" == *-enc.* ]]; then [ -n "$key" ] || key=$(site_conf backup_encryption_key); fi
+      decrypt "$f" | gzip -t || fail "the safety backup does not read to its end ($f). Nothing was changed"
+    done
+  fi
+  echo "  held in $hold"
+fi
+
+# A fact for the next upgrade to read: a rollback began here. With a restore it is closed below
+# when the backup is back, and an upgrade that finds it open does not start. With the code
+# alone it is said at once: from here the old code may stand over the migrated database.
+if [ "$RESTORE" = 1 ]; then echo "ROLLBACK_STARTED=$(now)" >> "$REC_FILE" || fail "cannot write to $REC_FILE. Nothing was changed"
+elif [ -w "$REC_FILE" ]; then echo "CODE_ONLY_ROLLBACK=$(now)" >> "$REC_FILE"; fi
 
 step "apps back to the target commits"
 for a in $APPS; do
@@ -242,10 +269,6 @@ if [ "$RESTORE" = 1 ]; then
   # next upgrade starts a fresh record, and a second restore from this one is refused.
   { sed -i 's/^DONE=.*/DONE=rolled-back/' "$REC_FILE" && echo "ROLLED_BACK=$(now)" >> "$REC_FILE" && grep -q '^ROLLED_BACK=' "$REC_FILE"; } \
     || fail "the backup is back, but the record $REC_FILE could not be closed: do NOT run this rollback again; the services are being started, and the record is closed by adding a line ROLLED_BACK=$(now) to it"
-elif [ -w "$REC_FILE" ]; then
-  # Old code over the migrated database, by a person's choice: said in the record, so the next
-  # upgrade knows it does not start from a state to come back to.
-  echo "CODE_ONLY_ROLLBACK=$(now)" >> "$REC_FILE"
 fi
 
 if [ "$KEEP_RUNNING" != 1 ]; then

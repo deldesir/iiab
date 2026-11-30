@@ -1426,14 +1426,22 @@ def test_a_debt_carried_through_silent_nights_keeps_counting(lease_key, fake, ca
     assert len(again) == 1 and again[0]["message"].count("as of the fleet site's last answer") == 1
 
 
-def test_rollback_returns_to_a_run_a_person_names(scratch, fake, capsys, monkeypatch):
+def test_rollback_restores_only_a_plan_someone_confirmed_and_names_a_release_with_the_code_alone(scratch, fake, capsys, monkeypatch):
     monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
     _script_bench_run(fake, "shop.example.test", "bench-rollback", "ROLLBACK-OK")
-    assert cli.main(["rollback", "shop", "--now", "--run", "20261130T035852"]) == 0
+    assert cli.main(["rollback", "shop", "--now", "--confirm", "20261130T035852"]) == 0
     started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
-    assert "--setenv=LAST_ENV=/var/backups/bench-upgrade/20261130T035852/record.env" in started
-    assert "run=20261130T035852" in (scratch / "state" / "actions.log").read_text()
+    assert "--setenv=CONFIRM=20261130T035852" in started and "LAST_ENV" not in started       # the stamp the plan printed goes back to the box; no other record is named from here
+    assert "confirmed=20261130T035852" in (scratch / "state" / "actions.log").read_text()
     fake.calls.clear()
-    with pytest.raises(SystemExit, match="--run takes the stamp"):
-        cli.main(["rollback", "shop", "--now", "--run", "../../etc/passwd"])
-    assert not fake.calls
+    assert cli.main(["rollback", "shop", "--now"]) == 0                       # without it the box is asked, and the box refuses the restore (the lab cases)
+    assert "CONFIRM" not in next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
+    fake.calls.clear()
+    with pytest.raises(SystemExit, match="--confirm takes the stamp"):
+        cli.main(["rollback", "shop", "--now", "--confirm", "x; rm -rf /"])
+    with pytest.raises(SystemExit, match="with the code alone"):
+        cli.main(["rollback", "shop", "--now", "--release", "2026.10-r1"])
+    assert not fake.calls                                                     # refused here, before anything is sent
+    assert cli.main(["rollback", "shop", "--now", "--release", "2026.10-r1", "--no-restore"]) == 0
+    started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
+    assert "--setenv=RESTORE=0" in started and "MANIFEST=" in started

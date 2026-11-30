@@ -19,12 +19,13 @@ accept id, alias or host; output shows "id alias".
   fleet dunning [--apply]                 boxes with overdue invoices in the fleet site; --apply
                                           suspends those past their grace (nightly when the
                                           inventory says auto_suspend: true)
-  fleet rollback ID [--release RID] [--run STAMP] [--no-restore] [--dry-run] [--now] [--same-code] [--old-backup]
+  fleet rollback ID [--dry-run] [--confirm STAMP] [--no-restore] [--release RID] [--now] [--same-code] [--old-backup]
                                           undo the box's last upgrade: apps back to the commits
                                           that ran before it and the database/files restored
-                                          from the pre-upgrade backup (or go to a manifest).
-                                          It refuses when unsure and lists the runs on record;
-                                          --run returns to one of them
+                                          from the pre-upgrade backup. --dry-run prints the
+                                          plan and its stamp; a restore is carried out only
+                                          with --confirm and that stamp. It refuses when unsure.
+                                          --release goes to a manifest with the code alone
   fleet push                              mirror inventory, catalog, checks, releases
   fleet agent-token ID                    the stanza for /etc/iiab/fleet-agent.conf on an
                                           offline (push-mode) box
@@ -141,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rollback", help="undo a box's last upgrade: apps back, database and files restored")
     p.add_argument("id"); p.add_argument("--release", help="go to this manifest instead of the pre-upgrade state")
     p.add_argument("--no-restore", action="store_true", help="code only, keep the database"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--now", action="store_true")
-    p.add_argument("--run", help="return to the start of this recorded run (its stamp, as the rollback lists it) instead of the last one")
+    p.add_argument("--confirm", help="carry out the plan --dry-run printed: the stamp it gave")
     p.add_argument("--same-code", action="store_true", help="put the backup back although no app changes commit")
     p.add_argument("--old-backup", action="store_true", help="put the backup back although it is more than three days old (everything entered since goes)")
     p = sub.add_parser("dunning", help="boxes with overdue invoices; --apply suspends those past their grace")

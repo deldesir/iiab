@@ -123,8 +123,10 @@ def cmd_upgrade(a, inv):
 def cmd_rollback(a, inv):
     """Undo the box's last upgrade (bench-rollback.sh on the box, followed like an upgrade)."""
     box = select_boxes(inv, [a.id], False)[0]
-    if a.run and not re.fullmatch(r"\d{8}T\d{6}", a.run):        # before anything is sent to the box: the stamp becomes a path there
-        sys.exit("fleet: --run takes the stamp of a run as the rollback lists it, like 20261130T035852")
+    if a.confirm and not re.fullmatch(r"\d{8}T\d{6}|[A-Za-z0-9_.-]{1,40}", a.confirm):        # before anything is sent to the box
+        sys.exit("fleet: --confirm takes the stamp the plan printed, like 20261130T035852")
+    if a.release and not a.no_restore and not a.dry_run:
+        sys.exit("fleet: a named release is gone to with the code alone: add --no-restore (which data belongs under another release's code is not something the tool can know)")
     if box["mode"] == "push":
         sys.exit("fleet: an offline box rolls back from its own console (bench-rollback.sh on the box)")
     if not (a.dry_run or a.now or in_window(box)):
@@ -141,8 +143,8 @@ def cmd_rollback(a, inv):
         env.append("--setenv=MANIFEST=/root/bench-rollback.manifest")
     if a.no_restore:
         env.append("--setenv=RESTORE=0")
-    if a.run:
-        env.append(f"--setenv=LAST_ENV=/var/backups/bench-upgrade/{a.run}/record.env")
+    if a.confirm:
+        env.append(f"--setenv=CONFIRM={a.confirm}")
     if a.same_code:
         env.append("--setenv=SAME_CODE_OK=1")
     if a.old_backup:
@@ -173,7 +175,7 @@ def cmd_rollback(a, inv):
     if ok is None:
         print("   timed out after 60 minutes")
         return 1
-    said = (f" run={a.run}" if a.run else "") + (" same-code" if a.same_code else "") + (" old-backup" if a.old_backup else "")
+    said = (f" confirmed={a.confirm}" if a.confirm else "") + (" same-code" if a.same_code else "") + (" old-backup" if a.old_backup else "")
     log_action(f"rollback {box['id']} release={a.release or 'last-upgrade'} restore={not a.no_restore}{said} result={'ok' if ok else 'FAILED'}")
     if ok:
         r = check_box(box, inv, load_catalog())

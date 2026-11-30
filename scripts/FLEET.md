@@ -130,7 +130,7 @@ fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
-fleet rollback <id> [--release ID] [--run STAMP] [--no-restore] [--dry-run] [--same-code] [--old-backup]   # undo an upgrade (code + data); refuses when unsure
+fleet rollback <id> [--dry-run] [--confirm STAMP] [--no-restore] [--release ID] [--same-code] [--old-backup]   # undo the last upgrade (code + data); refuses when unsure
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
@@ -143,25 +143,40 @@ The rollback is a tool for a person at the keyboard, and it is built to refuse. 
 that replaces it is decided separately (a release as one transaction, the previous release
 kept whole). Until then:
 
-- **One record per run.** Every upgrade writes its record once, beside the backup it names
-  (`/var/backups/bench-upgrade/<stamp>/record.env`); `/root/bench-upgrade.last.env` is a link
-  to the newest. No run rewrites an earlier record. History is pruned only behind an upgrade
-  that ended well, so while upgrades fail nothing is lost.
-- **It returns to one run's start**, the last by default, another with `--run <stamp>`. A
-  record says whether its run started on a whole box. It did not if the run before it changed
-  the box and neither finished nor was rolled back, or if a rollback began and did not end, or
-  went back with the code alone. To such a record the rollback will not return with a restore.
+- **Plan, then confirm.** `--dry-run` prints the plan: the commits, the backup, when it was
+  taken, how many hours of entries go with it, and the record's stamp. A restore is carried
+  out only with `--confirm <stamp>`: by someone who has read that plan.
+- **The last run only.** It returns the box to where its last upgrade started. An earlier run
+  is put back by a person, by hand, from the sets held under `/var/backups/bench-upgrade/`
+  (each holds its `record.env` and the backup it names). A named release (`--release`) is gone
+  to with the code alone (`--no-restore`).
+- **One record per run.** Every upgrade writes its record once, beside the backup it names;
+  `/root/bench-upgrade.last.env` is a link to the newest. No run rewrites an earlier record.
+  History is pruned only behind an upgrade that ended well from a whole start.
+- **A record says whether its run started on a whole box.** It did not if the run before it
+  changed the box and neither finished nor was rolled back, or went back with the code alone.
+  To such a record the rollback does not return with a restore. An upgrade does not start at
+  all over a rollback with a restore that began and did not end: that rollback is run again
+  first.
 - **It decides from the machine, not from notes.** Whether the site has a database is whether
   that database holds tables. A database with tables is dumped and held before it is replaced,
-  always; when the site cannot back itself up, the server's own dump is taken.
+  always, after the services are stopped; when the site cannot back itself up, the server's
+  own dump is taken and the files are copied as they are.
 - **It takes up nothing by itself.** A second run after one that stopped is a new run and is
   asked everything again.
-- **What it leaves to a person**, each said in the plan (`--dry-run`): a backup older than
-  seventy-two hours over a database that holds tables (`--old-backup`); a restore with no
-  commit to move (`--same-code`). What no word opens: a record whose backup has already gone
-  back; a bench that carries other sites (the upgrade migrates them all and this returns one);
-  a backup that does not read to its end.
+- **Two more words it asks of a person:** a backup older than seventy-two hours over a
+  database that holds tables (`--old-backup`); a restore with no commit to move
+  (`--same-code`). What no word opens: a record whose backup has already gone back; a bench
+  that carries other sites (the upgrade migrates them all and this returns one); a backup that
+  does not read to its end.
+- **One run at a time.** An upgrade and a rollback do not run together on a bench.
 - **When it refuses it changes nothing** and lists the runs on record.
+
+Its limits, known and not corrected: it moves the code before the data, so a run that stops
+between the two leaves old code over the migrated database until it is run again; and the
+"started on a whole box" mark is a note, read from the record before. Four independent
+readings found defects in four versions of this script. Treat it as a convenience with a net
+under it (nothing with tables is replaced without a held dump), not as a proven mechanism.
 
 None of this has run on a real bench. The cases are in `scripts/tests/test_bench_scripts.py`,
 against a lab bench.

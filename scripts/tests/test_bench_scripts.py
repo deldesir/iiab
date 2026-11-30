@@ -71,7 +71,8 @@ exec /usr/bin/date -d "@$(cat "$LAB/clock")" "$@"
 ''',
     "fallocate": "#!/bin/bash\nexit 1\n",
 }
-NOOPS = ("systemctl", "sleep", "chown", "pkill", "uv", "mkswap", "swapon", "swapoff")
+STUBS["systemctl"] = '#!/bin/bash\necho "systemctl $*" >> "$LAB/calls"\n'
+NOOPS = ("sleep", "chown", "pkill", "uv", "mkswap", "swapon", "swapoff")
 
 
 class Lab:
@@ -86,7 +87,7 @@ class Lab:
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                     "BENCH": str(self.bench), "BENCH_USER": pwd.getpwuid(os.geteuid()).pw_name,
                     "REC": str(self.rec), "LAST_ENV": str(self.rec), "HOLD": str(self.hold), "LOG": str(root / "log"),
-                    "SWAPFILE": str(root / "swap")}
+                    "SWAPFILE": str(root / "swap"), "LOCK": str(root / "lock")}
         # the lab is a lab: another bench, and nothing on the PATH ahead of the stubs
         assert self.env["BENCH"] != "/home/frappe/frappe-bench"
         seen = subprocess.run(["bash", "-c", "command -v sudo bench mysql mysqldump systemctl curl pkill"], env=self.env, capture_output=True, text=True).stdout.split()
@@ -135,7 +136,18 @@ class Lab:
         return self._run("bench-upgrade.sh", MANIFEST=str(self.root / "manifest"), **env)
 
     def rollback(self, **env) -> str:
+        """As an operator who has read the plan: a restore is confirmed with the stamp of the record it returns to.
+        (CONFIRM="" is the operator who has not.)"""
+        if env.get("RESTORE") != "0" and "DRY_RUN" not in env and "CONFIRM" not in env:
+            record = Path(env.get("LAST_ENV", self.rec))
+            if record.exists():
+                env["CONFIRM"] = self.read(record).get("STAMP", "")
         return self._run("bench-rollback.sh", **env)
+
+    def snapshot(self) -> tuple:
+        """Everything a refusal must leave as it was: the code, the database, the record, what is held, and the drops sent."""
+        return (self.head(), self.db(), self.rec.read_text() if self.rec.exists() else None,
+                sorted(p.name for p in self.hold.iterdir()) if self.hold.exists() else [], self.calls().count("mysql -e"))
 
     @staticmethod
     def read(record: Path) -> dict:
@@ -195,9 +207,9 @@ def verdict(out: str) -> str:
     return next((line for line in reversed(out.splitlines()) if line.startswith(marks)), "")
 
 
-def untouched(lab, out: str, head: str, db: str) -> bool:
-    """A refusal: said as one, the code where it was, the database as it was, and no drop sent."""
-    return verdict(out).startswith("ROLLBACK-FAILED") and "Nothing was touched" in out and lab.head() == head and lab.db() == db
+def refused(lab, out: str, before: tuple, why: str) -> bool:
+    """A refusal for the reason named: said in the verdict line, and the code, the database, the record, the held sets and the drops as they were."""
+    return verdict(out).startswith("ROLLBACK-FAILED") and why in verdict(out) and "Nothing was touched" in verdict(out) and lab.snapshot() == before
 
 
 # ---- the plain case, and what a record is
@@ -210,18 +222,23 @@ def test_an_upgrade_is_undone_code_and_data_together_and_only_once(lab):
     assert lab.head() == lab.B and "schema of" in lab.db()
     lab.sell("a sale on the new release")
     lab.later(10)
+    before = lab.snapshot()
+    plan = lab.rollback(DRY_RUN="1")
+    assert verdict(plan) == "ROLLBACK-PLAN-OK" and f"CONFIRM={rec['STAMP']}" in plan and "10 h ago: what was entered since then goes with it" in plan
+    assert refused(lab, lab.rollback(CONFIRM=""), before, "the plan above was not confirmed")          # a restore nobody read the plan of
+    assert refused(lab, lab.rollback(CONFIRM="20260101T000000"), before, "the plan above was not confirmed")
     out = lab.rollback()
     assert verdict(out) == "ROLLBACK-OK (the upgrade to release lab is undone)"
     assert lab.head() == lab.A and lab.db() == "opening stock\n"                       # code and data came back together
-    assert "10 h ago: what was entered since then goes with it" in out                 # and the plan said what that costs
+    calls = lab.calls()
+    assert calls.index("systemctl stop") < calls.index("backup --with-files", calls.index("systemctl stop")) < calls.index("mysql -e")   # stopped, then held, then replaced
     rec = lab.record()
     assert rec["DONE"] == "rolled-back" and rec["ROLLED_BACK"]
     kept = lab.safety_sets()                                                           # what was replaced is held: the way back from the rollback itself
     assert len(kept) == 1 and "a sale on the new release" in lab.dump(next(kept[0].glob("*-database.sql.gz"))) and len(list(kept[0].glob("*-files.tar"))) == 2
     lab.sell("a sale after the rollback")
-    again = lab.rollback()                                                             # the record is spent
-    assert "already rolled back" in again and untouched(lab, again, lab.A, "opening stock\na sale after the rollback\n")
-    assert lab.calls().count("mysql -e") == 1 and "runs on record" in again
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1", OLD_BACKUP_OK="1"), before, "already rolled back")       # the record is spent, whatever words are given
 
 
 def test_every_run_keeps_its_own_record_and_history_goes_only_after_a_success(lab):
@@ -237,9 +254,12 @@ def test_every_run_keeps_its_own_record_and_history_goes_only_after_a_success(la
     lab.mend("migrate")
     lab.later(24)
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
-    assert len(lab.runs()) == 4                                                                     # this success is the newest; the one before it is still the newest EARLIER one
+    assert len(lab.runs()) == 4 and "STARTED_AFTER" in lab.record()                                 # it ended well, but it started on what a failed night left
     lab.later(24)
-    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"                                              # a run after a success: what lies before that success goes
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
+    assert len(lab.runs()) == 5 and first in lab.runs() and "STARTED_AFTER" not in lab.record()     # so nothing is pruned behind it: the first run is still the last whole start
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"                                              # a run after a success that started whole: what lies before that success goes
     kept = lab.runs()
     assert len(kept) == 2 and first not in kept and all(lab.read(r)["DONE"] == "1" for r in kept)
     assert Path(lab.record()["DB_BACKUP"]).exists()
@@ -263,7 +283,7 @@ def test_a_retry_after_a_rollback_starts_clean_from_that_day(lab):
     assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\na sale after the rollback\n" and lab.head() == lab.A
 
 
-def test_a_run_after_one_that_broke_off_is_no_place_to_return_to_and_a_person_chooses(lab):
+def test_a_run_after_one_that_broke_off_is_no_place_to_return_to(lab):
     lab.fail("build")
     assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: build")    # the code moved, the database did not
     lab.mend("build")
@@ -279,12 +299,12 @@ def test_a_run_after_one_that_broke_off_is_no_place_to_return_to_and_a_person_ch
     assert "half a migration" in lab.dump(lab.read(third)["DB_BACKUP"])       # the last run's own backup is a database half migrated
     lab.sell("the morning after")
     lab.later(8)
-    out = lab.rollback()                                                      # so the default is refused, and the runs are listed
-    assert "began on a mixed state" in out and untouched(lab, out, lab.B, lab.db()) and str(first) in out
-    out = lab.rollback(LAST_ENV=str(first))                                   # the person names the run that started whole
-    assert verdict(out).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\n"
-    assert "the morning after" in lab.dump(next(lab.safety_sets()[-1].glob("*-database.sql.gz")))
-    assert lab.read(first)["DONE"] == "rolled-back"
+    before = lab.snapshot()
+    out = lab.rollback()                                                      # so the tool does not return there, and it does not guess where else
+    assert refused(lab, out, before, "began on a mixed state") and str(first) in out
+    assert refused(lab, lab.rollback(LAST_ENV=str(first)), before, "returns to the last run only")   # nor to an earlier run: that is a person's work
+    assert Path(lab.read(first)["DB_BACKUP"]).exists() and lab.dump(lab.read(first)["DB_BACKUP"]) == "opening stock\n"   # what that person needs is still held
+    assert verdict(lab.rollback(RESTORE="0")).startswith("ROLLBACK-OK") and lab.head() == lab.B     # the code alone goes where the record says: nowhere
 
 
 def test_an_upgrade_that_only_failed_its_web_check_is_a_whole_state_to_start_from(lab):
@@ -314,12 +334,30 @@ def test_a_night_that_changed_nothing_does_not_spoil_the_next_nights_record(lab)
     assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
     second = lab.runs()[1]
     assert "STARTED_AFTER" not in lab.read(second) and "a week of sales" in lab.dump(lab.read(second)["DB_BACKUP"])   # this record starts whole: A and the week
-    for _ in range(3):                                                        # three more failed nights
-        lab.later(24)
-        assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
-    assert second in lab.runs() and Path(lab.read(second)["DB_BACKUP"]).exists()          # the newest data that matches the working code is still held
-    out = lab.rollback(LAST_ENV=str(second), OLD_BACKUP_OK="1")
-    assert verdict(out).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\na week of sales\n"
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\na week of sales\n"
+
+
+def test_a_flag_is_not_washed_off_by_a_night_that_changed_nothing(lab):
+    lab.fail("migrate")
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.later(24)
+    away = lab.upstream.with_name("frappe.away")
+    lab.upstream.rename(away)                                                 # the next night starts on that mixed state and stops at the fetch
+    assert verdict(lab.upgrade(lab.C)).startswith("UPGRADE-FAILED: frappe: fetch")
+    assert "did not finish" in lab.record()["STARTED_AFTER"] and "CHANGED" not in lab.record()
+    away.rename(lab.upstream)
+    lab.mend("migrate")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    assert "did not finish" in lab.record()["STARTED_AFTER"]                  # it changed nothing, so the box is as mixed as it was
+    assert len(lab.runs()) == 3 and "STARTED_AFTER" not in lab.read(lab.runs()[0])
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()       # after an upgrade that ended well the box is whole again
+    assert len(lab.runs()) == 4                                               # but that one started mixed: the first, whole record is not pruned behind it
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    assert len(lab.runs()) == 2                                               # behind a whole success, history goes
 
 
 # ---- a rollback that stopped, and what comes after
@@ -332,14 +370,21 @@ def test_a_rollback_that_stopped_after_the_drop_is_run_again_with_a_persons_word
     assert verdict(out) == "ROLLBACK-FAILED: import database" and out.splitlines()[-1] == "restarting services after failure"
     assert lab.head() == lab.A                                                # old code and a piece of a database: the worst place to stop
     lab.mend("import")
-    out = lab.rollback()                                                      # nothing is taken up silently
-    assert "no app would change commit" in out and verdict(out).startswith("ROLLBACK-FAILED") and "Nothing was touched" in out
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "no app would change commit")           # nothing is taken up silently
+    for how in ({}, {"PREFLIGHT_ONLY": "1"}):                                 # and no upgrade starts over it
+        out = lab.upgrade(lab.C, **how)
+        assert verdict(out).startswith("UPGRADE-FAILED: a rollback with a restore began here") and lab.snapshot() == before, how
     piece = lab.db()
     lab.fail("backup")                                                        # a site in that state cannot back itself up; the server still can
     out = lab.rollback(SAME_CODE_OK="1")
     assert verdict(out).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
-    assert "mysqldump" in lab.calls() and len(lab.safety_sets()) == 2         # even the piece was dumped and held before it was replaced
-    assert piece and lab.dump(next(lab.safety_sets()[-1].glob("*-as-found-database.sql.gz"))) == piece
+    last = lab.safety_sets()[-1]
+    assert piece and len(lab.safety_sets()) == 2 and lab.dump(next(last.glob("*-as-found-database.sql.gz"))) == piece   # even the piece was dumped and held
+    names = subprocess.run(["/usr/bin/tar", "-tf", str(next(last.glob("*-as-found-files.tar")))], capture_output=True, text=True).stdout
+    assert "public/files/one.txt" in names and "private/files/two.txt" in names        # and the files, copied as they were
+    lab.mend("backup")
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()
 
 
 def test_a_site_with_no_tables_is_recognised_from_the_database_not_from_a_note(lab):
@@ -369,34 +414,35 @@ def test_a_note_that_the_database_was_dropped_is_never_believed_over_the_databas
     lab.mend("extract")
     lab.sell("three weeks of sales")
     lab.later(24 * 21)
-    assert verdict(lab.upgrade(lab.B, PREFLIGHT_ONLY="1")) .startswith("PREFLIGHT-OK")       # an upgrade is not locked out by that record
-    out = lab.rollback()
-    assert "no app would change commit" in out and untouched(lab, out, lab.A, "opening stock\nthree weeks of sales\n")
-    out = lab.rollback(SAME_CODE_OK="1")                                      # the age is asked, because the database holds tables
-    assert "507 h old" in out and untouched(lab, out, lab.A, "opening stock\nthree weeks of sales\n")
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "no app would change commit")
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1"), before, "507 h old")            # the age is asked, because the database holds tables
     out = lab.rollback(SAME_CODE_OK="1", OLD_BACKUP_OK="1")                   # two words from a person; and still what goes is held first
     assert verdict(out).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
     assert "three weeks of sales" in lab.dump(next(lab.safety_sets()[-1].glob("*-database.sql.gz")))
 
 
-def test_a_drop_the_server_refused_changes_nothing_and_says_so(lab):
+def test_a_drop_the_server_refuses_leaves_the_data_and_the_record_says_where_things_stand(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     lab.later(3)
     lab.sell("a sale")
     lab.fail("drop")
     out = lab.rollback()
     assert verdict(out) == "ROLLBACK-FAILED: recreate database" and "a sale" in lab.db()
+    assert lab.head() == lab.A and lab.record()["ROLLBACK_STARTED"] and "ROLLED_BACK" not in lab.record()   # the code went back, the data did not: the record says a rollback is open
+    assert verdict(lab.upgrade(lab.C)).startswith("UPGRADE-FAILED: a rollback with a restore began here")  # so no upgrade records this as a place to return to
     lab.mend("drop")
-    lab.fail("server")                                                        # and a server that does not say what the database holds
-    out = lab.rollback(SAME_CODE_OK="1")
-    assert "did not say what the site's database holds" in out and "Nothing was touched" in out and "a sale" in lab.db()
+    before = lab.snapshot()
+    lab.fail("server")                                                        # a server that does not say what the database holds
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1"), before, "did not say what the site's database holds")
     lab.mend("server")
     conf = lab.site / "site_config.json"
     named = conf.read_text()
-    conf.write_text("{}")                                                     # or a site whose config does not name its database
-    out = lab.rollback(SAME_CODE_OK="1")
-    assert "database name could not be read" in out and "Nothing was touched" in out and "a sale" in lab.db()
+    conf.write_text("{}")                                                     # a site whose config does not name its database
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1"), before, "database name could not be read")
     conf.write_text(named)
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1", MAX_BACKUP_AGE_H="3d"), before, "must be a whole number of hours")   # a limit that is not a number is not "no limit"
+    assert verdict(lab.rollback(SAME_CODE_OK="1")).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
 
 
 def test_once_the_backup_is_back_the_record_is_spent_whatever_follows(lab):
@@ -408,31 +454,93 @@ def test_once_the_backup_is_back_the_record_is_spent_whatever_follows(lab):
     assert lab.db() == "opening stock\n" and lab.record()["DONE"] == "rolled-back"       # everything is back; only the web was slow to answer
     lab.mend("web")
     lab.sell("a sale once the web answered")
-    out = lab.rollback(SAME_CODE_OK="1", OLD_BACKUP_OK="1")                   # no word reopens a spent record
-    assert "already rolled back" in out and untouched(lab, out, lab.A, "opening stock\na sale once the web answered\n")
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1", OLD_BACKUP_OK="1"), before, "already rolled back")       # no word reopens a spent record
     assert lab.calls().count("mysql -e") == 1
     lab.later(6)
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()   # and the next upgrade starts whole
     assert "a sale once the web answered" in lab.dump(lab.record()["DB_BACKUP"])
 
 
-def test_an_upgrade_over_a_rollback_that_stopped_is_marked_and_the_earlier_run_stays(lab):
+def test_a_rollback_of_the_code_alone_that_stops_half_way_still_leaves_its_mark(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
-    first = lab.runs()[0]
     lab.later(3)
     lab.fail("build")
-    assert verdict(lab.rollback()) == "ROLLBACK-FAILED: build"                # the code is back at A, the database is B's, the shop sells on
-    assert lab.head() == lab.A and "schema of" in lab.db()
+    assert verdict(lab.rollback(RESTORE="0")) == "ROLLBACK-FAILED: build"     # the code is back at A, the database is B's, the shop sells on
+    assert lab.head() == lab.A and "schema of" in lab.db() and lab.record()["CODE_ONLY_ROLLBACK"]
     lab.mend("build")
     lab.later(1)
-    out = lab.upgrade(lab.B)                                                  # someone goes forward again instead
-    assert verdict(out) == "UPGRADE-OK" and "a rollback begun" in lab.record()["STARTED_AFTER"]
-    assert first in lab.runs() and Path(lab.read(first)["DB_BACKUP"]).exists()            # the only backup that matches A is not pruned
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "the code alone" in lab.record()["STARTED_AFTER"]
     lab.later(2)
-    out = lab.rollback()
-    assert "began on a mixed state" in out and untouched(lab, out, lab.B, lab.db())       # old code over a migrated database is no place to return to
-    out = lab.rollback(LAST_ENV=str(first))
-    assert verdict(out).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\n"
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "began on a mixed state")     # old code over a migrated database is no place to return to
+
+
+def test_a_full_return_after_a_return_of_the_code_alone_leaves_a_whole_box(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(2)
+    assert verdict(lab.rollback(RESTORE="0")).startswith("ROLLBACK-OK")
+    lab.later(1)
+    assert verdict(lab.rollback(SAME_CODE_OK="1")).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"   # then the data too: code and data belong together again
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()
+
+
+def test_one_run_at_a_time_on_a_bench(lab):
+    import fcntl
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(2)
+    before = lab.snapshot()
+    with open(lab.root / "lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)                                      # another run holds the bench
+        assert refused(lab, lab.rollback(), before, "another upgrade or rollback is running")
+        out = lab.upgrade(lab.C)
+        assert verdict(out).startswith("UPGRADE-FAILED: another upgrade or rollback is running") and lab.snapshot() == before
+        assert verdict(lab.rollback(DRY_RUN="1")) == "ROLLBACK-PLAN-OK"       # reading a plan is not a run
+        assert verdict(lab.upgrade(lab.C, PREFLIGHT_ONLY="1")).startswith("PREFLIGHT-OK")
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
+
+
+def test_a_runs_backup_is_the_one_it_took_not_the_newest_by_date(lab):
+    stray = lab.site / "private" / "backups"
+    stray.mkdir(parents=True)
+    for name in ("29990101_000000-lab-database.sql.gz", "29990101_000000-lab-files.tar", "29990101_000000-lab-private-files.tar"):
+        (stray / name).write_bytes(gzip.compress(b"from a clock that once ran ahead\n"))
+        os.utime(stray / name, (4102444800, 4102444800))                      # dated in 2100
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    rec = lab.record()
+    assert lab.dump(rec["DB_BACKUP"]) == "opening stock\n" and "29990101" not in rec["FILES_BACKUP"] + rec["PRIVATE_BACKUP"]
+    lab.sell("a sale on the new release")
+    lab.later(2)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
+    held = lab.safety_sets()[-1]
+    assert len(list(held.iterdir())) == 3 and "a sale on the new release" in lab.dump(next(held.glob("*-database.sql.gz")))   # and the safety set is that run's own too
+
+
+def test_a_record_left_by_the_version_before_is_kept_and_still_returns(lab):
+    backups = lab.site / "private" / "backups"
+    backups.mkdir(parents=True)
+    old = backups / "20261030_020000-lab-database.sql.gz"
+    old.write_bytes(gzip.compress(b"opening stock\n"))
+    os.utime(old, (1793498400 - 3600, 1793498400 - 3600))
+    plain = f'STAMP=20261030T020000\nSITE=site.local\nDB_BACKUP={old}\nFILES_BACKUP=\nPRIVATE_BACKUP=\nPREV_HEADS="frappe={lab.A} "\nRELEASE=old\n'
+    lab.rec.write_text(plain)                                                 # a plain file, no DONE line: what the deployed version wrote
+    lab.git("checkout", "-q", "-B", "develop", lab.B)
+    lab.sell("on the release the old version installed")
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\n"   # it still returns
+    assert "ROLLED_BACK" in lab.record() and not lab.rec.is_symlink()
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    legacy = lab.hold / "00000000T000000" / "record.env"
+    assert lab.rec.is_symlink() and legacy.read_text().startswith(plain) and "STARTED_AFTER" not in lab.record()        # and the first new run keeps it, as the oldest run
+
+
+def test_a_clock_set_back_does_not_make_a_run_prune_its_own_set(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(-24 * 30)                                                       # the clock is set back a month
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
+    rec = lab.record()
+    assert lab.rec.resolve().exists() and Path(rec["DB_BACKUP"]).exists() and rec["PREV_HEADS"].strip() == f"frappe={lab.B}"
 
 
 def test_a_second_run_while_the_site_still_has_its_database_is_asked_everything_again(lab):
@@ -441,18 +549,15 @@ def test_a_second_run_while_the_site_still_has_its_database_is_asked_everything_
     lab.fail("build")
     assert verdict(lab.rollback()) == "ROLLBACK-FAILED: build"
     lab.mend("build")
-    assert verdict(lab.rollback(RESTORE="0")).startswith("ROLLBACK-OK")       # someone settles for the code alone
-    assert lab.record()["CODE_ONLY_ROLLBACK"]
     lab.sell("ten days of sales")
     lab.later(24 * 10)
-    out = lab.rollback()                                                      # the same command, ten days later
-    assert "no app would change commit" in out and untouched(lab, out, lab.A, lab.db())
-    out = lab.rollback(SAME_CODE_OK="1")
-    assert verdict(out).startswith("ROLLBACK-FAILED: the backup to put back is 243 h old") and "ten days of sales" in lab.db() and "mysql -e" not in lab.calls()
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "no app would change commit")           # the same command, ten days later
+    assert refused(lab, lab.rollback(SAME_CODE_OK="1"), before, "the backup to put back is 243 h old")
     out = lab.rollback(SAME_CODE_OK="1", OLD_BACKUP_OK="1")
     assert verdict(out).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
     safety = lab.safety_sets()
-    assert len(safety) == 3 and "ten days of sales" in lab.dump(next(safety[-1].glob("*-database.sql.gz")))     # what goes was backed up first, and held
+    assert len(safety) == 2 and "ten days of sales" in lab.dump(next(safety[-1].glob("*-database.sql.gz")))     # what goes was backed up first, and held
 
 
 # ---- what is left to a person, and what stops before anything moves
@@ -461,12 +566,14 @@ def test_a_rollback_leaves_to_a_person_what_only_a_person_can_decide(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     lab.later(24 * 10)
     lab.sell("ten days of sales")
-    out = lab.rollback()                                                      # a backup of ten days: ten days of sales would go
-    assert "240 h old" in out and untouched(lab, out, lab.B, lab.db()) and "mysql -e" not in lab.calls()
-    assert verdict(lab.rollback(DRY_RUN="1", OLD_BACKUP_OK="1")) == "ROLLBACK-PLAN-OK"
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "240 h old")                  # a backup of ten days: ten days of sales would go
+    assert verdict(lab.rollback(DRY_RUN="1", OLD_BACKUP_OK="1")) == "ROLLBACK-PLAN-OK" and lab.snapshot() == before
+    (lab.root / "other").write_text(f"release=other\nfrappe={lab.A}\n")
+    assert refused(lab, lab.rollback(MANIFEST=str(lab.root / "other"), OLD_BACKUP_OK="1"), before, "a named release is gone to with the code alone")
     lab.git("checkout", "-q", "-B", "develop", lab.A)                         # the code already went back, by a hand
-    out = lab.rollback(OLD_BACKUP_OK="1")
-    assert "no app would change commit" in out and "Nothing was touched" in out and "ten days of sales" in lab.db()
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(OLD_BACKUP_OK="1"), before, "no app would change commit")
     out = lab.rollback(OLD_BACKUP_OK="1", SAME_CODE_OK="1")
     assert verdict(out).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
 
@@ -487,25 +594,35 @@ def test_a_code_only_rollback_leaves_the_data_and_says_so_in_the_record(lab):
 def test_a_backup_that_cannot_be_read_stops_the_rollback_before_anything_moves(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     rec = lab.record()
-    files, dump = Path(rec["FILES_BACKUP"]), Path(rec["DB_BACKUP"])
-    whole_files, whole_dump, db = files.read_bytes(), dump.read_bytes(), lab.db()
+    files, private, dump = Path(rec["FILES_BACKUP"]), Path(rec["PRIVATE_BACKUP"]), Path(rec["DB_BACKUP"])
+    whole_files, whole_private, whole_dump = files.read_bytes(), private.read_bytes(), dump.read_bytes()
+    before = lab.snapshot()
     cut = whole_files.index(b"./site.local/public/files/two.txt")             # the header of the second file: a cut exactly between two files
     assert cut % 512 == 0
     files.write_bytes(whole_files[:cut])
     assert subprocess.run(["/usr/bin/tar", "-tf", str(files)], capture_output=True).returncode == 0    # tar itself lists it without a word
-    out = lab.rollback()
-    assert "the files backup stops before its end marker" in out and untouched(lab, out, lab.B, db)
+    assert refused(lab, lab.rollback(), before, "the files backup stops before its end marker")
     files.write_bytes(whole_files)
+    private.write_bytes(whole_private[:700] + bytes(2048))                    # an archive broken inside, though it ends in zeros
+    assert refused(lab, lab.rollback(), before, "the files backup does not read to its end")
+    private.write_bytes(whole_private)
     dump.write_bytes(whole_dump[: len(whole_dump) // 2])
-    out = lab.rollback()
-    assert "the database backup does not read to its end" in out and untouched(lab, out, lab.B, db)
+    assert refused(lab, lab.rollback(), before, "the database backup does not read to its end")
     dump.write_bytes(whole_dump)
+    private.rename(private.with_suffix(".gone"))
+    assert refused(lab, lab.rollback(), before, "backup file missing")
+    private.with_suffix(".gone").rename(private)
     sealed = dump.with_name(dump.name.replace("-database.sql.gz", "-database-enc.sql.gz"))
     sealed.write_bytes(whole_dump)
-    lab.rec.write_text(lab.rec.read_text().replace(f"DB_BACKUP={dump}", f"DB_BACKUP={sealed}"))
+    text = lab.rec.read_text()
+    lab.rec.write_text(text.replace(f"DB_BACKUP={dump}", f"DB_BACKUP={sealed}"))
     out = lab.rollback()                                                      # the reason given is the real one, not a later symptom
-    assert "encrypted backup but no backup_encryption_key in site_config" in out and untouched(lab, out, lab.B, db)
-    assert "mysql -e" not in lab.calls() and "ROLLBACK_STARTED" not in lab.record() and not lab.safety_sets()
+    assert verdict(out).startswith("ROLLBACK-FAILED: encrypted backup but no backup_encryption_key in site_config") and lab.head() == lab.B
+    lab.rec.write_text(text)
+    sealed.unlink()
+    (lab.app / "version").write_text("edited on the box")                     # and a hand-edited app is not thrown away on the way back
+    out = lab.rollback()
+    assert "frappe has local changes that are not disposable" in out and lab.head() == lab.B and "schema of" in lab.db() and "mysql -e" not in lab.calls()
 
 
 def test_an_encrypted_backup_set_is_read_and_put_back_with_the_sites_key(lab):
@@ -525,8 +642,8 @@ def test_an_encrypted_backup_set_is_read_and_put_back_with_the_sites_key(lab):
     lab.sell("a sale on the new release")
     lab.later(2)
     conf.write_text('{"db_name": "lab_database_that_does_not_exist", "backup_encryption_key": "another key"}')
-    out = lab.rollback()
-    assert "the database backup does not read to its end" in out and untouched(lab, out, lab.B, lab.db()) and "mysql -e" not in lab.calls()
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "the database backup does not read to its end") and "mysql -e" not in lab.calls()
     conf.write_text('{"db_name": "lab_database_that_does_not_exist", "backup_encryption_key": "lab-key-123"}')
     out = lab.rollback()
     assert verdict(out).startswith("ROLLBACK-OK") and "backup read to its end: ok" in out
@@ -539,9 +656,37 @@ def test_a_bench_that_carries_other_sites_is_not_returned_one_site_at_a_time(lab
     other.mkdir()
     (other / "site_config.json").write_text('{"db_name": "another"}')         # as on the hub: the fleet's own records beside the shop's
     lab.later(2)
-    out = lab.rollback()
-    assert "also carries records.local" in out and untouched(lab, out, lab.B, lab.db())
+    before = lab.snapshot()
+    assert refused(lab, lab.rollback(), before, "also carries records.local")
     assert verdict(lab.rollback(RESTORE="0")).startswith("ROLLBACK-OK") and lab.head() == lab.A     # the code alone may still go back, by a person's choice
+
+
+def test_an_upgrade_whose_backup_is_not_whole_does_not_start(lab):
+    lab.fail("backup")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-FAILED: backup" and lab.head() == lab.A and not lab.rec.exists()
+    lab.mend("backup")
+    stubs = Path(lab.env["PATH"].split(":")[0])
+    real = (stubs / "bench").read_text()
+    (stubs / "bench").write_text(real.replace('gzip -c "$LAB/db" > "$d/$s-lab-database.sql.gz"', 'gzip -c "$LAB/db" | head -c 10 > "$d/$s-lab-database.sql.gz"'))
+    out = lab.upgrade(lab.B)                                                  # a dump cut short (a full disk): caught before anything stops
+    assert verdict(out).startswith("UPGRADE-FAILED: backup:") and "does not read to its end" in out and lab.head() == lab.A and not lab.rec.exists()
+    (stubs / "bench").write_text(real.replace('gzip -c "$LAB/db" > "$d/$s-lab-database.sql.gz"', ': no dump written'))
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: backup: no database dump") and lab.head() == lab.A and "systemctl stop" not in lab.calls()
+
+
+def test_a_safety_dump_that_is_not_whole_stops_the_rollback_before_the_drop(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.sell("a sale on the new release")
+    lab.later(2)
+    stubs = Path(lab.env["PATH"].split(":")[0])
+    real = (stubs / "bench").read_text()
+    (stubs / "bench").write_text(real.replace('gzip -c "$LAB/db" > "$d/$s-lab-database.sql.gz"', 'gzip -c "$LAB/db" | head -c 10 > "$d/$s-lab-database.sql.gz"'))
+    out = lab.rollback()                                                      # the disk fills while what is there is being held
+    assert verdict(out).startswith("ROLLBACK-FAILED: the safety backup does not read to its end") and out.splitlines()[-1] == "restarting services after failure"
+    assert "a sale on the new release" in lab.db() and "mysql -e" not in lab.calls() and lab.head() == lab.B and "ROLLBACK_STARTED" not in lab.record()
+    (stubs / "bench").write_text(real)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
 
 
 def test_the_import_does_not_warn_about_the_lines_its_own_first_run_rewrote(tmp_path):
