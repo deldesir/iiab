@@ -19,21 +19,29 @@ from temba.channels.models import Channel
 from temba.contacts.models import URN
 from temba.orgs.models import Org
 
+
+def live(qs):
+    """Rows that are not soft-deleted, whichever way the installed release marks them: the web app is moving
+    from `is_active` to `deleted_on` one model at a time (workspaces first)."""
+    names = {f.name for f in qs.model._meta.concrete_fields}
+    if "is_active" in names:
+        return qs.filter(is_active=True)
+    return qs.filter(deleted_on=None) if "deleted_on" in names else qs
+
+
 BOT_ADDR = os.environ["EMAIL_BOT_ADDR"]  # the bot's email = channel address = {{from}}
 SEND_URL = os.environ.get("EMAIL_SEND_URL", "http://localhost:8096/send")
 SEND_AUTH = os.environ.get("EMAIL_SEND_AUTH", "")
 MAX_LENGTH = int(os.environ.get("EMAIL_MAX_LENGTH", "8000"))
 
-org = Org.objects.filter(is_active=True).order_by("id").first()
+org = live(Org.objects.all()).order_by("id").first()
 if org is None:
     raise SystemExit("No active org found")
 user = org.created_by
 
 # Idempotent: reuse an existing active EX channel on this address if present.
 channel = (
-    Channel.objects.filter(
-        org=org, is_active=True, channel_type="EX", address=BOT_ADDR
-    )
+    live(Channel.objects.filter(org=org, channel_type="EX", address=BOT_ADDR))
     .order_by("id")
     .first()
 )
