@@ -19,10 +19,12 @@ accept id, alias or host; output shows "id alias".
   fleet dunning [--apply]                 boxes with overdue invoices in the fleet site; --apply
                                           suspends those past their grace (nightly when the
                                           inventory says auto_suspend: true)
-  fleet rollback ID [--release RID] [--no-restore] [--dry-run] [--now]
+  fleet rollback ID [--release RID] [--no-restore] [--dry-run] [--now] [--same-code] [--old-backup]
                                           undo the box's last upgrade: apps back to the commits
                                           that ran before it and the database/files restored
-                                          from the pre-upgrade backup (or go to a manifest)
+                                          from the pre-upgrade backup (or go to a manifest).
+                                          Run again as it was started, it takes up a rollback
+                                          that stopped half way
   fleet push                              mirror inventory, catalog, checks, releases
   fleet agent-token ID                    the stanza for /etc/iiab/fleet-agent.conf on an
                                           offline (push-mode) box
@@ -139,6 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rollback", help="undo a box's last upgrade: apps back, database and files restored")
     p.add_argument("id"); p.add_argument("--release", help="go to this manifest instead of the pre-upgrade state")
     p.add_argument("--no-restore", action="store_true", help="code only, keep the database"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--now", action="store_true")
+    p.add_argument("--same-code", action="store_true", help="put the backup back although no app changes commit")
+    p.add_argument("--old-backup", action="store_true", help="put the backup back although it is more than three days old (everything entered since goes)")
     p = sub.add_parser("dunning", help="boxes with overdue invoices; --apply suspends those past their grace")
     p.add_argument("--apply", action="store_true"); p.add_argument("--auto", action="store_true", help="apply only when the inventory's auto_suspend is on (the nightly timer)")
     p = sub.add_parser("vars", help="private copies of each box's local_vars.yml on the hub: pull, diff, show")

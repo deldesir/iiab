@@ -139,8 +139,12 @@ def cmd_rollback(a, inv):
         env.append("--setenv=MANIFEST=/root/bench-rollback.manifest")
     if a.no_restore:
         env.append("--setenv=RESTORE=0")
+    if a.same_code:
+        env.append("--setenv=SAME_CODE_OK=1")
+    if a.old_backup:
+        env.append("--setenv=OLD_BACKUP_OK=1")
     if a.dry_run:
-        rc, out = run_on(box, f"DRY_RUN=1 {' '.join(e.replace('--setenv=', '') for e in env)} /bin/bash /root/bench-rollback.sh", timeout=120)
+        rc, out = run_on(box, f"DRY_RUN=1 {' '.join(e.replace('--setenv=', '') for e in env)} /bin/bash /root/bench-rollback.sh", timeout=1800)
         print(out[-1500:])
         return 0 if "ROLLBACK-PLAN-OK" in out else 1
     print(f"== {label(box)} {box['host']}: rollback {'to release ' + a.release if a.release else 'of the last upgrade'}{' (code only)' if a.no_restore else ''}")
@@ -165,7 +169,8 @@ def cmd_rollback(a, inv):
     if ok is None:
         print("   timed out after 60 minutes")
         return 1
-    log_action(f"rollback {box['id']} release={a.release or 'last-upgrade'} restore={not a.no_restore} result={'ok' if ok else 'FAILED'}")
+    said = (" same-code" if a.same_code else "") + (" old-backup" if a.old_backup else "")
+    log_action(f"rollback {box['id']} release={a.release or 'last-upgrade'} restore={not a.no_restore}{said} result={'ok' if ok else 'FAILED'}")
     if ok:
         r = check_box(box, inv, load_catalog())
         write_check(r)
@@ -183,12 +188,13 @@ def cmd_backup_pull(a, inv):
     dest = Path(a.dest or str(HUB_BACKUPS))
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     src = f"{mail_box['ssh_user']}@{mail_box['reach']['ssh']}:{HUB_BACKUPS}/"
-    # The mirror follows deletions, so an empty source (a disk that did not mount, a folder
-    # rebuilt) would empty the second copy on the very day it is needed. Refuse that day.
-    rc, seen = run_on(mail_box, f"find {HUB_BACKUPS} -type f 2>/dev/null | head -n 1", timeout=60)
+    # The mirror follows deletions, so a source that stopped receiving backups (a disk that did
+    # not mount, a folder rebuilt, a stray file in an empty one) would empty the second copy on
+    # the very day it is needed. Refuse unless the source holds a file of the last two days.
+    rc, seen = run_on(mail_box, f"find {HUB_BACKUPS} -type f -mtime -2 2>/dev/null | head -n 1", timeout=60)
     if rc == 0 and not seen.strip():
-        log_action(f"backup-pull from={mail_box['id']} REFUSED: the source holds no file")
-        print(f"{mail_box['id']} holds no backup file under {HUB_BACKUPS}: refusing to mirror an empty folder over the copies kept here")
+        log_action(f"backup-pull from={mail_box['id']} REFUSED: the source holds no file of the last two days")
+        print(f"{mail_box['id']} holds no backup of the last two days under {HUB_BACKUPS}: refusing to mirror it over the copies kept here")
         return 1
     rc, err = rsync(src, str(dest) + "/", delete=True)
     print(err[-300:] if rc else f"backup copies mirrored from {mail_box['id']} to {dest}")

@@ -314,7 +314,9 @@ def judge_lease(raw: dict, f) -> None:
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
-    if lagging:
+    if lagging == "absent":
+        f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
+    elif lagging:
         f("CRIT" if state in ("valid", "notice") else "WARN", "lease",
           "the box's nginx did not take the lease include (nginx -t on the box): its pages still show the stage before"
           + (", so a renewed shop may still be paused" if state in ("valid", "notice") else ""))
@@ -323,7 +325,13 @@ def judge_lease(raw: dict, f) -> None:
 
 
 def judge_receivables(box: dict, res: dict, catalog: dict, f) -> None:
-    """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace."""
+    """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace.
+    When the fleet site did not answer, what the last check found is carried, and says so."""
+    last = catalog.get("_receivables_last")
+    if last is not None:
+        for x in ([] if box["owner"] == "self" else last.get(box["id"], [])):
+            f(x["level"], "unpaid", x["message"].split(" [as of ", 1)[0] + " [as of the fleet site's last answer: it did not answer this time]")
+        return
     r = (catalog.get("_receivables") or {}).get(box["id"])
     if not r or box["owner"] == "self":
         return
@@ -454,7 +462,12 @@ def _set_backup_box(inv: dict) -> dict | None:
 def cmd_check(a, inv):
     catalog = load_catalog()
     _set_backup_box(inv)
-    catalog["_receivables"] = site_get("fleet_ops.api.receivables") or {}
+    rec = site_get("fleet_ops.api.receivables")
+    catalog["_receivables"] = rec or {}
+    if rec is None:
+        # No answer is not "everybody paid": the unpaid finding of the last check stands, or a
+        # box past its grace would read as paid tonight and have its lease renewed.
+        catalog["_receivables_last"] = {bid: [x for x in c.get("findings", []) if x.get("code") == "unpaid"] for bid, c in latest_checks(inv).items()}
     wd_id = inv.get("hub_watchdog_box")
     if wd_id:
         catalog["_watchdog_box"] = next((b for b in inv["boxes"] if b["id"] == wd_id), None)
@@ -495,7 +508,7 @@ def cmd_check(a, inv):
         from .lease import renew_due
         try:
             lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
-        except Exception as e:                      # the digest, the dunning and the heartbeats still have to go out
+        except (Exception, SystemExit) as e:        # an exit too (a missing signing key leaves that way): the digest and the heartbeats still have to go out
             lease_notes = [f"lease: the renewal stage stopped ({e.__class__.__name__}: {str(e)[:120]}); leases NOT renewed, run fleet lease renew --all"]
         for line in lease_notes:
             print(f"   {state('WARN' if 'NOT renewed' in line else 'INFO', 5)} {line}")

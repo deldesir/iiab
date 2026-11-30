@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import shlex
 import sys
 
 from .checks import judge_receivables
@@ -39,7 +40,15 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
         return False, "refusing to suspend one of our own boxes"
     if box["mode"] == "push":
         return False, "an offline box cannot be suspended from the hub (the agent does not apply status yet)"
-    rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + maintenance_reload(box))
+    # All or nothing: a flag left on behind a failed restart would sit under status "active",
+    # which nothing lifts afterwards. It is taken back, unless it was already on before this
+    # command (the lease's last step, an operator's own), which is not this command's to undo.
+    read_flag = "import json,sys;print(int(bool(json.load(open(sys.argv[1])).get('maintenance_mode'))))"
+    conf = f"{box['bench']}/sites/{box['site']}/site_config.json"
+    off = bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box)
+    rc, out = run_on(box, f"was=$(python3 -c {shlex.quote(read_flag)} {shlex.quote(conf)} 2>/dev/null); "
+                     + bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + maintenance_reload(box)
+                     + ' || { [ "$was" = 1 ] || { ' + off + "; } >/dev/null 2>&1; false; }")
     if rc != 0:
         return False, out[-300:]
     set_status(inv, box, "suspended")

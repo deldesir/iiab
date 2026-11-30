@@ -22,11 +22,13 @@
 # services were stopped they are started again: a box serving slightly mixed code
 # is better than a till that is down.
 set -uo pipefail
-B=/home/frappe/frappe-bench
+B=${BENCH:-/home/frappe/frappe-bench}; U=${BENCH_USER:-frappe}   # tests only: another bench and its owner
 SITE=site.local
 # The rollback record and the folder that holds the backup it names (see the backup step).
-REC=/root/bench-upgrade.last.env
-HOLD=/var/backups/bench-upgrade
+REC=${REC:-/root/bench-upgrade.last.env}
+HOLD=${HOLD:-/var/backups/bench-upgrade}
+# A rerun this many hours after an upgrade that did not finish is still that upgrade's retry.
+RETRY_WITHIN_H=${RETRY_WITHIN_H:-12}
 # Apps: every app the bench has installed (sites/apps.txt), so a box carrying extra apps is
 # covered and one without them is not blocked. APPS=... in the environment overrides.
 APPS=${APPS:-$(tr "\n" " " < $B/sites/apps.txt 2>/dev/null)}
@@ -41,10 +43,10 @@ ALLOW_DISCARD=${ALLOW_DISCARD:-}
 # Release manifest (app=commit). Empty = follow the fork heads.
 MANIFEST=${MANIFEST:-}
 [ -z "$MANIFEST" ] || [ -r "$MANIFEST" ] || { echo "UPGRADE-FAILED: manifest $MANIFEST unreadable"; exit 1; }
-LOG=/root/bench-upgrade-$(date +%F).log
+LOG=${LOG:-/root/bench-upgrade-$(date +%F).log}
 exec >>"$LOG" 2>&1   # plain append: a tee in a process substitution gets killed at unit exit before it flushes the last lines
 
-asf()  { sudo -u frappe -H bash -lc "cd $B && $*"; }     # login shell: uv/bench live on frappe's PATH
+asf()  { sudo -u "$U" -H bash -lc "cd $B && $*"; }     # login shell: uv/bench live on the bench user's PATH
 # val: a single value from a command run as frappe. Login shells may print banner/blank
 # lines before the command output, so only the last non-empty line is the value.
 val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
@@ -61,10 +63,10 @@ df -h / | awk 'NR==2{print "disk free:", $4}'; free -m | awk 'NR==2{print "ram a
 # ran the bench's python leaves such bytecode behind) stops the package install half way and
 # leaves the venv without its tools: the site then answers 502 until a person repairs it.
 # Refuse here, before anything is stopped. Logs under logs/ may be root's; these may not.
-foreign=$(find "$B/env" "$B/apps" -xdev ! -user frappe -print -quit 2>/dev/null)
+foreign=$(find "$B/env" "$B/apps" -xdev ! -user "$U" -print -quit 2>/dev/null)
 if [ -n "$foreign" ]; then
-  n=$(find "$B/env" "$B/apps" -xdev ! -user frappe 2>/dev/null | wc -l)
-  fail "$n file(s) under env/ or apps/ do not belong to the bench user (first: $foreign). Repair, then run again: find $B/env $B/apps -xdev ! -user frappe -exec chown -h frappe:frappe {} +"
+  n=$(find "$B/env" "$B/apps" -xdev ! -user "$U" 2>/dev/null | wc -l)
+  fail "$n file(s) under env/ or apps/ do not belong to the bench user (first: $foreign). Repair, then run again: find $B/env $B/apps -xdev ! -user $U -exec chown -h $U:$U {} +"
 fi
 echo "ownership: env/ and apps/ belong to the bench user"
 
@@ -90,21 +92,38 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   done
   db=$hold/$(basename "$db"); [ -n "$pub" ] && pub=$hold/$(basename "$pub"); [ -n "$priv" ] && priv=$hold/$(basename "$priv")
   heads=$(for a in $APPS; do printf '%s=%s ' "$a" "$(val "git -C apps/$a rev-parse HEAD")"; done)
-  later=""
-  # A record still marked DONE=0 belongs to an upgrade that never reached UPGRADE-OK here. The
-  # commits it started from are the last code known to work, so a rerun keeps them: writing
-  # today's commits over them would leave a rollback with nowhere to go. If that upgrade got
-  # as far as the migrate, its own backup is the only one that matches those commits, and it
-  # stays the rollback point; the backup just taken is noted beside it for a person to weigh.
+  extra=""; noted=""
+  # A record still marked DONE=0 belongs to an upgrade that never reached UPGRADE-OK here and was
+  # not rolled back either (a rollback closes its record). What a rollback of this run must come
+  # back to depends on whether anybody has worked on the box in between.
+  #  - A rerun within RETRY_WITHIN_H hours of that upgrade's first try is the same night's work.
+  #    The commits it started from are the last code known to work, so they stay the target:
+  #    writing today's commits over them would leave a rollback with nowhere to go. If it got as
+  #    far as the migrate, its own backup is the only one that matches those commits, and it
+  #    stays the rollback point; the backup just taken is noted beside it.
+  #  - Later than that, the shop has traded on whatever that upgrade left behind. Its old backup
+  #    would take those days of work away under a ROLLBACK-OK. So this run records the state it
+  #    starts from, like any other run, and notes the unfinished upgrade beside it for a person
+  #    to weigh: going further back than this run is a deliberate act, never the default.
   if [ -r "$REC" ] && grep -q '^DONE=0$' "$REC"; then
-    kept=$(sed -n 's/^PREV_HEADS="\(.*\)"$/\1/p' "$REC")
-    if [ -n "$kept" ]; then
-      heads=$kept; echo "the last upgrade here did not finish: the rollback keeps the commits it started from"
-      if grep -q '^MIGRATE_STARTED=1$' "$REC" && [ -s "$(sed -n 's/^DB_BACKUP=//p' "$REC")" ]; then
-        later="LATER_DB_BACKUP=$db"$'\n'"MIGRATE_STARTED=1"
-        db=$(sed -n 's/^DB_BACKUP=//p' "$REC"); pub=$(sed -n 's/^FILES_BACKUP=//p' "$REC"); priv=$(sed -n 's/^PRIVATE_BACKUP=//p' "$REC")
+    kept=$(sed -n 's/^PREV_HEADS="\(.*\)"$/\1/p' "$REC"); kdb=$(sed -n 's/^DB_BACKUP=//p' "$REC")
+    kfirst=$(sed -n 's/^FIRST_STAMP=//p' "$REC"); [ -n "$kfirst" ] || kfirst=$(sed -n 's/^STAMP=//p' "$REC")
+    kstart=$(date -d "${kfirst:0:4}-${kfirst:4:2}-${kfirst:6:2} ${kfirst:9:2}:${kfirst:11:2}:${kfirst:13:2}" +%s 2>/dev/null) || kstart=0
+    kage=$(( ($(date +%s) - kstart) / 3600 ))
+    migrated=0; grep -q '^MIGRATE_STARTED=1$' "$REC" && migrated=1
+    if [ -z "$kept" ]; then
+      :   # an unfinished record that names no commits holds nothing to keep
+    elif [ "$kage" -lt "$RETRY_WITHIN_H" ] && { [ "$migrated" = 0 ] || [ -s "$kdb" ]; }; then
+      heads=$kept; extra="FIRST_STAMP=$kfirst"
+      echo "the upgrade begun $kfirst did not finish: this run is its retry, and the rollback keeps the commits it started from"
+      if [ "$migrated" = 1 ]; then
+        extra+=$'\n'"LATER_DB_BACKUP=$db"$'\n'"MIGRATE_STARTED=1"
+        db=$kdb; pub=$(sed -n 's/^FILES_BACKUP=//p' "$REC"); priv=$(sed -n 's/^PRIVATE_BACKUP=//p' "$REC")
         echo "that upgrade had begun its migrate: the rollback point stays its backup, $(basename "$db")"
       fi
+    else
+      extra="EARLIER_STAMP=$kfirst"$'\n'"EARLIER_HEADS=\"$kept\""$'\n'"EARLIER_DB_BACKUP=$kdb"; noted=$(dirname "${kdb:-/}")
+      echo "the upgrade begun $kfirst did not finish and was not rolled back; $kage h have passed and the site has run since. The rollback point of this run is the state it starts from; the unfinished upgrade is noted in $REC"
     fi
   fi
   {
@@ -112,11 +131,11 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
     echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
     printf 'PREV_HEADS="%s"\n' "$heads"
     echo "RELEASE=$([ -n "$MANIFEST" ] && awk -F= '$1=="release"{print $2}' "$MANIFEST")"
-    echo "DONE=0"; [ -z "$later" ] || echo "$later"
+    echo "DONE=0"; [ -z "$extra" ] || echo "$extra"
   } > "$REC.new" && chmod 600 "$REC.new" && mv "$REC.new" "$REC" || fail "could not write $REC"
-  # the set the record names and the two newest stay; older ones go
+  # the sets the record names and the two newest stay; older ones go
   find "$HOLD" -mindepth 1 -maxdepth 1 -type d | sort | head -n -2 | while read -r d; do
-    [ "$d" = "$(dirname "$db")" ] || rm -rf -- "$d"
+    [ "$d" = "$(dirname "$db")" ] || [ "$d" = "$noted" ] || rm -rf -- "$d"
   done
   echo "rollback state recorded in $REC (backup held in $(dirname "$db"))"
 fi
@@ -197,7 +216,7 @@ done
 
 # The asset build can peak at several GB. On a box with little free memory and no swap,
 # add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
-SWAPFILE=/var/tmp/.bench_upgrade_swap
+SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); swap=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
 if [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ]; then
   echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"
@@ -223,7 +242,7 @@ migrate_once() {
       stuck=$(val "bench --site $site mariadb -N -e \"select count(*) from information_schema.processlist where db = database() and state like 'Waiting for table metadata lock' and time > 120\"")
       if [[ "${stuck:-0}" =~ ^[0-9]+$ ]] && [ "$stuck" -ge 1 ]; then
         echo "WATCHDOG: migrate has waited >120s on a metadata lock held by its own process; terminating it so the retry can run"
-        pkill -TERM -u frappe -f "frappe.utils.bench_helper frappe --site $site migrate"
+        pkill -TERM -u "$U" -f "frappe.utils.bench_helper frappe --site $site migrate"
         break
       fi
     done

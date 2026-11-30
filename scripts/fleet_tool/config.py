@@ -225,7 +225,7 @@ def in_window(box: dict) -> bool:
     w = str(box.get("maintenance_window") or "").strip()
     if not w:
         return True                                 # no window recorded for this box: nothing to respect
-    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", w)
+    m = re.fullmatch(r"(\d\d?):(\d\d)-(\d\d?):(\d\d)", w)
     try:
         start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
     except (TypeError, ValueError):

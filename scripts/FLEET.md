@@ -130,19 +130,33 @@ fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
-fleet rollback <id> [--release ID] [--no-restore] [--dry-run]   # undo the last upgrade (code + data)
+fleet rollback <id> [--release ID] [--no-restore] [--dry-run] [--same-code] [--old-backup]   # undo the last upgrade (code + data)
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets
-are rebuilt, the database and files are restored from that backup. The record
-(`/root/bench-upgrade.last.env`) names the last code known to work: a run that failed and
-was started again keeps the commits and, once a migration had begun, the backup of the first
-attempt. The backup set is also held under `/var/backups/bench-upgrade/`, outside the bench's
-own retention, and `rollback` reads the dump and the archives to their end before it stops
-anything; with a restore and no commit to move it refuses (`SAME_CODE_OK=1` to insist).
+are rebuilt, the database and files are restored from that backup. A rollback undoes one
+run: it returns the box to where that run began. The record (`/root/bench-upgrade.last.env`)
+says where that is. A run that failed and is started again the same night (twelve hours,
+`RETRY_WITHIN_H`) is one upgrade: the record keeps the commits of the first try and, once a
+migration had begun, its backup. A run started later than that, after an upgrade that never
+finished and was never rolled back, records the state it starts from like any other run and
+notes the unfinished one beside it (`EARLIER_*`): the shop has traded since, and its old
+backup would take that work away. The backup set is held under `/var/backups/bench-upgrade/`,
+outside the bench's own retention, with the backup the rollback itself takes first.
+
+What a rollback leaves to a person, and says so in its plan (`--dry-run`): the plan names the
+backup, when it was taken and how many hours of entries go with it. Past seventy-two hours
+(`MAX_BACKUP_AGE_H`) it refuses without `--old-backup`. With a restore and no commit to move
+it refuses without `--same-code`. It reads the dump and the archives to their end before it
+stops anything. A rollback that stops half way is taken up again by running the same command:
+it asks nothing again, takes no backup of a site half way, and does not put the database back
+a second time once that is done. A rollback that ended has spent its record: a second one
+from it is refused, and the next upgrade starts a fresh record. None of this has yet been run
+on a real bench (the cases are in `scripts/tests/test_bench_scripts.py`, against a lab bench).
+
 `dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's
 `grace_days`), moves the status active/grace with the money, and with `--apply` (or
@@ -155,6 +169,11 @@ suspensions once paid; when the fleet site does not answer it changes nothing an
 `/var/lib/fleet/actions.log` with who ran it: `FLEET_ACTOR` when the caller names itself (a
 console task, an automation), else the login behind sudo, and where the session came from. A
 `maintenance_window` that cannot be read (anything but `HH:MM-HH:MM`) counts as closed.
+
+Who can sign in as root: the upstream project's tailscale role adds its maintainers'
+remote-support ssh keys to root. In this fork they are opt-in (`tailscale_support_keys: True`
+in the box's `local_vars.yml`). Without it, a run of the role (`fleet runrole <id> tailscale`,
+or `./runrole tailscale` on the box) takes them off a box that was installed before the change.
 
 ## Leases
 
@@ -258,7 +277,7 @@ has the runbook). The list below is what those scripts install, for a first buil
 - Units (`scripts/fleet-units/`): `fleet-check.timer` → `fleet-check.service` → `fleet-digest.service`
   (the digest unit runs as the gateway user with the gateway's environment and calls
   `notify_admin`); `fleet-backup-pull.timer` mirrors the observer's backup copies daily (and refuses a
-  source that holds no file, since the mirror follows deletions);
+  source that holds no file of the last two days, since the mirror follows deletions);
   `fleet-export.timer` writes the nightly control-plane export, which is the hub's own backup:
   the observer's `fleet-backup-mail` pulls and mails it (`BOXES` entry `hub=<hub address>`).
 - Uptime Kuma 2.x: `git clone -b <tag> https://github.com/louislam/uptime-kuma /opt/uptime-kuma`,

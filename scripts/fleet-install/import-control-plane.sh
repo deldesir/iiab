@@ -24,7 +24,10 @@ echo "=== /etc/iiab + /var/lib/fleet"
 install -d -m 0750 /etc/iiab; install -d -m 0755 /var/lib/fleet
 # This machine's own files are never overwritten, but a kept file that differs from the bundle's is
 # named: a stale inventory left here from an earlier life would otherwise become the fleet's truth.
-KEPT=$(cd "$T/etc/iiab" && find . -type f | while read -r f; do [ -e "/etc/iiab/$f" ] && ! cmp -s "$f" "/etc/iiab/$f" && echo "/etc/iiab/${f#./}"; done || true)
+# (fleet.conf is compared without the two addresses this script rewrites below, or a second run
+# of the import would always end with a warning about its own first run.)
+same() { if [ "${1##*/}" = fleet.conf ]; then cmp -s <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$1") <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$2"); else cmp -s "$1" "$2"; fi; }
+KEPT=$(cd "$T/etc/iiab" && find . -type f | while read -r f; do [ -e "/etc/iiab/$f" ] && ! same "$f" "/etc/iiab/$f" && echo "/etc/iiab/${f#./}"; done || true)
 cp -an "$T/etc/iiab/." /etc/iiab/
 rsync -a "$T/var/lib/fleet/" /var/lib/fleet/
 chmod 0640 /etc/iiab/fleet.yml; chmod 0600 /etc/iiab/fleet.conf

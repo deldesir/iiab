@@ -77,16 +77,8 @@
 # being used (instead of the full key) as an abbreviated regexp for now.
 # A backslash in front of each plus sign (+) would also work.
 
-- name: "Remove those ssh public keys unless 'tailscale_support_keys: True'"
-  lineinfile:
-    regexp: "{{ item }}"
-    path: /root/.ssh/authorized_keys
-    state: absent
-  with_items:
-    - "LvCSAAcfYIdZPR4ePVpVUZ/IbkGjpQSoRMa5HuVjMO3cZNR27ptqjNjq2husJOyhMFCOBTzo4thioGyTpBr4u3s=$"
-    - "tUM4hl009fbXY4Yy3bAadWL1CquVrZmKfBBWhyhz8zLD6TQ== ghunt@ip-192-168-123-123.ec2.internal$"
-    - "heOMXXNU6skxdPh2fcHh0bzQcaCSQ== holt@crank$"
-  when: not (tailscale_support_keys | default(false) | bool)
+# Fork: the removal lives in support-keys-off.yml, which main.yml runs on EVERY run of the role
+# (this file runs once, at install, so a box installed earlier would keep the keys for ever).
 
 - name: Install /usr/bin/iiab-vpn & /usr/bin/iiab-vpn-off (BACKS UP FILES IF CHANGED)
   template:

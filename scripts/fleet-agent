@@ -235,7 +235,7 @@ def in_window(c: dict) -> bool:
     w = str(c.get("MAINTENANCE_WINDOW") or "").strip()
     if not w:
         return True                                 # no window recorded: nothing to respect
-    m = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", w)
+    m = re.fullmatch(r"(\d\d?):(\d\d)-(\d\d?):(\d\d)", w)
     try:
         start, end = dt.time(int(m[1]), int(m[2])), dt.time(int(m[3]), int(m[4]))
     except (TypeError, ValueError):
@@ -326,17 +326,32 @@ def bench_cmd(c: dict, args: str) -> str:
     return f"sudo -u \"$(stat -c %U {bench})\" -H bash -lc 'cd {bench} && bench --site {c.get('SITE') or 'site.local'} {args}'"
 
 
+def maintenance_flag(c: dict) -> bool:
+    """Whether the site's maintenance flag is on now, read from its config file (no bench call)."""
+    bench = c.get("BENCH") or "/home/frappe/frappe-bench"
+    try:
+        return bool(json.loads(Path(bench, "sites", c.get("SITE") or "site.local", "site_config.json").read_text()).get("maintenance_mode"))
+    except (OSError, ValueError):
+        return False
+
+
 def maintenance(c: dict, on: bool) -> int:
     """Flip the site's maintenance mode and restart the web service (its workers cache the site
-    config). Turning it ON is all or nothing: when a later step fails the flag is taken back,
-    because the caller then records "not set", and a flag left behind that record would never be
-    lifted by a renewal (a paid-up shop in maintenance at its next restart). Turning it OFF that
-    fails halfway is simply run again on the next check."""
+    config). Turning it ON is all or nothing: when a step fails the flag is taken back, because
+    the caller then records "not set", and a flag left behind that record would never be lifted
+    by a renewal (a paid-up shop in maintenance at its next restart). The take-back is a second
+    command, so it also runs after a timeout; and it never touches a flag that was already on
+    before this run (a suspension from the hub, an operator's own): that one is not the agent's.
+    Turning it OFF that fails halfway is simply run again on the next check."""
     reload_web = "{ " + bench_cmd(c, "clear-cache") + " >/dev/null 2>&1; systemctl restart frappe-bench-frappe-web.service; }"
-    if on:
-        return run(bench_cmd(c, "set-maintenance-mode on") + " && " + reload_web
-                   + " || { " + bench_cmd(c, "set-maintenance-mode off") + " >/dev/null 2>&1; false; }")
-    return run(bench_cmd(c, "set-maintenance-mode off") + " && " + reload_web)
+    off = bench_cmd(c, "set-maintenance-mode off") + " && " + reload_web
+    if not on:
+        return run(off)
+    was_on = maintenance_flag(c)
+    rc = run(bench_cmd(c, "set-maintenance-mode on") + " && " + reload_web)
+    if rc and not was_on:
+        run(off)
+    return rc
 
 
 def put(path: Path, text: str) -> None:
@@ -350,41 +365,48 @@ def current_nginx() -> str:
     return LEASE_NGINX.read_text() if LEASE_NGINX.exists() else ""
 
 
-def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> tuple[str, str, bool]:
+def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> tuple[str, str, str]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
     what is enforced afterwards. Only what this agent set is ever undone: an operator's own
     maintenance mode is not touched. A bench failure changes nothing that was enforced before
     (the pause stays up on the way down) and is retried on the next run. `text` is the nginx
     include the new stage wants (empty for none); it is written when it differs from what is
     there, so the bar's day count moves daily. The third value says whether nginx serves what
-    was written: when it does not (`retry` on the next run), the pages are still the stage
-    before, which matters most on the way down, where a renewed shop would stay paused."""
+    was written: "ok"; "pending" when it refused the change (`retry` on the next run: the pages
+    are still the stage before, which matters most on the way down, where a renewed shop would
+    stay paused); "absent" when this box's nginx does not read the include at all."""
     notes = []
     if new == "readonly" and old != "readonly":
         rc = maintenance(c, True)
         if rc:
-            return f"maintenance mode not set (bench rc={rc}); retried on the next run", old, not retry
+            return f"maintenance mode not set (bench rc={rc}); retried on the next run", old, "pending" if retry else "ok"
         notes.append("maintenance mode on")
     if old == "readonly" and new != "readonly":
         rc = maintenance(c, False)
         if rc:
-            return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old, not retry
+            return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old, "pending" if retry else "ok"
         notes.append("maintenance mode off")
-    served = True
+    served = "ok"
     if text != current_nginx() or retry:
         put(LEASE_NGINX, text)
         what = {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
                 "readonly": "the notice on the staff pages"}.get(new, "notice and pause removed")
-        served = nginx_reload()
-        notes.append(what if served else what + " (written, but nginx did not take it: the pages are still the stage before; tried again on the next run)")
+        if not nginx_includes():
+            # Nothing was ever shown or paused on this box, so nothing is left behind either:
+            # this is a box to finish installing, not a renewed shop that may still be paused.
+            print(f"nginx does not include {LEASE_NGINX} yet (the erpnext role adds it): the stage is recorded, not shown")
+            notes.append(what + " (written; this box's nginx does not read the lease include, so its pages do not change)")
+            return "; ".join(notes), new, "absent"
+        served = "ok" if nginx_reload() else "pending"
+        notes.append(what if served == "ok" else what + " (written, but nginx did not take it: the pages are still the stage before; tried again on the next run)")
     return "; ".join(notes), new, served
 
 
+def nginx_includes() -> bool:
+    return subprocess.run(["grep", "-rqs", str(LEASE_NGINX), "/etc/nginx/conf.d"], capture_output=True).returncode == 0
+
+
 def nginx_reload() -> bool:
-    included = subprocess.run(["grep", "-rqs", str(LEASE_NGINX), "/etc/nginx/conf.d"], capture_output=True).returncode == 0
-    if not included:
-        print(f"nginx does not include {LEASE_NGINX} yet (the erpnext role adds it): the pause is recorded, not enforced")
-        return False
     return subprocess.run(["bash", "-c", "nginx -t >/dev/null 2>&1 && systemctl reload nginx"], capture_output=True).returncode == 0
 
 
@@ -400,7 +422,7 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         # stay paused), nor make the agent forget what it set: the include it wrote names its stage.
         head = (current_nginx().splitlines() or [""])[0]
         m = re.search(r"lease: stage (notice|restricted|readonly)\b", head)
-        prev = {"enforced": m[1] if m else ""}
+        prev = {"enforced": m[1] if m else "", "nginx": "pending"}   # whether nginx took the last change went with the record: reload once more
         print(f"lease: the state file was unreadable; taking the enforced stage from the nginx include ({prev['enforced'] or 'none'})")
     today = today or dt.datetime.now(ZoneInfo(c.get("TIMEZONE") or "UTC")).date()
     st = {"checked": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "state": "unleased", "ladder": False, "enforced": prev.get("enforced", ""), "clock": "ok"}
@@ -432,11 +454,13 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     retry = prev.get("nginx") == "pending"
     if want != (prev.get("enforced") or "") or (want and text != current_nginx()) or retry:
         st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry)
-        if not served:
-            st["nginx"] = "pending"               # read by the probe, so the hub's check says it too
+        if served != "ok":
+            st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
+    elif st["enforced"] and not nginx_includes():
+        st["nginx"] = "absent"                    # still true on a run that had nothing to change
     put(sp, json.dumps(st, indent=1))
     print(f"lease: {st['state']}" + (f" (expires {st['expires']}, {st['days_left']:+d} d, ladder {'on' if st['ladder'] else 'off'})" if "expires" in st else "")
-          + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + ("; CLOCK WENT BACK" if st["clock"] == "back" else "") + ("; NGINX DID NOT TAKE THE CHANGE" if st.get("nginx") else ""))
+          + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + ("; CLOCK WENT BACK" if st["clock"] == "back" else "") + ("; NGINX DID NOT TAKE THE CHANGE" if st.get("nginx") == "pending" else "; NGINX DOES NOT READ THE LEASE INCLUDE" if st.get("nginx") else ""))
     return 0
 
 
