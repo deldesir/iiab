@@ -158,10 +158,29 @@ run_suite() { # name dir env pkgs skip extra-go-test-flags
 	[[ $rc -eq 0 ]] || status=1
 }
 
+# mailroom builds its test template with pg_restore from testsuite/testdata/postgres.dump. A dump written by a newer
+# pg_dump than this box's pg_restore cannot be read ("unsupported version (1.16) in file header": upstream moved its
+# CI to PostgreSQL 18 in 2026-11), and every database-backed test then fails on its first line. Said once, here,
+# with exit status 2 (not run) rather than 1 (failed): the fix is a pg_restore at least as new, first on PATH.
+dump_readable() { # dir
+	local dump=$1/testsuite/testdata/postgres.dump
+	[[ -f $dump ]] || return 0
+	pg_restore -l "$dump" >/dev/null 2>&1
+}
+
 case $ONLY in
 	"" | mailroom)
-		run_suite mailroom "$MAILROOM_DIR" MAILROOM_TEST_NANORP "$MAILROOM_PKGS" "$MAILROOM_SKIP" ""
-		run_suite mailroom-msg "$MAILROOM_DIR" MAILROOM_TEST_NANORP "$MAILROOM_MSG_PKGS" "$MAILROOM_MSG_SKIP" ""
+		if dump_readable "$MAILROOM_DIR"; then
+			run_suite mailroom "$MAILROOM_DIR" MAILROOM_TEST_NANORP "$MAILROOM_PKGS" "$MAILROOM_SKIP" ""
+			run_suite mailroom-msg "$MAILROOM_DIR" MAILROOM_TEST_NANORP "$MAILROOM_MSG_PKGS" "$MAILROOM_MSG_SKIP" ""
+		else
+			echo
+			echo "== mailroom ($MAILROOM_DIR)"
+			echo "   NOT RUN: $(pg_restore --version) cannot read testsuite/testdata/postgres.dump:"
+			echo "   $(pg_restore -l "$MAILROOM_DIR/testsuite/testdata/postgres.dump" 2>&1 | head -1)"
+			echo "   The dump comes from a newer pg_dump. Put a pg_restore at least as new first on PATH and run again."
+			not_run=1
+		fi
 		;;
 esac
 case $ONLY in
@@ -170,9 +189,12 @@ case $ONLY in
 esac
 
 echo
-if [[ $status -eq 0 ]]; then
-	log "GO-FORK-TESTS-OK"
-else
+if [[ $status -ne 0 ]]; then
 	log "GO-FORK-TESTS-FAILED: see the logs above"
+elif [[ -n ${not_run:-} ]]; then
+	log "GO-FORK-TESTS-NOT-RUN: a suite could not start (see above); what did run passed"
+	status=2
+else
+	log "GO-FORK-TESTS-OK"
 fi
 exit $status
