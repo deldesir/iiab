@@ -1,0 +1,12 @@
+# Upstream workflow files removed in this fork, one path per line.
+# They use published actions, and this repository allows only plain commands and its own account's actions,
+# so they cannot start here. The fork's own check is fork-checks.yml, whose first step fails when a workflow
+# file that is not listed here appears in the tree.
+.github/workflows/02min-ansible-lint-on-ubuntu.yml
+.github/workflows/07min-unittest-on-u2604.yml
+.github/workflows/10min-unittest-IMAGE-on-rpios-lite.yml
+.github/workflows/15min-tiny-IMAGE-on-rpios-lite.yml
+.github/workflows/20min-small-IMAGE-on-rpios-lite.yml
+.github/workflows/30min-large-on-u2604.yml
+.github/workflows/35min-large-on-rpios-lite.yml
+.github/workflows/ansible-unittests.yml

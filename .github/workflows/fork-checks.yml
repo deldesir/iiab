@@ -1,6 +1,7 @@
 name: fork-checks
 # The fork's own files, checked on every push and pull request: the roles it added, the fleet
-# tooling and the installer scripts. Upstream's files have upstream's workflows.
+# tooling and the installer scripts. Upstream's workflow files are removed in this fork
+# (.github/fork/removed lists them).
 on:
   push:
     branches: [master]
@@ -21,6 +22,13 @@ jobs:
           git init -q .
           git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+      - name: No workflow that has not been read
+        run: |
+          found=$(ls .github/workflows | grep -E '\.ya?ml$' | sort | tr '\n' ' ')
+          if [ "$found" != "fork-checks.yml " ]; then
+            echo "::error::Workflows in the tree: ${found}. Only fork-checks.yml is expected. Read the new one, then remove it and add it to .github/fork/removed, or keep it and name it in this step."
+            exit 1
+          fi
       - name: The tooling in a venv (ansible-lint, yamllint, ruff, pytest) and shellcheck
         run: |
           python3 -m venv .ci && .ci/bin/pip install -q ansible-lint yamllint ruff pytest pyyaml requests
