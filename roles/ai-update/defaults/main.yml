@@ -18,6 +18,7 @@ ai_update_uv_bin: /usr/local/bin/uv
 ai_update_go_bin: /usr/local/go/bin/go
 
 # ── Skip list (set via -e to skip specific components) ─────────────
-# Usage: ./runrole ai-update -e '{"ai_update_skip": ["wuzapi", "rapidpro"]}'
+# Usage (runrole passes no variables), from the top of the checkout:
+#   ansible-playbook -i ansible_hosts run-one-role.yml --connection=local --extra-vars '{"skip_role_on_error":false,"role_to_run":"ai-update","ai_update_skip":["wuzapi"]}'
 # Names: ai-gateway (with its libraries), rivebot, rapidpro, courier, mailroom, wuzapi
 ai_update_skip: []
