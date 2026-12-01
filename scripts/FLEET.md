@@ -286,6 +286,8 @@ The nightly check reads the fingerprints in root's `authorized_keys` on each box
 `root_keys` line). A key that is not on the list is CRIT: somebody can get in whom the owner
 does not know about. A listed key that is missing is WARN: he cannot get in with it, which he
 would otherwise learn on the day he needs to. With no list in the inventory nothing is judged.
+The check also records, by name, which of the listed keys each box holds (`owner_keys`), so the
+console can say on a machine's page which of his keys open it.
 
 Nothing takes a key off a machine: that is a decision, made by hand, after `fleet keys` has
 named the key. A new laptop is two commands, `trust` then `apply --all`.

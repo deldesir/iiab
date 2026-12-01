@@ -106,6 +106,30 @@ def test_the_check_names_a_key_that_is_not_on_the_list_and_one_that_is_missing(s
     assert [x["code"] for x in got] == ["rootkey-list"] and got[0]["level"] == "WARN" and "every entry is a name and one OpenSSH public key line" in got[0]["message"]
 
 
+def test_the_check_records_which_of_the_owners_keys_a_box_holds(scratch, ring):
+    cat = config.load_catalog()
+    ok = {"heads": {}, "http": {}, "probes": [], "hub_backup_age_h": 2, "disk_free_gb": "50"}
+    fps = lambda *names: ",".join(ring[n][1] for n in names) + ","      # noqa: E731
+
+    def held(root_keys, box_id="box-002"):
+        inv = config.load_inventory()
+        box = next(b for b in inv["boxes"] if b["id"] == box_id)
+        return checks.evaluate(box, dict(ok, **({} if root_keys is None else {"root_keys": root_keys})), inv, cat).get("owner_keys", "not said")
+    assert held(fps("hub", "phone")) == "not said"                                           # no list is kept: nothing to name
+    keep_list(scratch, ring, "phone", "laptop")
+    assert held(fps("hub", "laptop", "phone")) == ["phone", "laptop"]                        # by name, in the list's order; the hub's own is not his to name
+    assert held(fps("hub", "phone", "stranger")) == ["phone"]                                # a key that is not on the list is never named as his
+    assert held("none") == []                                                                # looked at, and none of his is there
+    assert held(None) == "not said" and held("?") == "not said"                              # a box whose probe does not report keys: not known, not "none"
+    keep_list(scratch, ring, "stranger", box="box-003")
+    assert held(fps("hub", "phone", "laptop", "stranger"), "box-003") == ["phone", "laptop", "stranger"]      # a key listed for one box counts there
+    assert held(fps("hub", "phone", "laptop", "stranger"), "box-002") == ["phone", "laptop"]                  # and nowhere else
+    inv = yaml.safe_load((scratch / "fleet.yml").read_text())
+    inv["root_keys"].append({"name": "broken", "key": "ssh-ed25519 not-a-key"})
+    (scratch / "fleet.yml").write_text(yaml.safe_dump(inv, sort_keys=False))
+    assert held(fps("hub", "phone", "laptop")) == "not said"                                 # a list nobody can read names nothing (the check says so as a finding)
+
+
 def test_the_three_commands_show_list_and_add_and_remove_nothing(scratch, fake, ring, tmp_path, capsys):
     shop, hotel, hub = (fake.hosts[h]["run"] for h in ("shop.example.test", "hotel-tailnet.example.test", "hub.example.test"))
     shop["ssh-keygen -lf"] = (0, listing(ring["hub"], ring["phone"], ring["stranger"]))
