@@ -41,7 +41,8 @@ hostnames in anything committed: `<box>`.
 Order matters; each step is safe to stop after, except on a jump of several
 releases (§9).
 
-1. `sudo -u postgres pg_dump -Fc temba > /library/backups/temba-<date>.dump`
+1. `umask 077 && sudo -u postgres pg_dump -Fc temba > /library/backups/temba-<date>.dump` (a dump
+   holds every contact and message: root only)
 2. `git -C /opt/iiab/iiab checkout master && git pull` (the merged role PRs).
 3. Cut the Go releases the roles install from:
    `build-go-release.sh courier <upstream tag> --publish`, same for `mailroom`.
