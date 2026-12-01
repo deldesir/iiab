@@ -326,6 +326,11 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
 - Who the hub's web server answers over the VPN: `tailscale_web_admit` in the hub's
   `local_vars.yml` lists the addresses (the operator's devices, the observer), then
   `./runrole tailscale`. Every console on the hub is behind that web server.
+- `fleet runrole ID ROLE [--tags T] [--vars FILE]`: the role runs on the box through its own
+  `runrole` (or `run-one-role.yml` when tags or variables are given, with
+  `skip_role_on_error` false either way). `--vars` is a JSON or YAML file, a mapping of plain
+  variable names for this one run; the hub keeps a copy under `/var/lib/fleet` and the names
+  go in the action log. The task console's "IIAB · run role" takes the same as `VARS`.
 - Semaphore UI 2.x: binary from its releases to `/usr/local/bin`, a `semaphore` user, a
   Postgres database, `/etc/semaphore/config.json` (dialect, interface = loopback,
   port, tmp_path, web_host, the three keys), an NGINX listener on the tailnet address as its

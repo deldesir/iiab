@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 from .checks import _set_backup_box, check_box
-from .config import HUB_BACKUPS, ROLLBACK_SCRIPT, UPGRADE_SCRIPT, frozen, in_window, label, load_catalog, log_action, require_targets, select_boxes
+from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, label, load_catalog, log_action, require_targets,
+                     select_boxes, write_private)
 from .releases import manifest_path, read_manifest
 from .site import push
 from .state import write_check
@@ -257,22 +258,57 @@ def cmd_reboot(a, inv):
     return 0 if r["status"] not in ("CRIT", "STALE") else 1
 
 
+SET_BY_THE_TOOL = {"role_to_run", "skip_role_on_error"}
+
+
+def load_role_vars(path: Path) -> tuple[str, list[str]]:
+    """A file of variables for one role run (`fleet runrole --vars`): JSON or YAML, a mapping of plain
+    names. Returns the JSON text that goes to the box and the names, which go in the action log."""
+    import json
+
+    import yaml
+    try:
+        data = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError) as e:
+        sys.exit(f"fleet: --vars {path}: {e}")
+    if not isinstance(data, dict) or not data:
+        sys.exit(f"fleet: --vars {path}: must hold a mapping of variables")
+    bad = [str(k) for k in data if not isinstance(k, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", k)]
+    if bad:
+        sys.exit(f"fleet: --vars {path}: not a variable name: {', '.join(bad)}")
+    if SET_BY_THE_TOOL & set(data):
+        sys.exit(f"fleet: --vars {path}: {', '.join(sorted(SET_BY_THE_TOOL & set(data)))} is set by the tool, not by a file")
+    return json.dumps(data), sorted(data)
+
+
 def cmd_runrole(a, inv):
     """IIAB roles run on the box itself (`runrole` reads the box's /etc/iiab/local_vars.yml);
-    the hub only starts the run and follows its log."""
+    the hub only starts the run and follows its log. With --tags or --vars the run goes through
+    run-one-role.yml, which takes them; both forms set skip_role_on_error false, as runrole does."""
     box = select_boxes(inv, [a.id], False)[0]
     if box["mode"] == "push":
         sys.exit("fleet: offline box; run the role on the box itself")
     if not re.fullmatch(r"[a-z0-9_-]+", a.role):
         sys.exit("fleet: role name must be a plain role directory name")
+    text, names = load_role_vars(Path(a.vars)) if a.vars else ("", [])
     ok, note = refresh_checkout(box)
     if not ok:
         sys.exit(f"fleet: {note}")
     print(f"== {box['id']}: {note}")
-    log = f"/opt/iiab/iiab/fleet-runrole-{a.role}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
-    if a.tags:
+    stamp = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
+    log = f"/opt/iiab/iiab/fleet-runrole-{a.role}-{stamp}.log"
+    extra = ""
+    if names:
+        kept = STATE / f"runrole-vars-{box['id']}-{stamp}.json"       # the hub's own copy, with the run's record
+        write_private(kept, text + "\n")
+        remote = f"/root/fleet-runrole-vars-{stamp}.json"
+        scp_to(box, kept, remote, "0600")
+        extra = f" --extra-vars @{remote}"
+        print(f"== {box['id']}: variables for this run: {', '.join(names)} (kept at {kept})")
+    if a.tags or names:
         cmd = (f"cd /opt/iiab/iiab && ANSIBLE_LOG_PATH={log} ansible-playbook -i ansible_hosts run-one-role.yml --connection=local "
-               f"--extra-vars '{{\"role_to_run\":\"{a.role}\"}}' --tags {shlex.quote(a.tags)}")
+               f"--extra-vars '{{\"role_to_run\":\"{a.role}\",\"skip_role_on_error\":false}}'{extra}"
+               + (f" --tags {shlex.quote(a.tags)}" if a.tags else ""))
     else:
         cmd = f"cd /opt/iiab/iiab && ./runrole {a.role} {log}"      # runrole only runs from the top of the checkout
     unit = f"fleet-runrole-{int(time.time())}"
@@ -281,7 +317,7 @@ def cmd_runrole(a, inv):
         print(out)
         return 1
     print(f"== {box['id']}: role {a.role}{' tags ' + a.tags if a.tags else ''} started ({unit}); log {log}")
-    log_action(f"runrole {box['id']} role={a.role} tags={a.tags or '-'} log={log}")
+    log_action(f"runrole {box['id']} role={a.role} tags={a.tags or '-'} vars={','.join(names) or '-'} log={log}")
     seen = 0
     for _ in range(360):                       # follow for up to 2 h
         time.sleep(20)

@@ -88,7 +88,7 @@ TEMPLATES = [
     ("Fleet · push", "push.sh", "Mirror inventory, catalog, checks and releases into the fleet site", []),
     ("Fleet · reboot", "reboot.sh", "Reboot a box (or all remote boxes) inside its maintenance window; NOW=yes overrides", [sv("BOX", "Box id, or all", required=True), sv("NOW", "Ignore the window (yes/no)", default="no")]),
     ("Fleet · backup pull", "backup-pull.sh", "Mirror the observer's backup copies onto this hub", []),
-    ("IIAB · run role", "runrole.sh", "Run an IIAB Ansible role on a box through the box's own runrole (reads that box's local_vars.yml)", [sv("BOX", "Box id", required=True, default="hub"), sv("ROLE", "Role name (e.g. erpnext, rapidpro, ai-gateway)", required=True), sv("TAGS", "Tags (optional, comma-separated)")]),
+    ("IIAB · run role", "runrole.sh", "Run an IIAB Ansible role on a box through the box's own runrole (reads that box's local_vars.yml)", [sv("BOX", "Box id", required=True, default="hub"), sv("ROLE", "Role name (e.g. erpnext, rapidpro, ai-gateway)", required=True), sv("TAGS", "Tags (optional, comma-separated)"), sv("VARS", "Variables for this run (optional, JSON)", 'a mapping, e.g. {"ai_update_accept_migrations": true}; kept with the run\'s record')]),
 ]
 existing = {t["name"]: t for t in (api.call("GET", f"{P}/templates") or [])}
 for name, script, desc, vars_ in TEMPLATES:

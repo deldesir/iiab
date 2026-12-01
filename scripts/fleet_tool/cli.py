@@ -33,7 +33,7 @@ accept id, alias or host; output shows "id alias".
   fleet lease issue|revoke|show|deploy ID the signed lease a box applies itself (fleet lease status: all)
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
   fleet deploy-watchdog ID                install the hub watchdog on a non-hub box (ssh)
-  fleet runrole ID ROLE [--tags T]        run an IIAB role on a box through its own runrole
+  fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
   fleet reboot ID|--all [--now]           reboot inside the window, wait, re-check
   fleet backup-pull [--dest DIR]          mirror the observer's backup copies onto this hub
   fleet vars pull|diff|show [ID...|--all] private copies of each box's local_vars.yml on the hub
@@ -139,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("deploy-watchdog", help="install the hub watchdog on a non-hub box over ssh"); p.add_argument("id")
     p = sub.add_parser("runrole", help="run an IIAB role on a box through its own runrole, following the log")
     p.add_argument("id"); p.add_argument("role"); p.add_argument("--tags")
+    p.add_argument("--vars", help="a JSON or YAML file of variables for this run (a mapping of plain names; kept with the run's record)")
     p = sub.add_parser("reboot", help="reboot a box inside its window, wait for it, re-check")
     p.add_argument("id", nargs="?"); p.add_argument("--all", action="store_true", help="every remote pull-mode box, canary order"); p.add_argument("--now", action="store_true")
     p = sub.add_parser("backup-pull", help="mirror the observer's backup copies onto this hub"); p.add_argument("--dest")
