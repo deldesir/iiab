@@ -1,4 +1,8 @@
 ---
+# Every pass: the maintenance scripts follow the checkout.
+- name: Install pipeline maintenance scripts
+  ansible.builtin.include_tasks: tools.yml
+
 # Every pass, so a box installed before these stores existed gets them too.
 - name: The operator's private stores (recordings, the Anki client's folder), the gateway's user only
   ansible.builtin.file:
