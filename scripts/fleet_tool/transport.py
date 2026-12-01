@@ -185,3 +185,15 @@ def refresh_checkout(box: dict) -> tuple[bool, str]:
     if rc != 0 or not last.startswith("IIAB-OK"):
         return False, f"the IIAB checkout on the box was not brought to master ({last or f'rc={rc}'}): fix it there first"
     return True, f"IIAB checkout at {last.split()[-1]}"
+
+
+RELEASE_LOCK = "/run/lock/bench-release.lock"
+
+
+def release_run_on(box: dict) -> bool:
+    """Whether a release run holds the box at this moment. bench-upgrade.sh keeps this lock from
+    its first step to its verdict; a restart of the machine, or of its web service, in the
+    middle leaves a bench half upgraded with its services back up. A box that does not answer
+    reads as free: the command that follows fails on it by itself."""
+    _, out = run_on(box, f"flock -n {RELEASE_LOCK} true 2>/dev/null && echo lock-free || echo lock-held", timeout=30)
+    return "lock-held" in out

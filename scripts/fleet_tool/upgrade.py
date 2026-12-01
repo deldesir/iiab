@@ -15,7 +15,7 @@ from .config import HUB_BACKUPS, ROLLBACK_SCRIPT, UPGRADE_SCRIPT, frozen, in_win
 from .releases import manifest_path, read_manifest
 from .site import push
 from .state import write_check
-from .transport import http_code, refresh_checkout, rsync, run_on, scp_to
+from .transport import http_code, refresh_checkout, release_run_on, rsync, run_on, scp_to
 
 
 def box_log(box: dict, prefix: str) -> tuple[str, int]:
@@ -234,6 +234,11 @@ def cmd_reboot(a, inv):
         sys.exit(f"fleet: outside the maintenance window {box.get('maintenance_window')} ({box.get('timezone')}); use --now")
     if not a.now and (why := frozen(box)):
         sys.exit(f"fleet: {label(box)} is {why}; use --now")
+    # Never under a release run, and --now does not override that. (The window is the same for
+    # a rollout and a restart, so the two meet at its opening.)
+    if release_run_on(box):
+        print(f"fleet: a release run is in progress on {label(box)}: not rebooted. Ask again when it has ended")
+        return 1
     print(f"== {box['id']}: rebooting")
     log_action(f"reboot {box['id']} now={a.now}")
     run_on(box, "systemd-run --on-active=2 --collect /bin/systemctl reboot", timeout=30)
