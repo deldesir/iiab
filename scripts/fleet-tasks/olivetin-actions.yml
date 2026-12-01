@@ -1,0 +1,23 @@
+# The fleet's actions as OliveTin offers them (roles/olivetin: olivetin_actions_from).
+# Each runs a wrapper of this folder. The list of machines is a file the hub writes.
+entities:
+  - file: /var/lib/olivetin/machines.yaml
+    name: machine
+actionGroups:
+  fleet:
+    maxConcurrent: 1
+    queueSize: 5
+actions:
+  - title: Check a machine
+    id: check
+    exec: ["/usr/bin/env", "BOX={{ box }}", "/opt/iiab/iiab/scripts/fleet-tasks/check.sh"]
+    timeout: 900
+    groups: [fleet]
+    acls: [console]
+    arguments:
+      - name: box
+        title: Machine
+        entity: machine
+        choices:
+          - value: "{{ machine.id }}"
+            title: "{{ machine.name }}"

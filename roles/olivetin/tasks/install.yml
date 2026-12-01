@@ -1,0 +1,79 @@
+- name: Record (initial) disk space used
+  ansible.builtin.command: df -B1 --output=used /
+  register: df1
+  changed_when: false
+
+- name: Download the pinned OliveTin package, checked against its sha256
+  ansible.builtin.get_url:
+    url: "{{ olivetin_deb_url }}"
+    dest: "{{ downloads_dir }}/OliveTin_{{ olivetin_version }}_linux_amd64.deb"
+    checksum: "sha256:{{ olivetin_deb_sha256 }}"
+    mode: "0644"
+    timeout: "{{ download_timeout }}"
+
+- name: Install the package (the binary, its web files, a unit that is not started here)
+  ansible.builtin.apt:
+    deb: "{{ downloads_dir }}/OliveTin_{{ olivetin_version }}_linux_amd64.deb"
+
+- name: Create the service's system user (no login, no home)
+  ansible.builtin.user:
+    name: "{{ olivetin_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ olivetin_state_dir }}"
+    create_home: false
+
+- name: Create the state folder with the two folders OliveTin saves each run in (it does not make them itself)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ olivetin_user }}"
+    group: "{{ olivetin_user }}"
+    mode: "0750"
+  with_items:
+    - "{{ olivetin_state_dir }}"
+    - "{{ olivetin_state_dir }}/results"
+    - "{{ olivetin_state_dir }}/output"
+
+- name: Remove the package's sample entities (its sample settings are replaced by enable-or-disable.yml)
+  ansible.builtin.file:
+    path: "{{ olivetin_config_dir }}/entities"
+    state: absent
+
+- name: Create /etc/systemd/system/OliveTin.service.d for the template below
+  ansible.builtin.file:
+    path: /etc/systemd/system/OliveTin.service.d
+    state: directory
+    mode: "0755"
+
+- name: Run the service as its own user, by installing /etc/systemd/system/OliveTin.service.d/iiab.conf from template
+  ansible.builtin.template:
+    src: olivetin-override.conf.j2
+    dest: /etc/systemd/system/OliveTin.service.d/iiab.conf
+    mode: "0644"
+
+
+# RECORD OliveTin AS INSTALLED
+
+- name: Record (final) disk space used
+  ansible.builtin.command: df -B1 --output=used /
+  register: df2
+  changed_when: false
+
+- name: Add 'olivetin_disk_usage' to {{ iiab_ini_file }}
+  community.general.ini_file:
+    mode: "0644"
+    path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+    section: olivetin
+    option: olivetin_disk_usage
+    value: "{{ (df2.stdout_lines[-1] | trim | int) - (df1.stdout_lines[-1] | trim | int) }}"
+
+- name: "Set 'olivetin_installed: True'"
+  ansible.builtin.set_fact:
+    olivetin_installed: true
+
+- name: "Add 'olivetin_installed: True' to {{ iiab_state_file }}"
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: '^olivetin_installed'
+    line: 'olivetin_installed: True'

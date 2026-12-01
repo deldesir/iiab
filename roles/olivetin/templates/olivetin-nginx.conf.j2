@@ -1,0 +1,49 @@
+# OliveTin (roles/olivetin): the tool wants the site root, so it gets a listener of its own at
+# {{ olivetin_url }} instead of an IIAB sub-path. OliveTin itself listens on loopback only.
+{% if olivetin_bind %}
+# Bound to {{ olivetin_bind }} only (olivetin_bind in local_vars.yml): off the box's public side.
+{% else %}
+# Bound to every interface. On a box with a public side, set olivetin_bind to a private address.
+{% endif %}
+server {
+    listen {{ (olivetin_bind ~ ':') if olivetin_bind else '' }}{{ olivetin_port }};
+    server_name _;
+
+    # An action is started by a POST, never by following a link.
+    location ~ ^/api/.*ByGet {
+        return 403;
+    }
+
+{% if olivetin_signed_in_url %}
+    # Whether the person is signed in is asked of another site, with the browser's cookies.
+    location = /_signed_in {
+        internal;
+        proxy_pass {{ olivetin_signed_in_url }};
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Authorization "";
+{% if olivetin_signed_in_host %}
+        proxy_set_header Host {{ olivetin_signed_in_host }};
+{% endif %}
+    }
+
+    location @signin {
+        return 302 {{ olivetin_signin_url }};
+    }
+
+{% endif %}
+    location / {
+{% if olivetin_signed_in_url %}
+        auth_request /_signed_in;
+        error_page 401 403 = @signin;
+        # A person let in is the operator: the key is added here and never reaches the browser.
+        proxy_set_header Authorization "Bearer {{ olivetin_operator_key }}";
+{% endif %}
+        proxy_pass http://127.0.0.1:{{ olivetin_backend_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;    # the page follows a run through a stream that stays open
+        proxy_read_timeout 3600;
+    }
+}

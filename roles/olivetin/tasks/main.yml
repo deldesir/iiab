@@ -1,0 +1,58 @@
+# "How do i fail a task in Ansible if the variable contains a boolean value?
+# I want to perform input validation for Ansible playbooks"
+# https://stackoverflow.com/questions/46664127/how-do-i-fail-a-task-in-ansible-if-the-variable-contains-a-boolean-value-i-want/46667499#46667499
+
+# We assume 0-init/tasks/validate_vars.yml has DEFINITELY been run, so no need
+# to re-check whether vars are defined here.  As Ansible vars cannot be unset:
+# https://serverfault.com/questions/856729/how-to-destroy-delete-unset-a-variable-value-in-ansible
+
+- name: Assert that "olivetin_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: olivetin_install is sameas true
+    fail_msg: "PLEASE SET 'olivetin_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "olivetin_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: olivetin_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'olivetin_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+
+- name: Install, then enable or disable OliveTin
+  block:
+
+    - name: Install OliveTin if 'olivetin_installed' not defined, e.g. in {{ iiab_state_file }}    # /etc/iiab/iiab_state.yml
+      ansible.builtin.include_tasks: install.yml
+      when: olivetin_installed is undefined
+
+    - name: Enable or disable OliveTin (its settings, its service, the NGINX listener)
+      ansible.builtin.include_tasks: enable-or-disable.yml
+
+    - name: Add 'olivetin' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+        section: olivetin
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: OliveTin
+        - option: description
+          value: '"OliveTin gives a web form to predefined commands: who may run each, one at a time, with the output of each run kept."'
+        - option: olivetin_install
+          value: "{{ olivetin_install }}"
+        - option: olivetin_enabled
+          value: "{{ olivetin_enabled }}"
+        - option: olivetin_version
+          value: "{{ olivetin_version }}"
+        - option: olivetin_url
+          value: "{{ olivetin_url }}"
+
+  rescue:
+
+    - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error

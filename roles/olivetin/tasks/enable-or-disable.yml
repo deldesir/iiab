@@ -1,0 +1,63 @@
+- name: Install OliveTin's config.yaml from template (it holds the two keys, so 0640 for root and the service's user)
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ olivetin_config_dir }}/config.yaml"
+    owner: root
+    group: "{{ olivetin_user }}"
+    mode: "0640"
+
+- name: Keep OliveTin's settings folder readable by the service's user and written by root alone
+  ansible.builtin.file:
+    path: "{{ olivetin_config_dir }}"
+    state: directory
+    owner: root
+    group: "{{ olivetin_user }}"
+    mode: "0750"
+
+- name: Install /etc/sudoers.d/olivetin from template, when olivetin_sudo_commands names any command
+  ansible.builtin.template:
+    src: olivetin-sudoers.j2
+    dest: /etc/sudoers.d/olivetin
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: olivetin_enabled and olivetin_sudo_commands | length > 0
+
+- name: Remove /etc/sudoers.d/olivetin, when disabled or when olivetin_sudo_commands is empty
+  ansible.builtin.file:
+    path: /etc/sudoers.d/olivetin
+    state: absent
+  when: not olivetin_enabled or olivetin_sudo_commands | length == 0
+
+- name: Enable OliveTin via NGINX, by installing /etc/nginx/sites-enabled/olivetin.conf from template (a server block of its own; it holds the operator's key, so 0640)
+  ansible.builtin.template:
+    src: olivetin-nginx.conf.j2
+    dest: /etc/nginx/sites-enabled/olivetin.conf
+    mode: "0640"
+  when: olivetin_enabled
+
+- name: Disable OliveTin via NGINX, by removing /etc/nginx/sites-enabled/olivetin.conf
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/olivetin.conf
+    state: absent
+  when: not olivetin_enabled
+
+- name: Enable & (Re)Start 'OliveTin' systemd service
+  ansible.builtin.systemd:
+    name: OliveTin
+    daemon_reload: true
+    enabled: true
+    state: restarted
+  when: olivetin_enabled
+
+- name: Disable & Stop 'OliveTin' systemd service
+  ansible.builtin.systemd:
+    name: OliveTin
+    daemon_reload: true
+    enabled: false
+    state: stopped
+  when: not olivetin_enabled
+
+- name: Restart 'nginx' systemd service
+  ansible.builtin.systemd:
+    name: nginx
+    state: restarted

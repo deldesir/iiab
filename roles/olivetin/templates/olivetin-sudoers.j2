@@ -1,0 +1,2 @@
+# roles/olivetin: what the {{ olivetin_user }} user may run as root (olivetin_sudo_commands in local_vars.yml).
+{{ olivetin_user }} ALL=(root) NOPASSWD: {{ olivetin_sudo_commands | join(', ') }}
