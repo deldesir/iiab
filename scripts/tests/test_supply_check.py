@@ -19,7 +19,8 @@ def test_forks_table_parses_and_names_every_pin_role():
     sc = load()
     rows = sc.load_forks(ROOT / "scripts" / "forks.tsv")
     names = {r["name"] for r in rows}
-    assert {"courier", "mailroom", "wuzapi", "frappe", "gateway"} <= names
+    assert {"courier", "mailroom", "wuzapi", "frappe"} <= names
+    assert not [r["name"] for r in rows if r["kind"].startswith("own")], "own rows belong in the box's local file"
     for r in rows:
         assert r["kind"] in {"go", "python", "frappe", "js", "ansible", "own", "own-aux"}, r
         if r["pin"] != "-":

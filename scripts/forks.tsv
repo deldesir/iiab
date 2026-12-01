@@ -1,10 +1,10 @@
-# The repositories this estate deploys from, for supply-check (and the fork sync to come).
-# kind: go | python | frappe | js | ansible = a fork (merge-synced with its upstream; GitHub runs no
-#       Dependabot alerts on forks), own = ours and running on the pipeline box, own-aux = ours, tooling
-#       or documents (alerts reported, never CRIT). pin = <role>:<variable> in roles/<role>/defaults
-#       naming the release the roles install, or -.
+# The forks this estate deploys from, for supply-check and sync-forks.sh.
+# kind: go | python | frappe | js | ansible = a fork, merge-synced with its upstream. Rows of kind own or
+#       own-aux (an account's own repositories; - for upstream and sync) are read from a file kept on the
+#       box, /etc/iiab/forks.local.tsv, in the same columns. pin = <role>:<variable> in
+#       roles/<role>/defaults naming the release the roles install, or -.
 # sync: branch = merge the upstream branch head; tag = merge the newest upstream tag (the forks whose release
-#       tags shadow upstream's); - for our own repositories.
+#       tags shadow upstream's).
 # name	kind	fork	branch	upstream	upstream_branch	pin	sync	notes
 iiab	ansible	deldesir/iiab	master	iiab/iiab	master	-	branch	install path; fork-only = the ecosystem roles
 iiab-factory	ansible	deldesir/iiab-factory	master	iiab/iiab-factory	master	-	branch	installer one-liners
@@ -31,16 +31,3 @@ lms	frappe	deldesir/lms	develop	frappe/lms	develop	-	branch	benches
 helpdesk	frappe	deldesir/helpdesk	develop	frappe/helpdesk	develop	-	branch	benches
 education	frappe	deldesir/education	develop	frappe/education	develop	-	branch	benches
 marley	frappe	deldesir/marley	develop	earthians/marley	develop	-	branch	benches
-gateway	own	deldesir/gateway	main	-	-	-	-	ai-gateway
-rivebot	own	deldesir/rivebot	main	-	-	-	-	rivebot
-talkmaster	own	deldesir/talkmaster	main	-	-	-	-	gateway library
-jwlinker	own	deldesir/jwlinker	master	-	-	-	-	gateway library
-organized-backend	own	deldesir/organized-backend	main	-	-	-	-	the congregation API
-builder-cli	own	deldesir/builder-cli	main	-	-	-	-	storefront publish
-speechcraft	own-aux	deldesir/speechcraft	main	-	-	-	-	the book
-playbooks	own-aux	deldesir/playbooks	main	-	-	-	-	booklets
-airtime	own-aux	deldesir/airtime	main	-	-	-	-	the credit ledger app
-social-code	own-aux	deldesir/social-code	main	-	-	-	-	curricula; the gateway reads its data only
-blueprint	own-aux	deldesir/blueprint	main	-	-	-	-	architecture record
-docs	own-aux	deldesir/docs	main	-	-	-	-	the private docs site
-fleet-ops	own-aux	deldesir/fleet-ops	main	-	-	-	-	the fleet site app
