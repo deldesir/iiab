@@ -1,0 +1,31 @@
+---
+# Stage 0, last part: is this run a move of the flow engine?
+#
+# An update that brings new migrations of the web app is a move of the flow engine: the web app, the
+# message handler, the channel service and the bridge go together, with everything that writes stopped
+# for the migration (scripts/SYNC-ROUND.md, section 9). Such a move is made only when the run says so,
+# with ai_update_accept_migrations: true. Otherwise the four are held where they are, the rest of the
+# run goes on, and the last task says what was held.
+
+- name: Is the web app's checkout there?
+  ansible.builtin.stat:
+    path: "{{ rapidpro_dir }}/.git"
+  register: rapidpro_checkout
+
+- name: New migrations a move of the web app would apply
+  ansible.builtin.command: bash {{ ai_update_scripts_dir }}/web-app-migrations-pending.sh "{{ rapidpro_dir }}" "{{ rapidpro_version }}"
+  become: true
+  become_user: "{{ iiab_admin_user }}"
+  register: rapidpro_pending_migrations
+  changed_when: false
+  when:
+    - "'rapidpro' not in ai_update_skip"
+    - rapidpro_checkout.stat.exists
+
+- name: Hold the flow engine when its move was not asked for
+  ansible.builtin.set_fact:
+    ai_update_held: "{{ (rapidpro_pending_migrations.stdout | default('0') | int) > 0 and not (ai_update_accept_migrations | bool) }}"
+
+- name: What this run leaves where it is
+  ansible.builtin.set_fact:
+    ai_update_skip_now: "{{ (ai_update_skip + (['rapidpro', 'courier', 'mailroom', 'wuzapi'] if ai_update_held else [])) | unique }}"

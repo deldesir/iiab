@@ -12,13 +12,13 @@
   ansible.builtin.include_role:
     name: ai-gateway
     tasks_from: update
-  when: "'ai-gateway' not in ai_update_skip"
+  when: "'ai-gateway' not in ai_update_skip_now"
 
 - name: Move RiveBot to its wanted version (roles/rivebot, update entry)
   ansible.builtin.include_role:
     name: rivebot
     tasks_from: update
-  when: "'rivebot' not in ai_update_skip"
+  when: "'rivebot' not in ai_update_skip_now"
 
 # ═══════════════════════════════════════════════════════════════
 # STAGE 1b: Pull the other git repos
@@ -33,7 +33,7 @@
     force: true
     update: true
   become: true
-  when: "'rapidpro' not in ai_update_skip"
+  when: "'rapidpro' not in ai_update_skip_now"
   register: rapidpro_git_result
 
 # 1d. WuzAPI source (static assets)
@@ -45,7 +45,7 @@
     force: true
     update: true
   become: true
-  when: "'wuzapi' not in ai_update_skip"
+  when: "'wuzapi' not in ai_update_skip_now"
   register: wuzapi_src_result
 
 # 1e. Courier (Go source for local build)
@@ -57,7 +57,7 @@
     force: true
     update: true
   become: true
-  when: "'courier' not in ai_update_skip"
+  when: "'courier' not in ai_update_skip_now"
   register: courier_git_result
 
 # 1f. Mailroom (Go source for local build)
@@ -69,5 +69,5 @@
     force: true
     update: true
   become: true
-  when: "'mailroom' not in ai_update_skip"
+  when: "'mailroom' not in ai_update_skip_now"
   register: mailroom_git_result

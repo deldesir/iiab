@@ -22,3 +22,9 @@ ai_update_go_bin: /usr/local/go/bin/go
 #   ansible-playbook -i ansible_hosts run-one-role.yml --connection=local --extra-vars '{"skip_role_on_error":false,"role_to_run":"ai-update","ai_update_skip":["wuzapi"]}'
 # Names: ai-gateway (with its libraries), rivebot, rapidpro, courier, mailroom, wuzapi
 ai_update_skip: []
+
+# An update that brings new migrations of the web app moves the flow engine (the web app, the message
+# handler, the channel service and the bridge together). It is made only when the run says so; otherwise
+# the four are held where they are and the rest of the run goes on (tasks/hold.yml).
+ai_update_accept_migrations: false
+ai_update_scripts_dir: /opt/iiab/iiab/scripts
