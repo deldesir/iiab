@@ -126,7 +126,7 @@ the customer till last.
 ## Lifecycle
 
 ```
-fleet suspend <id> --reason "invoice overdue 30 days"   # maintenance page on
+fleet suspend <id> --reason "invoice overdue 30 days"   # a pause: the site read-only
 fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
@@ -189,6 +189,17 @@ suspensions once paid; when the fleet site does not answer it changes nothing an
 (silence is not a payment). The backup mailer can also copy every bundle to object storage
 (`RCLONE_REMOTE` in its conf).
 
+**What a pause is** (decided 2026-12-01). `fleet suspend` sets the site's maintenance mode. On
+the Frappe the fleet runs that makes the site read-only, not shut: whoever is signed in keeps
+reading, nobody else can sign in (signing in writes a session), nothing can be saved, and each
+attempt to save answers that the site is in read-only mode. The storefront keeps showing;
+nothing can be ordered. That is what a pause is meant to be: a paused shop can still read its
+own books. It was read in Frappe's source and is still to be seen once on the demo machine. It
+rests on a default of Frappe's (`allow_reads_during_maintenance`, true when unset): a sync
+that changed it would change what a pause is, so the check warns when a paused box answers
+503. The lease's last step is the same state with the bar on every staff page, naming the date
+and the contact; a pause by hand shows no bar, so the shop is to be told by other means.
+
 `suspend` and `offboard` refuse our own boxes. Every action is appended to
 `/var/lib/fleet/actions.log` with who ran it: `FLEET_ACTOR` when the caller names itself (a
 console task, an automation), else the login behind sudo, and where the session came from. A
@@ -227,7 +238,7 @@ status only), everything through one nginx include the agent rewrites
 | valid | more than fourteen days left | nothing | nothing |
 | notice | the last fourteen days | a bar at the foot of every page, French and English: renewal due by this date, the provider's contact; closable for the day | nothing: the shop's customers are not party to the subscription |
 | restricted | expired, inside the grace | the desk answers a paused page naming the date, the grace and the contact; the login page and the till keep working, with the bar | the paused page |
-| readonly | past the grace | maintenance mode (the bench), the bar on the maintenance page | maintenance mode |
+| readonly | past the grace | read-only (the bench's maintenance mode): whoever is signed in keeps reading, with the bar; nothing can be saved, nobody else can sign in | keeps showing; nothing can be ordered |
 
 The contact in the bar comes from the `provider` block at the top of the inventory
 (`provider: {name: …, contact: …}`), signed into every lease issued after it is set, so a

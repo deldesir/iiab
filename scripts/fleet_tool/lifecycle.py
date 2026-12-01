@@ -39,7 +39,11 @@ BUSY = "a release run is in progress on this box: nothing was changed. Ask again
 
 
 def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> tuple[bool, str]:
-    """Maintenance page on, status suspended. cause='unpaid' marks an automatic suspension so a payment can lift it."""
+    """Pause a box: its site read-only, status suspended. cause='unpaid' marks an automatic
+    suspension so a payment can lift it. A pause sets the bench's maintenance mode, which on
+    the Frappe the fleet runs keeps serving reads: whoever is signed in can still read, nobody
+    else can sign in, nothing can be saved. That is what a pause is meant to be (decided
+    2026-12-01): a paused shop can still read its own books."""
     if box["owner"] == "self":
         return False, "refusing to suspend one of our own boxes"
     if box["mode"] == "push":
@@ -60,7 +64,7 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
     set_status(inv, box, "suspended")
     set_field(inv, box, "suspended_for", cause)
     log_action(f"suspend {box['id']} reason={reason!r} cause={cause or 'operator'}")
-    return True, f"{label(box)} suspended (maintenance page on). Reason: {reason or '-'}"
+    return True, f"{label(box)} paused: read-only, nothing can be saved and nobody new can sign in. Reason: {reason or '-'}"
 
 
 def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
@@ -81,7 +85,7 @@ def cmd_suspend(a, inv):
     print(msg)
     if ok:
         push(inv, quiet=True)
-        print(f"Check: {box['reach']['http']}/ shows the maintenance page\nUndo:  fleet resume {box['id']}")
+        print(f"Check: {box['reach']['http']}/ still opens for whoever is signed in; saving anything, and signing in, are refused\nUndo:  fleet resume {box['id']}")
     return 0 if ok else 1
 
 
