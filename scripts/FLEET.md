@@ -259,6 +259,26 @@ issue`. What was missing was the notice: the two weeks before expiry had produce
 WARN line in the digest and a journal line on each box, nothing the shops could see. The bar,
 the paused page's wording, `renew` and `auto_renew` are what that test added.
 
+## Who can sign in as root
+
+The inventory keeps the list: `root_keys:` at the top, a name and the public key line for each
+key that may open every box (the owner's phone, his laptop); a box may add its own under its
+entry. The hub's own key is on the list without being written there.
+
+```
+fleet keys                                # every key on every box: its name, NOT ON THE LIST, or MISSING
+fleet keys trust "office laptop" key.pub  # put a public key on the list (--box ID: for one box only)
+fleet keys apply --all                    # add the listed keys that are missing; removes nothing
+```
+
+The nightly check reads the fingerprints in root's `authorized_keys` on each box (the probe's
+`root_keys` line). A key that is not on the list is CRIT: somebody can get in whom the owner
+does not know about. A listed key that is missing is WARN: he cannot get in with it, which he
+would otherwise learn on the day he needs to. With no list in the inventory nothing is judged.
+
+Nothing takes a key off a machine: that is a decision, made by hand, after `fleet keys` has
+named the key. A new laptop is two commands, `trust` then `apply --all`.
+
 ## Adding a box
 
 0. On the new machine, the one-line installer (`curl …/iiab-factory/master/install.txt | bash`)
