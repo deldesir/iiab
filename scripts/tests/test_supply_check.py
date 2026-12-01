@@ -33,6 +33,20 @@ def test_forks_table_parses_and_names_every_pin_role():
             assert "/" in r["upstream"]
 
 
+def test_local_rows_replace_by_name_and_follow_the_table(tmp_path):
+    sc = load()
+    table = tmp_path / "forks.tsv"
+    table.write_text("# a comment\ncourier\tgo\to/courier\tmain\tu/courier\tmain\t-\ttag\tpublic\n"
+                     "tool\town\to/tool\tmain\t-\t-\t-\t-\tas the table has it\n")
+    local = tmp_path / "forks.local.tsv"
+    local.write_text("tool\town\to/tool\tmain\t-\t-\t-\t-\tas the box has it\n"
+                     "notes\town-aux\to/notes\tmain\t-\t-\t-\t-\tonly on the box\n")
+    rows = sc.merge_forks(sc.load_forks(table), sc.load_forks(local))
+    assert [r["name"] for r in rows] == ["courier", "tool", "notes"]
+    assert {r["name"]: r["notes"] for r in rows}["tool"] == "as the box has it"
+    assert sc.merge_forks(sc.load_forks(table), []) == sc.load_forks(table)
+
+
 def test_govulncheck_stream_and_policy():
     sc = load()
     stream = "\n".join(json.dumps(o) for o in [
