@@ -16,7 +16,8 @@ never printed). Then:
               "<id> <alias> fleet site"  control-plane: keyword 'pong' on FLEET_PUBLIC_URL/api/method/ping
               (just "<id> …" when alias = id)
   5. one push monitor "fleet-check" that `fleet check` feeds (down = a box failed)
-  6. a status page /status/fleet listing the ERP api monitors
+  6. with --status-page, a status page /status/fleet listing the ERP api monitors (the
+     monitor shows a status page without sign-in)
 
 Re-running adds what is missing and re-points a probe whose address moved in the inventory;
 --prune also deletes a box's monitors of kinds it no
@@ -74,7 +75,8 @@ def parse_args():
     ap.add_argument("--conf", default=str(CONF), help="where KUMA_* credentials live (default /etc/iiab/fleet.conf)")
     ap.add_argument("--boxes", help="comma-separated box ids to monitor (default: all)")
     ap.add_argument("--no-notification", action="store_true", help="do not create the email-bridge webhook notification")
-    ap.add_argument("--no-status-page", action="store_true")
+    ap.add_argument("--status-page", action="store_true", help="also create the status page (readable without sign-in)")
+    ap.add_argument("--no-status-page", action="store_true", help="accepted for older callers; no status page is the default")
     ap.add_argument("--no-push-monitors", action="store_true", help="skip the per-box and fleet-wide push monitors")
     ap.add_argument("--prune", action="store_true", help="delete a box's monitors of kinds its services no longer warrant")
     ap.add_argument("--rename", nargs=2, metavar=("OLD", "NEW"), help="rename one box's monitors (old id -> new id) and exit")
@@ -345,9 +347,9 @@ def main() -> int:
                 "description": "Fed by the nightly `fleet check --all` run; down means the check never ran"})
 
     # 6. status page (only when every box was seeded: its groups list exactly the monitors seen this run)
-    if args.no_status_page or wanted:
+    if not args.status_page or wanted:
         sio.disconnect()
-        print(f"KUMA-SEED-OK {url} ({'no status page' if args.no_status_page else 'subset run: status page left as it is'})")
+        print(f"KUMA-SEED-OK {url} ({'subset run: status page left as it is' if args.status_page else 'no status page'})")
         return 0
     slug = "fleet"
     r = sio.call("addStatusPage", ("Fleet status", slug), timeout=20)
