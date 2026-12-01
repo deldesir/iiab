@@ -141,5 +141,6 @@ NGINX
 chmod 0644 $DOOR
 nginx -t 2>&1 || { rm -f $DOOR; echo "SEMAPHORE-INSTALL-FAILED: NGINX refused the door; it was removed"; exit 1; }
 systemctl reload nginx
-echo "ping through the door: $(curl -s -m 5 http://$TAILIP:$PORT/api/ping)"
+for _ in $(seq 1 10); do PONG=$(curl -s -m 5 "http://$TAILIP:$PORT/api/ping" || true); [ -n "$PONG" ] && break; sleep 1; done
+echo "ping through the door: ${PONG:-no answer after ten seconds}"
 echo "=== $(date +%T) SEMAPHORE-INSTALL-OK http://$TAILIP:$PORT"
