@@ -340,18 +340,23 @@ a release manifest instead; `RESTORE=0` keeps the current database (code-only). 
   the web app wait and the run does not pass `"ai_update_accept_migrations":true`, `ai-update`
   leaves the web app, courier, mailroom and the bridge where they are, updates the rest and says
   so in its last task (`roles/ai-update/tasks/hold.yml`). A routine run never moves it.
-- **The move: two runs, the stop in between.** `runrole` passes no variables, so the playbook is
-  called from the top of the checkout:
+- **The move: one run that accepts the migrations.** `runrole` passes no variables, so the
+  playbook is called from the top of the checkout (or `fleet runrole <box> ai-update --vars FILE`
+  from the hub, with the same keys in a file):
   `ansible-playbook -i ansible_hosts run-one-role.yml --connection=local --extra-vars
-  '{"skip_role_on_error":false,"role_to_run":"ai-update", …}'`.
-  First run, services up, nothing more passed: the gateway and rivebot move, the flow engine is
-  held. Then stop the gateway's job timers and, in this order, the bridge, courier, mailroom,
-  the Celery unit, gunicorn and the gateway; a message that reaches WhatsApp while the bridge
-  is stopped waits there. Second run with `"ai_update_skip":["ai-gateway","rivebot"]` and
-  `"ai_update_accept_migrations":true` (and `"rapidpro_purge_inactive_workspaces":true` where
-  the guard asks for it): it dumps the database, installs the binaries, migrates and starts
-  what moved. Then start the gateway and the timers, and restart mailroom, which asks the
-  gateway for embeddings when it starts.
+  '{"skip_role_on_error":false,"role_to_run":"ai-update","ai_update_accept_migrations":true}'`
+  (with `"rapidpro_purge_inactive_workspaces":true` where the guard asks for it). The role then
+  stops the gateway's and the flow engine's timers and, in this order, the bridge, courier,
+  mailroom, the Celery unit, gunicorn and the gateway, before the binaries and the migration
+  (`roles/ai-update/tasks/stop.yml`); a message that reaches WhatsApp while the bridge is stopped
+  waits there. After the migration it restarts them in the opposite order, the gateway first and
+  mailroom after it (mailroom asks the gateway for embeddings when it starts), then the timers
+  (`start.yml`). `ai_update_stop_writers: false` leaves the stop to the operator: then it is two
+  runs, the first with nothing passed (the flow engine held, the gateway and rivebot move), the
+  stop by hand in the order above, the second with `"ai_update_skip":["ai-gateway","rivebot"]`
+  and the migrations accepted, and the gateway, the timers and a restart of mailroom by hand.
+  A run that fails with the writers stopped says which they were and does not start them: a
+  migration that failed is rolled back, one that ended wants the new binaries.
 - Before the first run: copies of the three running binaries and a note of the running commits.
   The way back is the role's dump (`/var/backups/temba-pre-update-<time>.dump`), the noted
   commits and the copied binaries.

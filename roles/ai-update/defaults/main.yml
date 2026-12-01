@@ -27,4 +27,18 @@ ai_update_skip: []
 # handler, the channel service and the bridge together). It is made only when the run says so; otherwise
 # the four are held where they are and the rest of the run goes on (tasks/hold.yml).
 ai_update_accept_migrations: false
+# On a move, the role stops the writers itself before the binaries and the migration, in this order, and
+# restarts them in the opposite order at the end (the gateway first, the message handler after it). With
+# ai_update_stop_writers: false the stop is the operator's (scripts/SYNC-ROUND.md, section 9).
+ai_update_stop_writers: true
+ai_update_writers:
+  - wuzapi
+  - rapidpro-courier
+  - rapidpro-mailroom
+  - rapidpro-celery
+  - rapidpro-gunicorn
+  - ai-gateway
+ai_update_timer_globs:
+  - 'ai-gateway-*.timer'
+  - 'rapidpro-*.timer'
 ai_update_scripts_dir: /opt/iiab/iiab/scripts

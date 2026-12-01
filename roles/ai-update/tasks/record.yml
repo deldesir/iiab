@@ -27,11 +27,21 @@
       value: "{{ ai_update_skip_now | join(',') or 'none' }}"
     - option: ai_update_held
       value: "{{ ai_update_held }}"
+    - option: ai_update_moved
+      value: "{{ ai_update_move | default(false) }}"
 
 - name: Update complete
   ansible.builtin.debug:
     msg: "Cognitive pipeline updated. All changed services restarted."
-  when: not ai_update_held
+  when: not ai_update_held and not (ai_update_move | default(false))
+
+- name: Update complete, the flow engine moved
+  ansible.builtin.debug:
+    msg: >-
+      The flow engine moved: {{ rapidpro_pending_migrations.stdout }} migration(s) of the web app applied
+      {% if ai_update_stopped_units | default([]) | length > 0 %}with the writers stopped and started again in order{% else %}with the writers as the operator left them{% endif %}.
+      Check: every unit active, the login page, the probe, the binaries against the releases (scripts/SYNC-ROUND.md, section 9).
+  when: ai_update_move | default(false)
 
 - name: Update complete, the flow engine held
   ansible.builtin.debug:

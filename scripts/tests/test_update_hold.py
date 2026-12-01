@@ -14,6 +14,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "web-app-migrations-pending.sh"
 HOLD = ROOT / "roles" / "ai-update" / "tasks" / "hold.yml"
+MOVE_PLAN = ROOT / "roles" / "ai-update" / "tasks" / "move-plan.yml"
+WRITERS = ["wuzapi", "rapidpro-courier", "rapidpro-mailroom", "rapidpro-celery", "rapidpro-gunicorn", "ai-gateway"]
 
 
 def git(cwd, *args):
@@ -109,10 +111,13 @@ def hold(tmp_path, box, **extra):
     ai_update_scripts_dir: {ROOT / 'scripts'}
     ai_update_skip: {json.dumps(extra.pop('skip', []))}
     ai_update_accept_migrations: {str(extra.pop('accept', False)).lower()}
+    ai_update_stop_writers: {str(extra.pop('stop', True)).lower()}
+    ai_update_writers: {json.dumps(WRITERS)}
   tasks:
     - ansible.builtin.include_tasks: {HOLD}
+    - ansible.builtin.include_tasks: {MOVE_PLAN}
     - ansible.builtin.copy:
-        content: "{{{{ {{'held': ai_update_held, 'skip_now': ai_update_skip_now}} | to_json }}}}"
+        content: "{{{{ {{'held': ai_update_held, 'skip_now': ai_update_skip_now, 'move': ai_update_move, 'stop': ai_update_stop_units, 'start': ai_update_start_units}} | to_json }}}}"
         dest: {out}
         mode: "0600"
 """)
@@ -148,3 +153,31 @@ def test_no_hold_without_new_migrations_and_the_callers_own_skips_are_kept(web_a
     facts = hold(tmp_path, box, skip=["ai-gateway", "wuzapi"])
     assert facts["held"] is True
     assert facts["skip_now"] == ["ai-gateway", "wuzapi", "rapidpro", "courier", "mailroom"]
+
+
+def test_a_move_stops_the_writers_in_order_and_starts_them_in_the_opposite_order(web_app, tmp_path):
+    work, bare, box = web_app
+    move_origin(work, bare, "temba/orgs/migrations/0002_more.py")
+    facts = hold(tmp_path, box, accept=True)
+    assert facts["move"] is True
+    assert facts["stop"] == WRITERS                                   # the bridge first, the gateway last
+    assert facts["start"] == list(reversed(WRITERS))                  # the gateway first, then the message handler
+    assert facts["start"].index("ai-gateway") < facts["start"].index("rapidpro-mailroom")
+
+
+def test_no_move_without_pending_migrations_or_without_acceptance(web_app, tmp_path):
+    work, bare, box = web_app
+    facts = hold(tmp_path, box, accept=True)                          # nothing pending: nothing to move
+    assert (facts["move"], facts["stop"], facts["start"]) == (False, [], [])
+    move_origin(work, bare, "temba/orgs/migrations/0002_more.py")
+    facts = hold(tmp_path, box)                                       # pending but not accepted: held, no move
+    assert (facts["held"], facts["move"], facts["stop"]) == (True, False, [])
+
+
+def test_the_operator_can_keep_the_stop_to_themselves(web_app, tmp_path):
+    work, bare, box = web_app
+    move_origin(work, bare, "temba/orgs/migrations/0002_more.py")
+    facts = hold(tmp_path, box, accept=True, stop=False)
+    assert facts["move"] is True
+    assert (facts["stop"], facts["start"]) == ([], [])
+

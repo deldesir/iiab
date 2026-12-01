@@ -1,0 +1,18 @@
+---
+# Stage 0, after hold.yml: is this run a move of the flow engine, and what does the role stop for it?
+#
+# A move is a run that brings new migrations of the web app and accepts them (ai_update_accept_migrations).
+# With ai_update_stop_writers, the default, the role stops everything that writes before the binaries are
+# installed and the migration runs, and starts it all again at the end, in order: the gateway first, the
+# message handler after it (it asks the gateway for embeddings when it starts). Postgres and Valkey stay.
+# With ai_update_stop_writers: false the role changes nothing here, and the stop is the operator's, as in
+# scripts/SYNC-ROUND.md, section 9.
+
+- name: Is this run a move of the flow engine?
+  ansible.builtin.set_fact:
+    ai_update_move: "{{ (rapidpro_pending_migrations.stdout | default('0') | int) > 0 and (ai_update_accept_migrations | bool) }}"
+
+- name: The writers the move stops, in order, and starts again in the opposite order
+  ansible.builtin.set_fact:
+    ai_update_stop_units: "{{ ai_update_writers if (ai_update_move and (ai_update_stop_writers | bool)) else [] }}"
+    ai_update_start_units: "{{ (ai_update_writers | reverse | list) if (ai_update_move and (ai_update_stop_writers | bool)) else [] }}"
