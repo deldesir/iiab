@@ -184,6 +184,7 @@ for f in /opt/iiab/ai-gateway/.env.local \
          /etc/iiab/email_bridge_send_auth.token \
          /etc/iiab/fleet-backup.conf \
          /etc/iiab/address-scan.names \
+         /etc/iiab/forks.local.tsv \
          /etc/iiab/fleet-backup.passphrase; do
     [ -f "$f" ] && cp -a "$f" "$DEST/$STAMP/$(echo "${f#/}" | tr / _)"
 done
