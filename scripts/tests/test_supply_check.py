@@ -48,6 +48,30 @@ def test_local_rows_replace_by_name_and_follow_the_table(tmp_path):
     assert sc.merge_forks(sc.load_forks(table), []) == sc.load_forks(table)
 
 
+def test_held_forks_are_noted_not_warned(tmp_path):
+    sc = load()
+    held_file = tmp_path / "forks-held.tsv"
+    held_file.write_text("# name\tsince\tplan\treason\nPOSNext\t2026-11-30\tF-44\tthe rule is rebuilt first\n")
+    held = sc.load_held(held_file)
+    assert held == {"POSNext": {"since": "2026-11-30", "plan": "F-44", "reason": "the rule is rebuilt first"}}
+    assert sc.load_held(tmp_path / "absent.tsv") == {}
+    assert "POSNext" in sc.load_held(ROOT / "scripts" / "forks-held.tsv")
+    # a held fork behind upstream is a NOTE with the reason; the same fork level is OK; an unheld one behind is a WARN
+    row = {"name": "POSNext", "fork": "o/POSNext", "branch": "develop", "upstream": "u/POSNext", "upstream_branch": "develop", "pin": "-"}
+    calls = {"repos/o/POSNext/compare/develop...u:develop": {"ahead_by": 75, "behind_by": 95},
+             "repos/u/POSNext/releases/latest": {"tag_name": "v3.0.0"}, "repos/o/POSNext/releases/latest": {}}
+    sc.gh_json = lambda path: (calls.get(path, {}), "")
+    for held_row, expect in ((held["POSNext"], "NOTE"), (None, "WARN")):
+        report = sc.Report()
+        sc.check_fork(report, row, held_row)
+        levels = [lvl for lvl, _, _ in report.rows]
+        assert levels[0] == expect, (held_row, levels)
+    report = sc.Report()
+    calls["repos/o/POSNext/compare/develop...u:develop"] = {"ahead_by": 0, "behind_by": 95}
+    sc.check_fork(report, row, held["POSNext"])
+    assert [lvl for lvl, _, _ in report.rows][0] == "OK"
+
+
 def test_govulncheck_stream_and_policy():
     sc = load()
     stream = "\n".join(json.dumps(o) for o in [

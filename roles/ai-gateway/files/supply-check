@@ -27,6 +27,7 @@ with the sync). The report lands in /var/lib/supply-check/last.txt and last.json
                                   GO-, or npm:<repo>:<package>), the reason after '#': they are
                                   listed as accepted and never CRIT. Private: reasons are ours.
   scripts/forks.tsv (iiab)        the forks; --forks names another file.
+  scripts/forks-held.tsv (iiab)   forks held behind upstream on purpose: reported as NOTE, not WARN.
   /etc/iiab/forks.local.tsv       more rows in the same form, kept on the box (the account's own
                                   repositories); a row here replaces a row of the same name there.
                                   --local-forks names another file; a missing file is no rows.
@@ -56,6 +57,7 @@ from pathlib import Path
 STATE_DIR = Path("/var/lib/supply-check")
 ACCEPT_FILE = Path("/etc/iiab/supply-check.accept")
 FORKS_FILE = Path("/opt/iiab/iiab/scripts/forks.tsv")
+HELD_FILE = Path("/opt/iiab/iiab/scripts/forks-held.tsv")
 LOCAL_FORKS_FILE = Path("/etc/iiab/forks.local.tsv")
 ROLES_DIR = Path("/opt/iiab/iiab/roles")
 BRIDGE_ENV = Path("/opt/iiab/email-bridge/.env")
@@ -168,6 +170,19 @@ def load_forks(path: Path) -> list[dict[str, str]]:
         fields = fields + [""] * (len(keys) - len(fields))
         rows.append(dict(zip(keys, fields)))
     return rows
+
+
+def load_held(path: Path) -> dict[str, dict[str, str]]:
+    """name -> {since, plan, reason} for the forks held behind their upstream on purpose."""
+    held = {}
+    if not path.is_file():
+        return held
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = (line.rstrip("\n").split("\t") + [""] * 4)[:4]
+        held[fields[0]] = {"since": fields[1], "plan": fields[2], "reason": fields[3]}
+    return held
 
 
 def merge_forks(rows: list[dict[str, str]], local: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -445,7 +460,7 @@ def drift(cmp: dict) -> tuple[int, int]:
     return int(cmp.get("ahead_by", 0)), int(cmp.get("behind_by", 0))
 
 
-def check_fork(report: Report, row: dict[str, str]) -> None:
+def check_fork(report: Report, row: dict[str, str], held: dict[str, str] | None = None) -> None:
     name = row["name"]
     owner = row["upstream"].split("/")[0]
     cmp, err = gh_json(f"repos/{row['fork']}/compare/{row['branch']}...{owner}:{row['upstream_branch']}")
@@ -462,9 +477,12 @@ def check_fork(report: Report, row: dict[str, str]) -> None:
         line += f"; upstream release {up_tag}"
     if fork_tag:
         line += f", fork release {fork_tag}"
-    report.add("WARN" if behind else "OK", "github", line)
+    if held and behind:
+        report.add("NOTE", "github", f"{line}; HELD since {held['since']} ({held['plan']}): {held['reason']}")
+    else:
+        report.add("WARN" if behind else "OK", "github", line)
     if up_tag and fork_tag and version_tuple(up_tag) > version_tuple(fork_tag):
-        report.add("WARN", "github", f"{name}: upstream released {up_tag}, the fork's latest is {fork_tag}")
+        report.add("NOTE" if held else "WARN", "github", f"{name}: upstream released {up_tag}, the fork's latest is {fork_tag}")
     if row["pin"] in ("", "-"):
         return
     pin = role_pin(row["pin"])
@@ -525,7 +543,7 @@ def check_alerts(report: Report, accept: dict[str, str], row: dict[str, str]) ->
             report.add("WARN", "github", text)
 
 
-def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, str]]) -> None:
+def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, str]], held: dict[str, dict[str, str]] | None = None) -> None:
     rc, _, _ = run(["gh", "auth", "status"], timeout=60)
     if rc != 0:
         report.add("SKIP", "github", "gh is not logged in here: forks, pins and alerts not checked")
@@ -534,7 +552,7 @@ def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, s
         if row["kind"].startswith("own"):
             check_alerts(report, accept, row)
         else:
-            check_fork(report, row)
+            check_fork(report, row, (held or {}).get(row["name"]))
 
 
 # ── the report ────────────────────────────────────────────────────────────────────────────────
@@ -581,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="what runs on this box, against what is known to be vulnerable or behind")
     ap.add_argument("--only", help="sections to run, comma-separated: " + ",".join(SECTIONS))
     ap.add_argument("--forks", type=Path, default=FORKS_FILE, help="the forks table (default: the iiab checkout's)")
+    ap.add_argument("--held", type=Path, default=HELD_FILE, help="the forks held on purpose (default: the iiab checkout's)")
     ap.add_argument("--local-forks", type=Path, default=LOCAL_FORKS_FILE, help="more rows, kept on the box (default: /etc/iiab/forks.local.tsv)")
     ap.add_argument("--accept", type=Path, default=ACCEPT_FILE, help="advisories to tolerate")
     ap.add_argument("--state-dir", type=Path, default=STATE_DIR, help="where last.txt and last.json are written")
@@ -610,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         check_npm(report, accept, {r["name"] for r in forks if not r["kind"].startswith("own")})
     if "github" in sections:
         if forks:
-            check_github(report, accept, forks)
+            check_github(report, accept, forks, load_held(a.held))
         else:
             report.add("SKIP", "github", f"no forks table at {a.forks}")
     host = socket.gethostname()
