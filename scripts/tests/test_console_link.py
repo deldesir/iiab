@@ -178,6 +178,9 @@ def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothi
     assert mine["members"][2] == "task_runner" and 2 not in hub.projects[7]["members"] and "brought back from owner" in out and "taken out of the Fleet project" in out
     assert "task removed: Fleet · upgrade" in out and "its environment put back" in out and len(mine["templates"]) == 4 and mine["environment"][0]["env"] == MARKED
     assert [v["name"] for v in next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")["survey_vars"]] == ["BOX"]
+    reboot = next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")
+    assert reboot["description"] == "Reboot one box inside its maintenance window" and [v["title"] for v in reboot["survey_vars"]] == ["Box id"]      # the copy's words fit the copy
+    assert next(t for t in mine["templates"] if t["name"] == "Fleet · check")["description"] == "Fleet · check"                                         # the others keep the original's
     assert link.main(["--off"]) == 0
     assert all(t["expired"] for t in hub.tokens) and json.loads(hub.site.read_text()) == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0}
     assert "taken away" in capsys.readouterr().out

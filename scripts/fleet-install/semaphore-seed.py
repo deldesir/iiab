@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Seed Semaphore UI with the Fleet project: local repository (the iiab scripts), a local
 inventory, one template per runbook wrapper with survey variables (env target). Idempotent by
-name. Credentials from /etc/iiab/fleet.conf; nothing secret is printed."""
+name. Credentials from /etc/iiab/fleet.conf; nothing secret is printed. It works in its sign-in
+session and creates no API token. `--expire-tokens` also expires the API tokens of the account
+it signs in with."""
 import json
+import sys
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -41,8 +44,6 @@ class Api:
 
 api = Api()
 api.call("POST", "/auth/login", {"auth": conf["SEMAPHORE_ADMIN_USER"], "password": conf["SEMAPHORE_ADMIN_PASSWORD"]}, raw=True)
-tok = api.call("POST", "/user/tokens", {})
-api.token = tok["id"]
 
 projects = api.call("GET", "/projects")
 proj = next((p for p in projects if p["name"] == "Fleet"), None) or api.call("POST", "/projects", {"name": "Fleet", "alert": False, "max_parallel_tasks": 1})
@@ -101,4 +102,12 @@ for name, script, desc, vars_ in TEMPLATES:
     else:
         api.call("POST", f"{P}/templates", body)
         print("template created:", name)
+if "--expire-tokens" in sys.argv[1:]:
+    gone = 0
+    for t in api.call("GET", "/user/tokens") or []:
+        if not t.get("expired"):                    # a token is listed, and expired, by the first characters of its id
+            api.call("DELETE", f"/user/tokens/{str(t.get('id'))[:8]}", raw=True)
+            gone += 1
+    print(f"API tokens expired: {gone}")
+api.call("POST", "/auth/logout", {}, raw=True)
 print(f"SEMAPHORE-SEED-OK {BASE}")

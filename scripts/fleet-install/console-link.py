@@ -34,6 +34,8 @@ KEYS = ("fleet_tasks_url", "fleet_tasks_token")
 # What the page may start: these tasks of the Fleet project, each with only the questions the
 # page answers (the restart's "ignore the window" is not one of them).
 TASKS = {"Fleet · check": ("BOX",), "Fleet · reboot": ("BOX",), "Fleet · suspend": ("BOX", "REASON"), "Fleet · resume": ("BOX",)}
+# What a copy says where the original's words do not apply to it: under the mark below, reboot.sh takes one box and keeps to its window.
+SAYS = {"Fleet · reboot": ("Reboot one box inside its maintenance window", {"BOX": "Box id"})}
 MARK = {"FLEET_FROM_CONSOLE": "1"}                  # read by scripts/fleet-tasks/reboot.sh; a task cannot set or unset it
 
 
@@ -126,9 +128,10 @@ def ensure_console_project(admin: Api, fleet_pid: int) -> tuple[int, list[str]]:
         if name not in source:
             raise SystemExit(f"the {PROJECT} project has no task called {name}: run semaphore-seed.py first")
         src = source[name]
+        says, titles = SAYS.get(name, (src.get("description") or "", {}))
         body = {"project_id": pid, "inventory_id": inv["id"], "repository_id": repo["id"], "environment_id": env["id"], "name": name,
-                "playbook": src["playbook"], "app": src.get("app") or "bash", "type": "", "arguments": "[]", "description": src.get("description") or "",
-                "survey_vars": [v for v in src.get("survey_vars") or [] if v.get("name") in asks],
+                "playbook": src["playbook"], "app": src.get("app") or "bash", "type": "", "arguments": "[]", "description": says,
+                "survey_vars": [{**v, "title": titles.get(v.get("name"), v.get("title"))} for v in src.get("survey_vars") or [] if v.get("name") in asks],
                 "allow_override_args_in_task": False, "allow_override_branch_in_task": False, "suppress_success_alerts": True}
         if name in have:
             admin.call("PUT", f"{P}/templates/{have[name]['id']}", {**body, "id": have[name]["id"]})
