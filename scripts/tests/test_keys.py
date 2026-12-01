@@ -21,7 +21,7 @@ def make_key(tmp_path, name, comment):
 
 @pytest.fixture
 def ring(tmp_path, monkeypatch):
-    """Four keys: the hub's own, two of the owner's, and a stranger's."""
+    """Four keys: the hub's own, two listed ones, and one that is not listed."""
     hub_dir = tmp_path / "hubssh"
     hub_dir.mkdir()
     r = {n: make_key(tmp_path, n, c) for n, c in (("phone", "phone@pocket"), ("laptop", "me@laptop"), ("stranger", "who@where"))}
@@ -92,7 +92,7 @@ def test_the_check_names_a_key_that_is_not_on_the_list_and_one_that_is_missing(s
     assert got == [{"level": "WARN", "code": "rootkey-missing", "message": "on the fleet's list and not on this box: laptop; fleet keys apply box-002"}]
     got = found("none")                                                                      # no key at all on the box
     assert [x["code"] for x in got] == ["rootkey-missing"] and "laptop, phone" in got[0]["message"]
-    assert found(fps("phone", "laptop")) == []                                               # the hub's own missing is not his to add: the hub would not have reached the box
+    assert found(fps("phone", "laptop")) == []                                               # the hub's own key missing is not reported: the hub would not have reached the box
     assert found(None) == [] and found("?") == []                                            # a box whose probe does not report keys yet
     both = found(fps("stranger", "hub"))
     assert [x["level"] for x in both] == ["CRIT", "WARN"]
@@ -117,9 +117,9 @@ def test_the_check_records_which_of_the_owners_keys_a_box_holds(scratch, ring):
         return checks.evaluate(box, dict(ok, **({} if root_keys is None else {"root_keys": root_keys})), inv, cat).get("owner_keys", "not said")
     assert held(fps("hub", "phone")) == "not said"                                           # no list is kept: nothing to name
     keep_list(scratch, ring, "phone", "laptop")
-    assert held(fps("hub", "laptop", "phone")) == ["phone", "laptop"]                        # by name, in the list's order; the hub's own is not his to name
+    assert held(fps("hub", "laptop", "phone")) == ["phone", "laptop"]                        # by name, in the list's order; the hub's own is not among them
     assert held(fps("hub", "phone", "stranger")) == ["phone"]                                # a key that is not on the list is never named as his
-    assert held("none") == []                                                                # looked at, and none of his is there
+    assert held("none") == []                                                                # looked at, and no listed key is there
     assert held(None) == "not said" and held("?") == "not said"                              # a box whose probe does not report keys: not known, not "none"
     keep_list(scratch, ring, "stranger", box="box-003")
     assert held(fps("hub", "phone", "laptop", "stranger"), "box-003") == ["phone", "laptop", "stranger"]      # a key listed for one box counts there

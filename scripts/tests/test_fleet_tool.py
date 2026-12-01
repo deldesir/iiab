@@ -18,7 +18,7 @@ def test_real_transport_refuses_while_the_tests_run():
 
 def test_fake_transport_raises_on_a_host_it_was_not_given(fake):
     with pytest.raises(RuntimeError, match="not a test host"):
-        transport.run_on({"id": "box-099", "ssh_user": "root", "reach": {"ssh": "malianova.example.test"}}, "true")
+        transport.run_on({"id": "box-099", "ssh_user": "root", "reach": {"ssh": "unknown.example.test"}}, "true")
     with pytest.raises(RuntimeError, match="not a test host"):
         transport.http_code("https://somebody-else.example.test/erp/api/method/ping")
 
@@ -869,7 +869,7 @@ def test_a_box_with_the_line_gets_its_own_registry_and_a_pairing_code(scratch, f
 
 def test_assistant_user_script_copies_standard_perms_before_adding_its_own():
     """Frappe reads only the custom rows once a doctype has any: the script must copy the
-    standard rows first, or the tills lose the doctype (a till could not close its shift, 2026-11-04)."""
+    standard rows first, or other roles lose access to the doctype."""
     import types
 
     events = []
@@ -924,8 +924,8 @@ def _line_host(fake, host="shop.example.test", checkout=(0, "IIAB-OK abc1234"), 
 
 
 def test_assistant_line_refreshes_the_checkout_supersedes_old_keys_then_runs_the_roles(scratch, fake, capsys):
-    """A till ran the line's roles from a checkout four merges behind, then its bridge refused the
-    gateway role: an older preset had defined the same keys with another token (2026-11-05)."""
+    """The line's roles run from a checkout brought to master, after earlier definitions of the
+    block's keys are superseded."""
     _line_host(fake)
     assert cli.main(["assistant", "line", "shop"]) == 0
     out = capsys.readouterr().out

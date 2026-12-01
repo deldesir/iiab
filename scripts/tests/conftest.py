@@ -74,7 +74,7 @@ CATALOG = """services:
 class Fake(transport.Real):
     """A transport that answers from a script and raises on anything it was not told about.
     Keyed by the ssh address of a box: a command that reaches a host outside the table is the
-    accident the tests exist to catch (an inventory copy once pointed the harness at a live box)."""
+    accident the tests exist to catch."""
 
     def __init__(self, hosts: dict[str, dict]):
         self.hosts = hosts          # ssh address -> {"run": {substring: (rc, out)}, "http": {url: code}, "tls": days}

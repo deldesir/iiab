@@ -50,8 +50,8 @@ accept id, alias or host; output shows "id alias".
   fleet keys trust NAME FILE.pub [--box ID]   put a public key on the list, for every box or one
   fleet keys apply [ID...|--all]          add the listed keys that are missing; removes nothing
 
-Roles: hub (this control plane; may live at home, intermittently online), observer (an
-always-on VPS that runs the monitor, the hub watchdog and fleet-backup-mail), till, customer.
+Roles: hub (runs this control plane), observer (runs the monitor, the hub watchdog and
+fleet-backup-mail), till, customer.
 Connectivity: public boxes are probed over https on their host; tailnet boxes over http on
 their tailnet address (no TLS/domain checks); offline boxes are never polled: fleet-agent
 reports to the fleet site and the hub judges freshness (STALE past the heartbeat allowance,

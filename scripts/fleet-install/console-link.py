@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
-"""Give the fleet site's console its key to the task console.
+"""Connect the fleet site's console to the task console (Semaphore).
 
-The console's buttons (the fleet_ops app, /fleet on the fleet site) start the same Semaphore
-tasks an operator starts by hand. A web page must not hold the operator's reach, so the page
-gets a project of its own, "Fleet console", holding only the tasks it offers (check, restart,
-pause, resume: the Fleet project's own tasks of the same name, same wrapper), and one user
-that may RUN that project's tasks and nothing else (role task_runner, a member of no other
-project). With that key a rollout or a role run cannot be started, a task cannot be written
-or changed, and (the task console's own rules for a `bash` task, read in its source at
-v2.19.16) neither the script a task runs nor its arguments can be replaced; what a task is
-handed beyond the questions it declares reaches the script as plain arguments it ignores.
-The project's environment marks its tasks as the console's, and the restart wrapper then keeps
-to one machine inside its window. The user's API token and the task console's address go into
-the fleet site's own configuration, where the app reads them (fleet_tasks_url,
-fleet_tasks_token).
+Creates a project "Fleet console" with copies of four of the Fleet project's tasks (check,
+reboot, suspend, resume) and a user with the task_runner role in that project only. Writes
+that user's API token and the task console's address to the fleet site's configuration
+(fleet_tasks_url, fleet_tasks_token). The project's environment sets FLEET_FROM_CONSOLE=1.
 
-Run as root on the hub. Idempotent: each run sets a fresh password that nobody keeps, issues a
-fresh token and expires that user's older ones. Credentials come from /etc/iiab/fleet.conf; no
-secret is printed. `--off` takes the key away again: the user's tokens are expired and the
-two settings removed, and the buttons then say they are not connected."""
+Run as root on the hub. Idempotent: each run issues a fresh token and expires older ones.
+Credentials come from /etc/iiab/fleet.conf; no secret is printed. `--off` expires the tokens
+and removes the two settings."""
 import json
 import os
 import secrets
@@ -161,8 +151,7 @@ def ensure_member(admin: Api, pid: int, uid: int) -> str:
 def expire_tokens(me: Api, keep: str | None = None) -> int:
     """Expire this user's tokens, all but `keep`. The task console lists a token by its first
     characters only (eight, at v2.19) and expires one by those same characters: so the token to
-    keep is the one whose listed beginning it starts with. Comparing the two whole, as this
-    did at first, took the fresh token for an old one and expired it."""
+    keep is the one whose listed beginning it starts with."""
     n = 0
     for t in me.call("GET", "/user/tokens") or []:
         shown = str(t.get("id") or "")

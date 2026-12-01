@@ -44,5 +44,7 @@ jobs:
         run: python3 -m pytest -q scripts/tests
       - name: shellcheck on the fork scripts
         run: shellcheck -S warning scripts/fleet-install/*.sh scripts/fleet-tasks/*.sh $FORK_SH
-      - name: no address, hostname, business name or phone number in the fork's files
+      - name: address scan of the fork's files
+        env:
+          ADDRESS_SCAN_NAMES: ${{ secrets.ADDRESS_SCAN_NAMES }}
         run: python3 scripts/check-no-addresses.py $FORK_ROLES scripts vars/local_vars_fleet_hub.yml vars/local_vars_fleet_box.yml vars/local_vars_fleet_box_hotel.yml vars/local_vars_demo.yml vars/local_vars_demo_hotel.yml vars/local_vars_deldesir.yml roles/network/templates/gateway/iiab-gen-iptables

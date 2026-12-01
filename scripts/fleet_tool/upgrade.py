@@ -21,11 +21,9 @@ from .transport import http_code, refresh_checkout, release_run_on, rsync, run_o
 def box_log(box: dict, prefix: str) -> tuple[str, int]:
     """The log a bench script will write on this box today, and how long it already is.
 
-    The scripts name their log by the box's own date, which is not the hub's date for part of
-    every day (Haiti and Berlin differ by six hours), and a second run on the same day appends to
-    the same file. Following the hub's guess once read yesterday's UPGRADE-OK off the wrong file
-    and declared a box done while its services were still stopped. So: ask the box for the date,
-    and read only the lines written after the run starts."""
+    The scripts name their log by the box's own date, which can differ from the hub's, and a
+    second run on the same day appends to the same file. So the box is asked for its date, and
+    only the lines written after the run starts are read."""
     rc, out = run_on(box, "date +%F")
     today = out.strip() if rc == 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", out.strip()) else f"{dt.date.today():%Y-%m-%d}"
     log = f"/root/{prefix}-{today}.log"

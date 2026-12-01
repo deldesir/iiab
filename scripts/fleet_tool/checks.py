@@ -173,7 +173,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     judge_root_keys(box, raw, inv, f)
     mine = owner_keys_held(box, raw, inv)
     if mine is not None:
-        res["owner_keys"] = mine                     # names only: the console says which of his keys open this box
+        res["owner_keys"] = mine                     # names only, for the console
     if raw.get("unreachable"):
         f("CRIT", "unreachable", "unreachable: could not read app heads over ssh")
     if raw.get("stale_h") is not None:
@@ -336,8 +336,7 @@ def judge_receivables(box: dict, res: dict, catalog: dict, f) -> None:
     """Overdue invoices in the fleet site: WARN while overdue, CRIT once past the box's grace.
     A check that has no answer from the fleet site (it did not answer tonight, or this check
     never asked: the one after an upgrade, a rollback, a reboot) carries what the last check
-    held, and says so. Without that, the first check that did not ask would wipe the finding,
-    and the lease's gate, which reads the last check, would open for a box that owes."""
+    held, and says so."""
     carried = ""
     if "_receivables" not in catalog:
         if box["owner"] == "self":
@@ -629,7 +628,7 @@ def cmd_tailnet(a, inv):
             if addr:
                 by_ip[addr] = b
 
-    def root(tag: str) -> str:            # tag:blondel-ephem -> blondel
+    def root(tag: str) -> str:            # tag:acme-ephem -> acme
         return tag.split(":", 1)[-1].split("-")[0]
     rows, ours = [], {root(t) for t in d["Self"].get("Tags") or []}
     for n in nodes:
