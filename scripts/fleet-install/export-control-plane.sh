@@ -5,7 +5,7 @@
 # Contents: /etc/iiab fleet files (inventory, config, catalog, releases, local_vars copies,
 # backup conf + passphrase files, the lease signing key), /var/lib/fleet state (no venv), the fleet site (database +
 # files + site_config), every other site on the hub bench the same way (under erp/<site>/), Snipe-IT's database and
-# uploads when roles/snipeit is on the hub, the fleet_ops app source (its repository is private), Semaphore config
+# uploads when roles/snipeit is on the hub, the fleet_ops app source, Semaphore config
 # + database dump, the tailnet nginx listener, Uptime Kuma data (only if it moves too).
 # Output: /library/backups/control-plane-export-<stamp>.tar.gpg. Prints no secrets.
 # Run nightly by fleet-export.timer: the bundle doubles as the hub's own backup, which the observer's
@@ -28,9 +28,8 @@ sudo -u frappe -H bash -lc "cd $B && bench --site $SITE backup --with-files" >/d
 latest=$(ls -t $B/sites/$SITE/private/backups/*-database.sql.gz | head -1); base=${latest%-database.sql.gz}
 cp -a "$latest" "$T/site/"; for x in files private-files; do [ -e "$base-$x.tar" ] && cp -a "$base-$x.tar" "$T/site/"; done
 cp -a $B/sites/$SITE/site_config.json "$T/site/site_config.json"
-# The hub's other sites (its own ERP with the support desk and learning apps, any register the operator
-# keeps on this bench): sites nothing else backs up off this machine. Every site on the bench except the
-# fleet site, or the space-separated ERP_SITES list when set. One failing site warns; the export goes on.
+# Every other site on the bench is backed up the same way under erp/<site>/, or the space-separated
+# ERP_SITES list when set. One failing site warns; the export goes on.
 ERP_SITES=${ERP_SITES:-$(for c in $B/sites/*/site_config.json; do s=$(basename "$(dirname "$c")"); [ -f "$c" ] && [ "$s" != "$SITE" ] && printf '%s ' "$s"; done)}
 for ERP_SITE in $ERP_SITES; do
   [ -f $B/sites/$ERP_SITE/site_config.json ] || { echo "WARN: no site $ERP_SITE on this bench, skipped"; continue; }
@@ -46,8 +45,15 @@ if [ -f /opt/iiab/snipe-it/.env ]; then
   SIT_DB=$(sed -n 's/^DB_DATABASE=//p' /opt/iiab/snipe-it/.env | tr -d "'\"")
   mysqldump --single-transaction "$SIT_DB" | gzip > "$T/snipeit/$SIT_DB.sql.gz" || echo "WARN: snipe-it database dump failed"
   tar -C /opt/iiab/snipe-it -cf "$T/snipeit/files.tar" .env storage/app public/uploads || echo "WARN: snipe-it files incomplete"
-  # the register's working folder (loaders, standard, pre-change database snapshots, exports), when the operator keeps one
-  [ -d /root/msf ] && { tar -C /root -cf "$T/snipeit/workdir.tar" msf || echo "WARN: register working folder incomplete"; }
+  # an optional working folder kept beside the register: SNIPEIT_WORKDIR in the environment or in /etc/iiab/fleet.conf
+  WORKDIR=${SNIPEIT_WORKDIR:-$(sed -n 's/^SNIPEIT_WORKDIR=//p' /etc/iiab/fleet.conf 2>/dev/null | tail -1 || true)}
+  if [ -n "$WORKDIR" ]; then
+    if [ -d "$WORKDIR" ]; then
+      tar -C "$(dirname "$WORKDIR")" -cf "$T/snipeit/workdir.tar" "$(basename "$WORKDIR")" || echo "WARN: register working folder incomplete"
+    else
+      echo "WARN: SNIPEIT_WORKDIR is set and is not a directory"
+    fi
+  fi
 fi
 echo "=== app source (private repository)"
 rsync -a --exclude __pycache__ --exclude .git $B/apps/fleet_ops/ "$T/app/fleet_ops/"
@@ -64,13 +70,12 @@ fi
 cat > "$T/MANIFEST.txt" <<M
 control-plane export from $(hostname -f 2>/dev/null || hostname) at $STAMP
 site: $SITE  app commit: $(cat "$T/app/fleet_ops.commit" 2>/dev/null)
-snipeit/: Snipe-IT database dump + files.tar (.env, storage/app, public/uploads), when installed; restore = import the dump, untar over the install; workdir.tar = the operator's register working folder (/root/msf), restore = untar into /root
+snipeit/: Snipe-IT database dump + files.tar (.env, storage/app, public/uploads), when installed; restore = import the dump, untar over the install; workdir.tar = the folder named by SNIPEIT_WORKDIR, when set; restore = untar beside its parent into /root
 erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by hand: bench --site <site> restore erp/<site>/<db>.sql.gz --with-public-files ... --with-private-files ...
 import with: import-control-plane.sh $OUT
 M
 # Written beside its final name and read back to its end before it takes that name: the mailer and
-# the retention below only ever see whole bundles (a full disk used to leave a cut-short file as
-# the newest "backup", and push a good one out of the seven kept).
+# the retention below only ever see whole bundles.
 ( umask 077; tar -C "$T" -cf - . | gpg --batch --yes --quiet --symmetric --cipher-algo AES256 --passphrase-file "$PASS" > "$OUT.part" )
 gpg --batch --quiet --passphrase-file "$PASS" -d "$OUT.part" | tar -tf - | grep -x './MANIFEST.txt' >/dev/null \
   || { echo "EXPORT-FAILED: the bundle does not read back; the earlier bundles are untouched"; exit 1; }

@@ -432,7 +432,7 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     except (ValueError, OSError):
         mark = None                               # an unreadable mark is written again, not a reason to stop
     if mark and today < mark:
-        st["clock"] = "back"                      # the high-water mark stays; a clock set back is a finding, not a bypass
+        st["clock"] = "back"                      # today is earlier than the last recorded date; the recorded date is kept
     else:
         put(hw, today.isoformat() + "\n")
     if LEASE.exists():

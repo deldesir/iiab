@@ -175,8 +175,8 @@ IIAB_CHECKOUT = "/opt/iiab/iiab"
 def refresh_checkout(box: dict) -> tuple[bool, str]:
     """A box runs its roles from its own IIAB checkout, so before a run the checkout is brought to
     the published master, fast-forward only. A checkout with local changes, on another branch or
-    unable to fast-forward is left as it is and the run stops: what runs on a box is what was
-    reviewed, never a stale copy (a till once ran a role four merges behind) and never a surprise."""
+    unable to fast-forward is left as it is and the run stops: a role never runs from
+    a checkout that is behind or modified."""
     cmd = (f"cd {IIAB_CHECKOUT} && git status --porcelain --untracked-files=no | grep -q . && echo IIAB-DIRTY && exit 1; "
            f"[ \"$(git rev-parse --abbrev-ref HEAD)\" = master ] || {{ echo IIAB-BRANCH $(git rev-parse --abbrev-ref HEAD); exit 1; }}; "
            f"git fetch -q origin master && git merge -q --ff-only origin/master && echo IIAB-OK $(git rev-parse --short HEAD)")

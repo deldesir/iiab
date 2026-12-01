@@ -199,7 +199,7 @@ def select_boxes(inv: dict, ids: list[str], all_: bool) -> list[dict]:
 
 
 def label(b: dict) -> str:
-    """How a box is named in output: 'box-003 malianova' (id, then alias when it differs)."""
+    """How a box is named in output: 'box-003 corner-shop' (id, then alias when it differs)."""
     return f"{b['id']} {b['alias']}" if b.get("alias") and b["alias"] != b["id"] else b["id"]
 
 

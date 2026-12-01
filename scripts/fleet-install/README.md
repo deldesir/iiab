@@ -1,6 +1,6 @@
 # Installing the fleet control plane on a hub
 
-The recipes that built the hub on 2026-10-18, generic. Run as root, in this order; each is
+Recipes for building a hub. Run as root, in this order; each is
 idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf, 0600).
 
 1. `uptime-kuma-install.sh` — Uptime Kuma 2.x natively under /opt/uptime-kuma, data in

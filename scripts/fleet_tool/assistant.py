@@ -193,9 +193,8 @@ LOCAL_VARS = "/etc/iiab/local_vars.yml"
 
 def supersede_command(box: dict) -> str:
     """Comment out, above the block, every earlier definition of a key the block sets. Ansible keeps
-    the last of duplicate keys, but a role that installed once keeps what it rendered then: a till
-    carried a bridge block from an older preset, with another admin token, and the gateway role
-    was refused by the bridge. The address spares the block itself, present or not."""
+    the last of duplicate keys, but a role that installed once keeps what it rendered then, so each
+    key is defined once. The address spares the block itself, present or not."""
     keys = "|".join(sorted(set(re.findall(r"^([a-z_]+):", line_vars(box), re.M))))
     mark = RETAIL_BLOCK_MARK.replace("(", "\\(").replace(")", "\\)")
     return f"sed -i -E '/^{mark}/,$!{{s/^({keys}):(.*)$/# \\1:\\2   # superseded by the retail line block/}}' {LOCAL_VARS}"

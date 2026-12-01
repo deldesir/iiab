@@ -1,18 +1,13 @@
-"""Who can sign in as root on each box, against the list the owner keeps.
+"""Root's ssh keys on each box, compared with a list in the inventory.
 
-The inventory carries the list: `root_keys:` at the top, a name and the public key line for
-each key that may open every box; a box may add its own under its entry. The hub's own key
-(root's `id_*.pub` on the hub) is on the list without being written there: it is how the hub
-reaches the boxes at all.
+`root_keys:` at the top of the inventory lists the public keys expected in root's
+authorized_keys on every box, each with a name; a box may list more under its own entry. The
+hub's own key (root's `id_*.pub` on the hub) is always expected.
 
-The check reads the fingerprints in root's authorized_keys on each box. A key that is not on
-the list is CRIT: somebody can get in whom the owner does not know about. A listed key that is
-missing is WARN: the owner cannot get in with it, which he finds out on the day he needs to.
-With no list in the inventory nothing is judged.
+The check compares fingerprints: a key that is not on the list is CRIT, a listed key that is
+absent is WARN. With no list in the inventory nothing is compared.
 
-Nothing here takes a key off a machine. `apply` only adds what is listed and missing; a key
-that is not on the list is named and left where it is, for the owner to remove by hand or to
-put on the list."""
+`apply` adds listed keys that are missing. No command here removes a key."""
 from __future__ import annotations
 
 import base64
@@ -102,9 +97,8 @@ def judge(box: dict, raw: dict, inv: dict, f) -> None:
 
 
 def held(box: dict, raw: dict, inv: dict) -> list[str] | None:
-    """The names of the owner's keys this box holds, in the list's order, for the console to say
-    which of them open it. None when that is not known: no list is kept, the list cannot be
-    read, or the probe does not report keys."""
+    """The names of the listed keys present on this box, in the list's order. None when that is
+    not known: no list is kept, the list cannot be read, or the probe does not report keys."""
     try:
         want = entries(inv, box)
     except SystemExit:

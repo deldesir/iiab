@@ -105,10 +105,8 @@ def fleet_term(inv: dict) -> int:
 
 def ahead_of_the_notice(box: dict, doc: dict, left: int) -> bool:
     """Whether a valid lease is already worth renewing when the leases renew themselves: once a
-    third of its own term has run. A ninety-day lease is topped up about once a month and
-    never comes near its notice while the hub is switched on now and then, so the staff of a
-    shop in good standing never see the renewal bar. Not an offline box: its lease travels by
-    hand, and one written here is one its machine does not hold."""
+    third of its own term has run, so that it does not normally reach its notice period. Not an
+    offline box: its lease is carried to it by hand."""
     if box.get("mode") == "push":
         return False
     try:

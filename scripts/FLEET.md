@@ -11,14 +11,14 @@ and contacts live in the hub's private inventory, never in this repository.
 |---|---|---|
 | Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
-| Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.10-r8" means |
+| Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
 | Nightly check | `fleet-check.timer` → `fleet check --all` → `fleet digest --send` | writes `/var/lib/fleet/checks/<id>/`, the digest, feeds the monitor's push monitors, mirrors into the fleet site, sends the digest (through the gateway where one runs, else through the fleet site's outgoing Email Account) |
 | Monitor | Uptime Kuma, tailnet-bound, `scripts/fleet-kuma-seed` | per box, from its services: keyword check on the ERP API, HTTP check on the storefront, keyword check on the fleet site for the hub; TLS expiry; a push monitor per box and one for the nightly run; a status page; alerts go through the email bridge's `/send-json` |
 | Fleet site | second Frappe site on the hub bench, tailnet-bound | ERPNext Customer / Subscription / Sales Invoice / Dunning plus the `fleet_ops` app (Managed Box, Fleet Check, Fleet Release, Fleet Subscription) |
 | Private config | `/etc/iiab/fleet.conf` (0600) | fleet site URL and API key pair, monitor URL and push token, `DIGEST_TO` (where the digest mail goes on a hub without the gateway) |
 
-## Version 2: levels, catalog, connectivity, runbook console
+## Levels, catalog, connectivity, runbook console
 
 - A box is **OK / WARN / CRIT / STALE**; findings carry a level. CRIT = service down or data
   at risk (bench target down, a critical probe failing, disk < 5 GB, backup > 72 h, a
@@ -35,11 +35,11 @@ and contacts live in the hub's private inventory, never in this repository.
   push monitor and self-upgrades to the current manifest inside its window).
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
 - **Hub watchdog**: `fleet deploy-watchdog <box>` installs `fleet-hub-watchdog` on another
-  box; after 3 failed probes it asks Contabo for the instance status and sends `start` if
-  stopped (credentials in `/etc/iiab/fleet-hub-watchdog.conf` on that box).
+  box; after 3 failed probes it asks the hosting provider's API for the instance status and
+  sends `start` if stopped (credentials in `/etc/iiab/fleet-hub-watchdog.conf` on that box).
 - **Semaphore UI** (tailnet-bound) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
-- `bench-upgrade.sh` now handles every app in `sites/apps.txt`, follows each app's own
+- `bench-upgrade.sh` handles every app in `sites/apps.txt`, follows each app's own
   branch, keeps apps absent from the manifest at their deployed commit, and tolerates a
   remote it cannot read when the manifest pins the deployed commit.
 
@@ -62,7 +62,7 @@ Every box has three names with different jobs:
   offboarding. It keys everything: the inventory record, `/var/lib/fleet/checks/<id>/`,
   `/etc/iiab/fleet-vars/<id>.local_vars.yml`, the Managed Box in the fleet site, the
   monitors, the agent and push tokens, and the machine's own hostname.
-- **alias** — a short slug people type (`malianova`), unique at any moment but free to
+- **alias** — a short slug people type (`corner-shop`), unique at any moment but free to
   change when a business rebrands. Output prints `id alias`; monitors are named
   `<id> <alias> ERP api` and so on.
 - **host** — the customer's domain. A field, not an identity: it changes when they
@@ -109,19 +109,18 @@ alerts like an outage (the command itself exits 1 only with `--strict`).
 ## Releases and upgrades
 
 ```
-fleet manifest capture --id 2026.10-r8 --from hub --notes "sync round 8"
-fleet manifest set-current 2026.10-r8
+fleet manifest capture --id 2026.01-r1 --from hub --notes "first release"
+fleet manifest set-current 2026.01-r1
 fleet upgrade --all --preflight         # every box: would it fast-forward cleanly?
 fleet upgrade --all                     # canary order, inside each box's window
 fleet upgrade box-003 --now             # one box (id, alias or host), ignore the window
-fleet upgrade --all --release 2026.09-r7   # roll to an older manifest (only if still a fast-forward)
+fleet upgrade --all --release 2025.12-r3   # roll to an older manifest (only if still a fast-forward)
 ```
 
 `upgrade` copies `bench-upgrade.sh` and the manifest to the box, runs the upgrade as a
 transient systemd unit (it survives a dropped SSH session), follows the log until
 `UPGRADE-OK` / `UPGRADE-FAILED`, then runs a check; the rollout stops at the first failure.
-Boxes are ordered by `canary_rank`: hub first, our own till second, customer ERP boxes,
-the customer till last.
+Boxes are upgraded in ascending `canary_rank`.
 
 ## Lifecycle
 
@@ -139,9 +138,7 @@ fleet push               # mirror inventory, checks and releases into the fleet 
 each app ran, the backup it took): apps go back to those commits, requirements and assets
 are rebuilt, the database and files are restored from that backup.
 
-The rollback is a tool for a person at the keyboard, and it is built to refuse. The design
-that replaces it is decided separately (a release as one transaction, the previous release
-kept whole). Until then:
+The rollback is interactive and refuses when a precondition is not met:
 
 - **Plan, then confirm.** `--dry-run` prints the plan: the commits, the backup, when it was
   taken, how many hours of entries go with it, and the record's stamp. A restore is carried
@@ -172,14 +169,9 @@ kept whole). Until then:
 - **One run at a time.** An upgrade and a rollback do not run together on a bench.
 - **When it refuses it changes nothing** and lists the runs on record.
 
-Its limits, known and not corrected: it moves the code before the data, so a run that stops
-between the two leaves old code over the migrated database until it is run again; and the
-"started on a whole box" mark is a note, read from the record before. Four independent
-readings found defects in four versions of this script. Treat it as a convenience with a net
-under it (nothing with tables is replaced without a held dump), not as a proven mechanism.
-
-None of this has run on a real bench. The cases are in `scripts/tests/test_bench_scripts.py`,
-against a lab bench.
+Status: experimental. The code is moved before the data is restored; if a run stops between
+the two, run it again. A database with tables is not replaced without a held dump of it. The
+test cases are in `scripts/tests/test_bench_scripts.py`.
 
 `dunning` turns unpaid
 Sales Invoices in the fleet site into findings (WARN while overdue, CRIT past the box's
@@ -189,26 +181,20 @@ suspensions once paid; when the fleet site does not answer it changes nothing an
 (silence is not a payment). The backup mailer can also copy every bundle to object storage
 (`RCLONE_REMOTE` in its conf).
 
-**What a pause is** (decided 2026-12-01). `fleet suspend` sets the site's maintenance mode. On
-the Frappe the fleet runs that makes the site read-only, not shut: whoever is signed in keeps
-reading, nobody else can sign in (signing in writes a session), nothing can be saved, and each
-attempt to save answers that the site is in read-only mode. The storefront keeps showing;
-nothing can be ordered. That is what a pause is meant to be: a paused shop can still read its
-own books. It was read in Frappe's source and is still to be seen once on the demo machine. It
-rests on a default of Frappe's (`allow_reads_during_maintenance`, true when unset): a sync
-that changed it would change what a pause is, so the check warns when a paused box answers
-503. The lease's last step is the same state with the bar on every staff page, naming the date
-and the contact; a pause by hand shows no bar, so the shop is to be told by other means.
+**Pause.** `fleet suspend` sets the site's maintenance mode. With Frappe's
+`allow_reads_during_maintenance` at its default (true) the site is read-only: signed-in users
+can read; sign-ins and saves are refused; the storefront is shown and orders are refused. The
+check reports WARN when a suspended box answers 503. The lease's last stage sets the same mode
+and adds the notice bar; `fleet suspend` adds no bar.
 
 `suspend` and `offboard` refuse our own boxes. Every action is appended to
 `/var/lib/fleet/actions.log` with who ran it: `FLEET_ACTOR` when the caller names itself (a
 console task, an automation), else the login behind sudo, and where the session came from. A
 `maintenance_window` that cannot be read (anything but `HH:MM-HH:MM`) counts as closed.
 
-Who can sign in as root: the upstream project's tailscale role adds its maintainers'
-remote-support ssh keys to root. In this fork they are opt-in (`tailscale_support_keys: True`
-in the box's `local_vars.yml`). Without it, a run of the role (`fleet runrole <id> tailscale`,
-or `./runrole tailscale` on the box) takes them off a box that was installed before the change.
+`tailscale_support_keys` (default off) controls whether the tailscale role installs the
+upstream project's remote-support ssh keys for root. With it off, the role ensures they are
+absent. Set `tailscale_support_keys: True` in a box's `local_vars.yml` to install them.
 
 ## Leases
 
@@ -250,31 +236,21 @@ left, an expired one as a CRIT, and the digest's first line (the mail's subject)
 leases to renew, with a `Leases:` line naming them. With `auto_renew: true` at the top of the
 inventory the nightly check renews every lease whose obligations hold (no unpaid invoice past
 the grace, the offsite copy fresh) once a third of its term has run, and writes what it did,
-or why it refused, into the digest. Renewed that early, a lease never reaches its notice
-while the hub is switched on now and then: the staff of a shop in good standing never see
-the bar. Without `auto_renew`, `fleet lease renew --all` is the one command to run when the
+or why it refused, into the digest. Renewed that early, a lease does not normally reach its
+notice period. Without `auto_renew`, `fleet lease renew --all` is the one command to run when the
 digest says so; it renews the leases inside their notice or beyond. `fleet lease
 issue`/`renew` refuse a box with those CRIT findings unless `--anyway`.
 
 How long a lease runs when the command names no `--days`: `lease_days` at the top of the
 inventory (a whole number from 15 to 366; thirty when it is not set). With `lease_days: 90`
-and `auto_renew: true`, every lease is topped up to ninety days about once a month, and a hub
-that stays switched off for six weeks still pauses nobody. An offline box keeps its own
-ninety days and is renewed on a visit, never ahead of time: a lease written on the hub is one
-its machine does not hold until someone carries it there.
+and `auto_renew: true`, every lease is renewed to ninety days about once a month. An offline
+box keeps its own term and is renewed by hand, never ahead of time.
 
-A full expiry was run on the live fleet once (2026-11), without renewing: the ladder's
-restricted stage arrived on the morning after expiry exactly as designed (desk and storefront
-503, login, API and the till 200), and the renewal lifted it within a minute of `fleet lease
-issue`. What was missing was the notice: the two weeks before expiry had produced only a
-WARN line in the digest and a journal line on each box, nothing the shops could see. The bar,
-the paused page's wording, `renew` and `auto_renew` are what that test added.
+## Root keys
 
-## Who can sign in as root
-
-The inventory keeps the list: `root_keys:` at the top, a name and the public key line for each
-key that may open every box (the owner's phone, his laptop); a box may add its own under its
-entry. The hub's own key is on the list without being written there.
+`root_keys:` at the top of the inventory lists the ssh public keys expected in root's
+`authorized_keys` on every box, each with a name; a box may list more under its own entry. The
+hub's own key is always expected.
 
 ```
 fleet keys                                # every key on every box: its name, NOT ON THE LIST, or MISSING
@@ -282,15 +258,10 @@ fleet keys trust "office laptop" key.pub  # put a public key on the list (--box 
 fleet keys apply --all                    # add the listed keys that are missing; removes nothing
 ```
 
-The nightly check reads the fingerprints in root's `authorized_keys` on each box (the probe's
-`root_keys` line). A key that is not on the list is CRIT: somebody can get in whom the owner
-does not know about. A listed key that is missing is WARN: he cannot get in with it, which he
-would otherwise learn on the day he needs to. With no list in the inventory nothing is judged.
-The check also records, by name, which of the listed keys each box holds (`owner_keys`), so the
-console can say on a machine's page which of his keys open it.
-
-Nothing takes a key off a machine: that is a decision, made by hand, after `fleet keys` has
-named the key. A new laptop is two commands, `trust` then `apply --all`.
+The nightly check compares fingerprints (the probe's `root_keys` line): a key that is not on
+the list is CRIT, a listed key that is absent is WARN; with no list nothing is compared. The
+check records the names of the listed keys present on each box (`owner_keys`). `fleet keys
+apply` adds listed keys that are missing and removes none.
 
 ## Adding a box
 
@@ -330,8 +301,7 @@ today's arrivals, future and tentative bookings, housekeeping and a room out of 
 ## Installing the control plane on a hub
 
 To rebuild or move an existing control plane, use `scripts/fleet-install/export-control-plane.sh`
-on the old hub and `import-control-plane.sh` on the new one (the private operations manual
-has the runbook). The list below is what those scripts install, for a first build by hand.
+on the old hub and `import-control-plane.sh` on the new one. The list below is what those scripts install, for a first build by hand.
 
 - `bash scripts/fleet-install/install-fleet.sh`: the entry point to `/usr/local/sbin/fleet`, the
   package to `/usr/local/lib/fleet_tool`, `fleet-kuma-seed` beside the entry point (copies, not
@@ -357,15 +327,15 @@ has the runbook). The list below is what those scripts install, for a first buil
   Postgres database, `/etc/semaphore/config.json` (dialect, interface = tailnet address,
   port, tmp_path, web_host, the three keys), `semaphore user add --admin`, a sudoers rule
   for `/usr/local/sbin/fleet*`, then seed project, local repository (this repo's path),
-  inventory and templates through its API (see the private operations manual).
+  inventory and templates through its API (`semaphore-seed.py`).
 
 ## Manifest format
 
 ```
-# fleet release 2026.10-r8 — captured 2026-10-18T08:04:16Z from hub
-release=2026.10-r8
-captured=2026-10-18T08:04:16Z
-notes=sync round 8
+# fleet release 2026.01-r1 — captured <UTC timestamp> from hub
+release=2026.01-r1
+captured=<UTC timestamp>
+notes=first release
 frappe=<40-hex commit>
 erpnext=<40-hex commit>
 ...

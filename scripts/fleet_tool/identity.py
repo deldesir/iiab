@@ -39,7 +39,7 @@ def next_box_id(inv: dict) -> str:
 
 def cmd_onboard(a, inv):
     if not ALIAS_RE.match(a.alias):
-        sys.exit("fleet: alias must be a short lowercase slug (letters, digits, dashes), e.g. malianova")
+        sys.exit("fleet: alias must be a short lowercase slug (letters, digits, dashes), e.g. corner-shop")
     if a.id and not ID_RE.match(a.id):
         sys.exit("fleet: ids look like box-007")
     for b in inv["boxes"]:

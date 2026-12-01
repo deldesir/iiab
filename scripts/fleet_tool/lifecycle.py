@@ -40,10 +40,9 @@ BUSY = "a release run is in progress on this box: nothing was changed. Ask again
 
 def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> tuple[bool, str]:
     """Pause a box: its site read-only, status suspended. cause='unpaid' marks an automatic
-    suspension so a payment can lift it. A pause sets the bench's maintenance mode, which on
-    the Frappe the fleet runs keeps serving reads: whoever is signed in can still read, nobody
-    else can sign in, nothing can be saved. That is what a pause is meant to be (decided
-    2026-12-01): a paused shop can still read its own books."""
+    suspension so a payment can lift it. A pause sets the bench's maintenance mode. With Frappe's
+    default for reads under maintenance the site is read-only: signed-in users can read,
+    sign-ins and saves are refused."""
     if box["owner"] == "self":
         return False, "refusing to suspend one of our own boxes"
     if box["mode"] == "push":
