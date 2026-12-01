@@ -1,0 +1,25 @@
+---
+# The unit files of one uv service, written on install, on update and on every later pass of the
+# calling role, so that a unit added after a box's first install exists before it is enabled.
+#
+# A unit is a template file name, rendered as itself, or a mapping {src, name, job}: the
+# template src rendered as the unit `name` with the mapping `job` in reach as unit_job (the
+# gateway's scheduled jobs, one pair of templates for all of them).
+- name: Install the units of {{ svc.name }}
+  ansible.builtin.template:
+    src: "../../{{ svc.role }}/templates/{{ item.src if item is mapping else item }}"
+    dest: "/etc/systemd/system/{{ item.name if item is mapping else (item | regex_replace('\\.j2$', '')) }}"
+    mode: "0644"
+  loop: "{{ svc.units }}"
+  loop_control:
+    label: "{{ item.name if item is mapping else item }}"
+  vars:
+    unit_job: "{{ item.job if item is mapping else {} }}"
+  become: true
+  register: uv_service_units
+
+- name: Reload systemd when a unit of {{ svc.name }} changed
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  when: uv_service_units is changed
