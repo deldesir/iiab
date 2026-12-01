@@ -24,6 +24,19 @@ its upstream, then deploys the result across the fleet. Tools in this folder:
 - Read the upstream changelog for settings and migrations; anything that needs
   a role change goes into an `iiab` PR of the same round (templates, version
   pins in the ai-update / wuzapi roles).
+- **Upstream behaviour the fleet rests on without setting it.** A merge can
+  change these with no conflict and no failing test, so they are read by hand
+  at every round, and the operator is told if one moved:
+  - *A paused box stays readable.* `fleet suspend` sets maintenance mode and
+    counts on frappe serving reads through it. That is the default of
+    `allow_reads_during_maintenance` in `frappe/app.py` (true when the key is
+    absent; nothing here sets it), the body of `setup_read_only_mode()` beside
+    it, and `is_read_only_mode_error()` in the MariaDB driver, which turns a
+    refused write into the read-only message. Compare all three with the
+    deployed tree. Read 2026-12-01 for the 2026-11-30 round: unchanged; the
+    PyMySQL driver class is gone upstream, which changes nothing for a site
+    that does not set `use_mysqlclient` to 0 (the default was already the
+    remaining driver).
 
 ## 2. Deploy the pipeline box (RapidPro + gateway)
 
