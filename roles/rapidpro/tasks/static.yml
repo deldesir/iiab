@@ -105,9 +105,11 @@
   when: item.stat.exists
   become: true
 
-- name: Purge Django Valkey/Redis cache resolving Javascript memory desynchronizations
+# The cache's Valkey database is shared with the message handler and the channel service: only the
+# web app's own entries (its key prefix) are removed, never the whole database.
+- name: Purge the web app's own cache entries
   ansible.builtin.shell: |
-    {{ rapidpro_dir }}/.venv/bin/python manage.py shell -c "from django.core.cache import cache; cache.clear()"
+    {{ rapidpro_dir }}/.venv/bin/python manage.py shell -c "from django.core.cache import cache; cache.delete_pattern('*')"
   args:
     chdir: "{{ rapidpro_dir }}"
   become: true
