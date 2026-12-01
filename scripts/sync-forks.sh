@@ -9,7 +9,8 @@
 #      (sync = tag: courier, mailroom and temba shadow upstream's releases);
 #   3. the target is MERGED into the fork's branch, --no-ff, PRESERVING the fork's commits: they
 #      are the customizations (the Postgres-only mode, the sub-path desk, the WhatsApp channel,
-#      the relative assets). A conflict aborts that fork loudly and leaves it untouched: it is a
+#      the relative assets). A fork listed in forks-held.tsv is left alone unless named. A conflict
+#      aborts that fork loudly and leaves it untouched: it is a
 #      human's decision, resolved in the cache clone and pushed by hand, or left for upstream;
 #      one kind is resolved here: upstream's edits to files the fork lists in .github/fork/removed,
 #      where the removal is kept;
@@ -34,6 +35,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 FORKS_FILE=${FORKS_FILE:-$HERE/forks.tsv}
+HELD_FILE=${HELD_FILE:-$HERE/forks-held.tsv}
 CACHE_DIR=${FORK_SYNC_CACHE:-/opt/iiab/.fork-sync}
 MODE=dryrun; TESTS=0; REFRESH=0; SELECTED=()
 while [[ $# -gt 0 ]]; do
@@ -53,11 +55,14 @@ done
 [ -f "$FORKS_FILE" ] || { echo "no forks table at $FORKS_FILE" >&2; exit 2; }
 
 # The table: name kind fork branch upstream upstream_branch pin sync notes (tab-separated).
-declare -A KIND FORK BRANCH UPSTREAM UPBRANCH SYNC
+declare -A KIND FORK BRANCH UPSTREAM UPBRANCH SYNC HELD
 ORDER=(); LATE=()
 while IFS=$'\t' read -r name kind fork branch upstream up_branch _pin sync _notes; do
   [[ -z "$name" || "$name" == \#* ]] && continue
   [[ "$kind" == own* ]] && continue
+  if [[ ${#SELECTED[@]} -eq 0 ]] && held_since=$(awk -F'\t' -v n="$name" '!/^#/ && $1 == n {print $2; exit}' "$HELD_FILE" 2>/dev/null) && [[ -n "$held_since" ]]; then
+    HELD[$name]=$held_since; continue   # held on purpose (scripts/forks-held.tsv): left alone unless named
+  fi
   KIND[$name]=$kind; FORK[$name]=$fork; BRANCH[$name]=$branch; UPSTREAM[$name]=$upstream; UPBRANCH[$name]=$up_branch; SYNC[$name]=$sync
   case "$name" in frappe|erpnext) LATE+=("$name") ;; *) ORDER+=("$name") ;; esac   # the heavy ones last
 done < "$FORKS_FILE"
@@ -241,5 +246,6 @@ done
 
 hdr "summary"
 for f in "${ORDER[@]}"; do printf '  %-18s %s\n' "$f" "${RESULT[$f]:-${R}skipped${Z}}"; done
+for f in "${!HELD[@]}"; do printf '  %-18s %s\n' "$f" "${Y}HELD since ${HELD[$f]} (forks-held.tsv): not synced; name it to force${Z}"; done
 [[ $MODE == dryrun ]] && say "${Y}This was a DRY RUN. Nothing was pushed.${Z}"
 exit $OVERALL_RC

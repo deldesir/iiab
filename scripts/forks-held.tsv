@@ -1,0 +1,5 @@
+# Forks held behind their upstream on purpose, one per line: name, since (date), where the plan is, reason.
+# supply-check reports such a fork as NOTE (held) instead of WARN (behind); sync-forks.sh leaves it alone unless it is
+# named on its command line. A fork leaves this list when it follows its upstream again.
+# name	since	plan	reason
+POSNext	2026-11-30	blueprint F-44	upstream's new major version removed the till-side stock checks the negative-stock rule lives in; the rule is rebuilt on it first
