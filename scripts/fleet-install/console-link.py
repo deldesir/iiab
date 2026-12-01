@@ -2,10 +2,18 @@
 """Give the fleet site's console its key to the task console.
 
 The console's buttons (the fleet_ops app, /fleet on the fleet site) start the same Semaphore
-tasks an operator starts by hand. This makes, or re-keys, one Semaphore user that may RUN the
-Fleet project's tasks and nothing else (role task_runner: no template, key or inventory can be
-written with it), and writes its API token and the task console's address into the fleet
-site's own configuration, where the app reads them (fleet_tasks_url, fleet_tasks_token).
+tasks an operator starts by hand. A web page must not hold the operator's reach, so the page
+gets a project of its own, "Fleet console", holding only the tasks it offers (check, restart,
+pause, resume: the Fleet project's own tasks of the same name, same wrapper), and one user
+that may RUN that project's tasks and nothing else (role task_runner, a member of no other
+project). With that key a rollout or a role run cannot be started, a task cannot be written
+or changed, and (the task console's own rules for a `bash` task, read in its source at
+v2.19.16) neither the script a task runs nor its arguments can be replaced; what a task is
+handed beyond the questions it declares reaches the script as plain arguments it ignores.
+The project's environment marks its tasks as the console's, and the restart wrapper then keeps
+to one machine inside its window. The user's API token and the task console's address go into
+the fleet site's own configuration, where the app reads them (fleet_tasks_url,
+fleet_tasks_token).
 
 Run as root on the hub. Idempotent: each run sets a fresh password that nobody keeps, issues a
 fresh token and expires that user's older ones. Credentials come from /etc/iiab/fleet.conf; no
@@ -21,8 +29,12 @@ from pathlib import Path
 
 CONF = Path(os.environ.get("FLEET_CONF", "/etc/iiab/fleet.conf"))
 BENCH = Path(os.environ.get("BENCH", "/home/frappe/frappe-bench"))
-PROJECT, USER, ROLE = "Fleet", "fleet-console", "task_runner"
+PROJECT, CONSOLE, USER, ROLE = "Fleet", "Fleet console", "fleet-console", "task_runner"
 KEYS = ("fleet_tasks_url", "fleet_tasks_token")
+# What the page may start: these tasks of the Fleet project, each with only the questions the
+# page answers (the restart's "ignore the window" is not one of them).
+TASKS = {"Fleet · check": ("BOX",), "Fleet · reboot": ("BOX",), "Fleet · suspend": ("BOX", "REASON"), "Fleet · resume": ("BOX",)}
+MARK = {"FLEET_FROM_CONSOLE": "1"}                  # read by scripts/fleet-tasks/reboot.sh; a task cannot set or unset it
 
 
 def read_conf(path: Path = CONF) -> dict:
@@ -80,8 +92,58 @@ def ensure_user(admin: Api, password: str) -> int:
     return int(made["id"])
 
 
+def named(api: Api, path: str, name: str) -> dict | None:
+    return next((x for x in api.call("GET", path) or [] if x.get("name") == name), None)
+
+
+def ensure_console_project(admin: Api, fleet_pid: int) -> tuple[int, list[str]]:
+    """The page's own project: the tasks of TASKS, copied from the Fleet project's tasks of the
+    same name, and nothing else. A task found there that is not one of them is removed, and
+    the environment is put back if it was changed. Returns the project's id and what was done."""
+    did = []
+    proj = named(admin, "/projects", CONSOLE)
+    if not proj:
+        proj = admin.call("POST", "/projects", {"name": CONSOLE, "alert": False, "max_parallel_tasks": 1})
+        did.append("project made")
+    pid = int(proj["id"])
+    P = f"/project/{pid}"
+    key = named(admin, f"{P}/keys", "none") or admin.call("POST", f"{P}/keys", {"name": "none", "type": "none", "project_id": pid})
+    theirs = (admin.call("GET", f"/project/{fleet_pid}/repositories") or [{}])[0]
+    repo = named(admin, f"{P}/repositories", "iiab scripts (local)") or admin.call("POST", f"{P}/repositories", {
+        "name": "iiab scripts (local)", "project_id": pid, "git_url": theirs.get("git_url") or "/opt/iiab/iiab", "git_branch": theirs.get("git_branch") or "master", "ssh_key_id": key["id"]})
+    inv = named(admin, f"{P}/inventory", "hub (local)") or admin.call("POST", f"{P}/inventory", {
+        "name": "hub (local)", "project_id": pid, "type": "static", "inventory": "[hub]\nlocalhost ansible_connection=local\n", "ssh_key_id": key["id"]})
+    want = {"name": "console", "project_id": pid, "json": "{}", "env": json.dumps(MARK)}
+    env = named(admin, f"{P}/environment", "console")
+    if not env:
+        env = admin.call("POST", f"{P}/environment", want)
+    elif env.get("env") != want["env"] or (env.get("json") or "{}") != "{}":
+        admin.call("PUT", f"{P}/environment/{env['id']}", {**want, "id": env["id"]})
+        did.append("its environment put back")
+    source = {t["name"]: t for t in admin.call("GET", f"/project/{fleet_pid}/templates") or []}
+    have = {t["name"]: t for t in admin.call("GET", f"{P}/templates") or []}
+    for name, asks in TASKS.items():
+        if name not in source:
+            raise SystemExit(f"the {PROJECT} project has no task called {name}: run semaphore-seed.py first")
+        src = source[name]
+        body = {"project_id": pid, "inventory_id": inv["id"], "repository_id": repo["id"], "environment_id": env["id"], "name": name,
+                "playbook": src["playbook"], "app": src.get("app") or "bash", "type": "", "arguments": "[]", "description": src.get("description") or "",
+                "survey_vars": [v for v in src.get("survey_vars") or [] if v.get("name") in asks],
+                "allow_override_args_in_task": False, "allow_override_branch_in_task": False, "suppress_success_alerts": True}
+        if name in have:
+            admin.call("PUT", f"{P}/templates/{have[name]['id']}", {**body, "id": have[name]["id"]})
+        else:
+            admin.call("POST", f"{P}/templates", body)
+            did.append(f"task added: {name}")
+    for name, t in have.items():
+        if name not in TASKS:
+            admin.call("DELETE", f"{P}/templates/{t['id']}")
+            did.append(f"task removed: {name}")
+    return pid, did
+
+
 def ensure_member(admin: Api, pid: int, uid: int) -> str:
-    """The user in the Fleet project with the right to run its tasks, and no more. Says what it did."""
+    """The user in the page's project with the right to run its tasks, and no more. Says what it did."""
     now = [u for u in admin.call("GET", f"/project/{pid}/users") or [] if int(u.get("id") or 0) == uid]
     if not now:
         admin.call("POST", f"/project/{pid}/users", {"user_id": uid, "role": ROLE})
@@ -141,10 +203,10 @@ def main(argv: list[str]) -> int:
     site_config = BENCH / "sites" / conf["FLEET_SITE_NAME"] / "site_config.json"
     base = conf["SEMAPHORE_URL"].rstrip("/")
     admin = Api(base).login(conf["SEMAPHORE_ADMIN_USER"], conf["SEMAPHORE_ADMIN_PASSWORD"])
-    found = [p for p in admin.call("GET", "/projects") or [] if p.get("name") == PROJECT]
-    if not found:
+    fleet = named(admin, "/projects", PROJECT)
+    if not fleet:
         raise SystemExit(f"the task console has no {PROJECT} project: run semaphore-seed.py first")
-    pid = int(found[0]["id"])
+    fleet_pid = int(fleet["id"])
     password = secrets.token_urlsafe(32)                # set on the user, used once below, kept nowhere
     uid = ensure_user(admin, password)
     me = Api(base).login(USER, password)
@@ -153,17 +215,27 @@ def main(argv: list[str]) -> int:
         write_site_keys(site_config, None)
         print(f"the console's key is taken away: {n} token(s) expired, the two settings removed from {site_config.parent.name}")
         return 0
-    print(f"the task console's user {USER}: in the {PROJECT} project, {ensure_member(admin, pid, uid)}, as {ROLE}")
+    pid, did = ensure_console_project(admin, fleet_pid)
+    print(f"the page's own project, {CONSOLE}: {len(TASKS)} tasks" + (" (" + "; ".join(did) + ")" if did else ", as it was"))
+    print(f"the task console's user {USER}: in that project, {ensure_member(admin, pid, uid)}, as {ROLE}")
+    for other in admin.call("GET", "/projects") or []:      # a member of nothing else: the Fleet project's rollouts and role runs are not the page's
+        if int(other["id"]) != pid and any(int(u.get("id") or 0) == uid for u in admin.call("GET", f"/project/{other['id']}/users") or []):
+            admin.call("DELETE", f"/project/{other['id']}/users/{uid}")
+            print(f"taken out of the {other.get('name')} project")
     token = (me.call("POST", "/user/tokens", {}) or {}).get("id")
     if not token:
         raise SystemExit("the task console gave no token")
     old = expire_tokens(me, keep=token)
-    seen = Api(base, token).call("GET", f"/project/{pid}/templates") or []
-    if not seen:
-        raise SystemExit("the new key sees no task: nothing was written to the site")
+    with_key = Api(base, token)
+    sees = sorted(p.get("name") for p in with_key.call("GET", "/projects") or [])
+    tasks = sorted(t.get("name") for t in with_key.call("GET", f"/project/{pid}/templates") or [])
+    if sees != [CONSOLE] or tasks != sorted(TASKS):
+        expire_tokens(me)
+        raise SystemExit(f"the new key does not see exactly the page's project and its {len(TASKS)} tasks (it sees {len(sees)} project(s), {len(tasks)} task(s)): "
+                         "it was expired and nothing was written to the site")
     url = nearest(base)
     write_site_keys(site_config, {"fleet_tasks_url": url, "fleet_tasks_token": token})
-    print(f"a fresh key is in {site_config.parent.name}'s settings ({old} older one(s) expired); it sees {len(seen)} tasks; "
+    print(f"a fresh key is in {site_config.parent.name}'s settings ({old} older one(s) expired); it sees that project and its {len(tasks)} tasks, nothing else; "
           f"the site calls the task console {'on this machine' if '127.0.0.1' in url else 'at its configured address'}")
     return 0
 

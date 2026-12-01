@@ -1,6 +1,6 @@
 """console-link.py: the fleet site's key to the task console. Run here against a pretend task
-console: who the key belongs to, what it may do, what is written into the site's settings and
-what is not printed."""
+console: the page's own project of four tasks, who the key belongs to, what it can see, what
+is written into the site's settings and what is not printed."""
 import importlib.util
 import json
 import os
@@ -13,15 +13,34 @@ SCRIPT = Path(__file__).resolve().parents[1] / "fleet-install" / "console-link.p
 spec = importlib.util.spec_from_file_location("console_link", SCRIPT)
 link = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(link)
+_read_conf = link.read_conf
+MARKED = '{"FLEET_FROM_CONSOLE": "1"}'
+
+
+def asks(name):
+    return {"name": name, "title": name, "type": "", "target": "env"}
 
 
 class World:
-    """A pretend task console shared by every conversation with it."""
+    """A pretend task console shared by every conversation with it: projects with what they
+    hold, users, who is a member of what, tokens."""
 
     def __init__(self):
         self.users = [{"id": 1, "username": "fleet", "admin": True}]
-        self.members = [{"id": 1, "username": "fleet", "role": "owner"}]
-        self.passwords, self.tokens, self.calls, self.projects = {"fleet": "admin-secret"}, [], [], [{"id": 7, "name": "Fleet"}]
+        self.passwords, self.tokens, self.next, self.leak = {"fleet": "admin-secret"}, [], 100, False
+        tasks = [("Fleet · check", "check.sh", ["BOX"]), ("Fleet · reboot", "reboot.sh", ["BOX", "NOW"]), ("Fleet · suspend", "suspend.sh", ["BOX", "REASON"]),
+                 ("Fleet · resume", "resume.sh", ["BOX"]), ("Fleet · upgrade", "upgrade.sh", ["BOX", "RELEASE", "NOW"]), ("IIAB · run role", "runrole.sh", ["BOX", "ROLE"])]
+        self.projects = {7: {"name": "Fleet", "members": {1: "owner"}, "keys": [], "inventory": [], "environment": [],
+                             "repositories": [{"id": 1, "name": "iiab scripts (local)", "git_url": "/srv/scripts", "git_branch": "master"}],
+                             "templates": [{"id": 10 + i, "name": n, "playbook": f"scripts/fleet-tasks/{s}", "app": "bash", "description": n, "survey_vars": [asks(v) for v in vs]}
+                                           for i, (n, s, vs) in enumerate(tasks)]}}
+
+    def new_id(self):
+        self.next += 1
+        return self.next
+
+    def console(self):
+        return next(p for p in self.projects.values() if p["name"] == "Fleet console")
 
     def api(self, base, token=None):
         world = self
@@ -36,41 +55,70 @@ class World:
                 self.who = user
                 return self
 
+            def me(self):
+                if self.token is None:
+                    return self.who
+                owner = next((t["user"] for t in world.tokens if t["id"] == self.token and not t["expired"]), None)
+                assert owner, "an expired or unknown token was used"
+                return owner
+
             def call(self, method, path, body=None, ok=()):
-                world.calls.append((method, path, self.who or "token"))
-                if self.token is not None:
-                    owner = next((t["user"] for t in world.tokens if t["id"] == self.token and not t["expired"]), None)
-                    assert owner, "an expired or unknown token was used"
-                    return [{"id": 11, "name": "Fleet · check"}, {"id": 12, "name": "Fleet · reboot"}] if path.endswith("/templates") else None
+                who = self.me()
+                uid = next(u["id"] for u in world.users if u["username"] == who)
+                admin = next(u["admin"] for u in world.users if u["username"] == who)
+                parts = path.strip("/").split("/")
                 if (method, path) == ("GET", "/users"):
-                    return world.users
-                if (method, path) == ("GET", "/projects"):
-                    return world.projects
+                    return [dict(u) for u in world.users]
                 if (method, path) == ("POST", "/users"):
-                    assert body["admin"] is False and body["username"] == "fleet-console"
+                    assert admin and body["admin"] is False and body["username"] == "fleet-console"
                     world.users.append({"id": 2, "username": body["username"], "admin": False})
                     world.passwords[body["username"]] = body["password"]
                     return {"id": 2}
                 if method == "PUT" and path.endswith("/password"):
                     world.passwords["fleet-console"] = body["password"]
                     return None
-                if (method, path) == ("GET", "/project/7/users"):
-                    return world.members
-                if (method, path) == ("POST", "/project/7/users"):
-                    world.members.append({"id": body["user_id"], "username": "fleet-console", "role": body["role"]})
-                    return None
-                if method == "PUT" and path == "/project/7/users/2":
-                    next(m for m in world.members if m["id"] == 2)["role"] = body["role"]
-                    return None
+                if (method, path) == ("GET", "/projects"):
+                    return [{"id": pid, "name": p["name"]} for pid, p in world.projects.items() if admin or uid in p["members"] or world.leak]
+                if (method, path) == ("POST", "/projects"):
+                    assert admin
+                    pid = world.new_id()
+                    world.projects[pid] = {"name": body["name"], "members": {uid: "owner"}, "keys": [], "inventory": [], "environment": [], "repositories": [], "templates": []}
+                    return {"id": pid, "name": body["name"]}
                 if (method, path) == ("GET", "/user/tokens"):
-                    return [{"id": t["id"], "expired": t["expired"]} for t in world.tokens if t["user"] == self.who]
+                    return [{"id": t["id"], "expired": t["expired"]} for t in world.tokens if t["user"] == who]
                 if (method, path) == ("POST", "/user/tokens"):
-                    world.tokens.append({"id": f"token-{len(world.tokens) + 1}", "user": self.who, "expired": False})
+                    world.tokens.append({"id": f"token-{len(world.tokens) + 1}", "user": who, "expired": False})
                     return {"id": world.tokens[-1]["id"]}
                 if method == "DELETE" and path.startswith("/user/tokens/"):
-                    next(t for t in world.tokens if t["id"] == path.rsplit("/", 1)[1])["expired"] = True
+                    next(t for t in world.tokens if t["id"] == parts[-1])["expired"] = True
                     return None
-                raise AssertionError((method, path))
+                assert parts[0] == "project", (method, path)
+                proj = world.projects[int(parts[1])]
+                assert admin or uid in proj["members"], f"{who} has no business in {proj['name']}"
+                kind = parts[2]
+                if kind == "users":
+                    if method == "GET":
+                        return [{"id": u, "role": r} for u, r in proj["members"].items()]
+                    assert admin
+                    if method == "POST":
+                        proj["members"][body["user_id"]] = body["role"]
+                    elif method == "PUT":
+                        proj["members"][int(parts[3])] = body["role"]
+                    elif method == "DELETE":
+                        proj["members"].pop(int(parts[3]))
+                    return None
+                if method == "GET":
+                    return [dict(x) for x in proj[kind]]
+                assert admin, f"{who} may not write {kind}"
+                if method == "POST":
+                    proj[kind].append({**body, "id": world.new_id()})
+                    return dict(proj[kind][-1])
+                item = next(x for x in proj[kind] if x["id"] == int(parts[3]))
+                if method == "PUT":
+                    item.update(body)
+                elif method == "DELETE":
+                    proj[kind].remove(item)
+                return None
         return Talk()
 
 
@@ -83,49 +131,70 @@ def hub(tmp_path, monkeypatch):
     site.mkdir(parents=True)
     (site / "site_config.json").write_text(json.dumps({"db_name": "x", "db_password": "db-secret", "developer_mode": 0}))
     os.chmod(site / "site_config.json", 0o640)
-    monkeypatch.setattr(link, "CONF", conf)
     monkeypatch.setattr(link, "BENCH", tmp_path / "bench")
     monkeypatch.setattr(link, "Api", world.api)
-    monkeypatch.setattr(link, "read_conf", lambda: link.__dict__["_read"](conf))
+    monkeypatch.setattr(link, "read_conf", lambda: _read_conf(conf))
     monkeypatch.setattr(link, "nearest", lambda base: "http://127.0.0.1:3002")
     world.site = site / "site_config.json"
     return world
 
 
-link._read = link.read_conf
-
-
-def test_the_console_gets_a_key_that_may_run_tasks_and_nothing_else(hub, capsys):
+def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothing_else(hub, capsys):
     assert link.main([]) == 0
     out = capsys.readouterr().out
     conf = json.loads(hub.site.read_text())
     assert conf == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0, "fleet_tasks_url": "http://127.0.0.1:3002", "fleet_tasks_token": "token-1"}
     assert stat.S_IMODE(hub.site.stat().st_mode) == 0o640 and not list(hub.site.parent.glob("*.tmp"))        # same mode, nothing left beside it
-    assert hub.users[1] == {"id": 2, "username": "fleet-console", "admin": False} and hub.members[1]["role"] == "task_runner"
-    assert "added, as task_runner" in out and "it sees 2 tasks" in out and "on this machine" in out
+    mine = hub.console()
+    assert sorted(t["name"] for t in mine["templates"]) == ["Fleet · check", "Fleet · reboot", "Fleet · resume", "Fleet · suspend"]      # no rollout, no role run
+    asked = {t["name"]: [v["name"] for v in t["survey_vars"]] for t in mine["templates"]}
+    assert asked == {"Fleet · check": ["BOX"], "Fleet · reboot": ["BOX"], "Fleet · suspend": ["BOX", "REASON"], "Fleet · resume": ["BOX"]}   # "ignore the window" is not asked
+    assert all(t["playbook"].startswith("scripts/fleet-tasks/") and t["allow_override_args_in_task"] is False and t["arguments"] == "[]" for t in mine["templates"])
+    assert mine["environment"][0]["env"] == MARKED and mine["repositories"][0]["git_url"] == "/srv/scripts"
+    assert hub.users[1] == {"id": 2, "username": "fleet-console", "admin": False} and mine["members"][2] == "task_runner" and 2 not in hub.projects[7]["members"]
+    assert "project made" in out and "added, as task_runner" in out and "it sees that project and its 4 tasks, nothing else" in out and "on this machine" in out
     for secret in ("token-1", "admin-secret", "db-secret", hub.passwords["fleet-console"]):
         assert secret not in out                                                                             # nothing secret is printed
     assert not any(t["user"] == "fleet" for t in hub.tokens)                                                 # and no key of the administrator's is left behind
     first_password = hub.passwords["fleet-console"]
-    assert link.main([]) == 0                                                                                # again: a fresh key, the old one dead
+    assert link.main([]) == 0                                                                                # again: a fresh key, the old one dead, nothing made twice
     out = capsys.readouterr().out
     assert json.loads(hub.site.read_text())["fleet_tasks_token"] == "token-2" and [t["expired"] for t in hub.tokens] == [True, False]
-    assert hub.passwords["fleet-console"] != first_password and "already there" in out and "(1 older one(s) expired)" in out and len(hub.users) == 2
-    hub.members[1]["role"] = "owner"                                                                         # someone widened it by hand
-    assert link.main([]) == 0 and hub.members[1]["role"] == "task_runner" and "brought back from owner" in capsys.readouterr().out
+    assert hub.passwords["fleet-console"] != first_password and "as it was" in out and "already there" in out and "(1 older one(s) expired)" in out
+    assert len(hub.users) == 2 and len(hub.projects) == 2 and len(mine["templates"]) == 4 and len(mine["repositories"]) == 1
+    # whatever was widened by hand is put back
+    mine["members"][2] = "owner"
+    hub.projects[7]["members"][2] = "task_runner"
+    mine["templates"].append({"id": 999, "name": "Fleet · upgrade", "playbook": "scripts/fleet-tasks/upgrade.sh", "survey_vars": []})
+    mine["environment"][0]["env"] = "{}"
+    next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")["survey_vars"].append(asks("NOW"))
+    assert link.main([]) == 0
+    out = capsys.readouterr().out
+    assert mine["members"][2] == "task_runner" and 2 not in hub.projects[7]["members"] and "brought back from owner" in out and "taken out of the Fleet project" in out
+    assert "task removed: Fleet · upgrade" in out and "its environment put back" in out and len(mine["templates"]) == 4 and mine["environment"][0]["env"] == MARKED
+    assert [v["name"] for v in next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")["survey_vars"]] == ["BOX"]
     assert link.main(["--off"]) == 0
     assert all(t["expired"] for t in hub.tokens) and json.loads(hub.site.read_text()) == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0}
     assert "taken away" in capsys.readouterr().out
 
 
 def test_it_refuses_rather_than_hand_a_wide_key_to_a_web_page(hub, capsys):
-    hub.users.append({"id": 2, "username": "fleet-console", "admin": True})
     before = hub.site.read_text()
+    hub.users.append({"id": 2, "username": "fleet-console", "admin": True})
     with pytest.raises(SystemExit, match="is an administrator"):
         link.main([])
     assert hub.site.read_text() == before and not hub.tokens
     hub.users.pop()
-    hub.projects.clear()
+    hub.leak = True                                          # a task console that shows this user more than its own project, whatever was asked of it
+    with pytest.raises(SystemExit, match="does not see exactly the page's project"):
+        link.main([])
+    assert hub.site.read_text() == before and hub.tokens and all(t["expired"] for t in hub.tokens)          # the key was made, found too wide, killed, and never written
+    hub.leak = False
+    hub.projects[7]["templates"] = [t for t in hub.projects[7]["templates"] if t["name"] != "Fleet · resume"]
+    with pytest.raises(SystemExit, match="has no task called Fleet · resume"):
+        link.main([])
+    assert hub.site.read_text() == before
+    hub.projects[7]["name"] = "Something else"
     with pytest.raises(SystemExit, match="no Fleet project"):
         link.main([])
     assert hub.site.read_text() == before

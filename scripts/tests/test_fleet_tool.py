@@ -465,6 +465,26 @@ def test_rollout_skips_a_frozen_box_and_reboot_refuses_it(scratch, fake, capsys,
     assert not [c for c in fake.calls if c[0] == "run_on"]
 
 
+def test_a_box_is_not_rebooted_under_a_release_run(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade, "in_window", lambda b: True)
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    fake.hosts["shop.example.test"]["run"]["bench-release.lock"] = (0, "lock-held\n")        # the upgrade's lock is taken on the box
+    for args in (["reboot", "shop"], ["reboot", "shop", "--now"]):
+        assert cli.main(args) == 1
+        assert "a release run is in progress on box-002 shop: not rebooted" in capsys.readouterr().out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "systemctl reboot" in c[2]]
+    assert "reboot box-002" not in ((scratch / "state" / "actions.log").read_text() if (scratch / "state" / "actions.log").exists() else "")
+    hotel = fake.hosts["hotel-tailnet.example.test"]["run"]
+    hotel["bench-release.lock"] = (0, "lock-held\n")                                           # pausing and resuming restart the web service the run has stopped
+    for args in (["suspend", "hotel", "--reason", "late"], ["resume", "hotel"]):
+        assert cli.main(args) == 1 and "a release run is in progress on this box: nothing was changed" in capsys.readouterr().out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "set-maintenance-mode" in c[2]] and _box(config.load_inventory(), "box-003")["status"] == "active"
+    fake.hosts["shop.example.test"]["run"]["bench-release.lock"] = (0, "lock-free\n")
+    fake.hosts["shop.example.test"]["run"]["systemctl reboot"] = (0, "")
+    assert cli.main(["reboot", "shop"]) == 0 and "back after" in capsys.readouterr().out
+    assert [c for c in fake.calls if c[0] == "run_on" and "systemctl reboot" in c[2]]
+
+
 def test_the_agent_honours_its_freeze_windows():
     import datetime as dt
     agent = _agent()

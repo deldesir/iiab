@@ -44,3 +44,10 @@ def test_what_each_wrapper_runs_for_a_plain_id(tmp_path):
     assert run(tmp_path, "runrole.sh", BOX="box-004", ROLE="--tags") == (2, None)
     for script in ("reboot.sh", "suspend.sh", "resume.sh"):
         assert run(tmp_path, script) == (2, None)                                            # no id at all
+
+
+def test_the_console_restarts_one_machine_and_always_inside_its_window(tmp_path):
+    fleet = ["-n", "/usr/local/sbin/fleet"]
+    assert run(tmp_path, "reboot.sh", BOX="box-004", NOW="yes", FLEET_FROM_CONSOLE="1") == (0, [*fleet, "reboot", "box-004"])     # the window is not the page's to set aside
+    assert run(tmp_path, "reboot.sh", BOX="all", FLEET_FROM_CONSOLE="1") == (2, None)
+    assert run(tmp_path, "reboot.sh", BOX="all", FLEET_FROM_CONSOLE="0") == (0, [*fleet, "reboot", "--all"])                      # an operator at the task console keeps both

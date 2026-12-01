@@ -8,7 +8,7 @@ import sys
 from .checks import judge_receivables
 from .config import OFFBOARD_DIR, label, log_action, save_inventory, select_boxes
 from .site import push, site_get
-from .transport import bench, rsync, run_on
+from .transport import bench, release_run_on, rsync, run_on
 
 
 def set_status(inv: dict, box: dict, status: str) -> None:
@@ -34,12 +34,18 @@ def maintenance_reload(box: dict) -> str:
     return "{ " + bench(box, f"--site {box['site']} clear-cache") + " >/dev/null; systemctl restart frappe-bench-frappe-web.service; }"
 
 
+# Pausing and resuming restart the web service; a release run has stopped it on purpose.
+BUSY = "a release run is in progress on this box: nothing was changed. Ask again when it has ended"
+
+
 def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> tuple[bool, str]:
     """Maintenance page on, status suspended. cause='unpaid' marks an automatic suspension so a payment can lift it."""
     if box["owner"] == "self":
         return False, "refusing to suspend one of our own boxes"
     if box["mode"] == "push":
         return False, "an offline box cannot be suspended from the hub (the agent does not apply status yet)"
+    if release_run_on(box):
+        return False, BUSY
     # All or nothing: a flag left on behind a failed restart would sit under status "active",
     # which nothing lifts afterwards. It is taken back, unless it was already on before this
     # command (the lease's last step, an operator's own), which is not this command's to undo.
@@ -58,6 +64,8 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
 
 
 def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
+    if release_run_on(box):
+        return False, BUSY
     rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))
     if rc != 0:
         return False, out[-300:]
