@@ -135,7 +135,7 @@
     user: "{{ ai_gateway_user }}"
   become: true
 
-- name: Install pipeline maintenance scripts (tools.yml: also on every later pass and on update)
+- name: Install pipeline maintenance scripts (tools.yml, also run on every later pass and on update)
   ansible.builtin.include_tasks: tools.yml
 
 # TOTP-gated root window for the chat assistant (hermes-elevate).
