@@ -20,8 +20,7 @@
 # the release: a pin left behind is what the next ai-update installs.
 #
 # Toolchain: go.mod's `go` directive names one release (go 1.27.0) and
-# GOTOOLCHAIN=auto builds with exactly that, missing every patch release since
-# (the 2026-11 binaries carried 14 standard-library CVEs fixed in go1.27.2).
+# GOTOOLCHAIN=auto builds with exactly that, missing every patch release since.
 # The script asks go.dev for the newest patch release of that minor and builds
 # with it, downloaded on first use; --toolchain names one instead, for an
 # offline box or a deliberate choice. The release notes record the toolchain.
@@ -31,25 +30,24 @@
 # toolchain is behind: the build fails. Findings in modules are listed with
 # their fixed versions — fork-local `go get` bumps on a branch, or upstream's
 # next sync — and fail the build only with --strict. --no-vulncheck skips the
-# gate (offline builds); the release notes say so.
+# gate (offline builds); the build's output says so.
 #
 # Build: CGO_ENABLED=0, -trimpath, stripped, linux amd64 + arm64. courier and
 # mailroom get -X main.version/main.date (their cmd/<app>/main.go declares both);
 # wuzapi builds from the repo root and has no such variables. One package
 # compiles at a time (GO_BUILD_JOBS, default 1) with a tight collector (GOGC):
 # the pipeline box runs the whole stack and has little memory to spare, and
-# mailroom's elasticsearch client alone takes ~2 GB to compile; three of those in
-# parallel got the compiler OOM-killed (2026-11-07). Each binary is
+# mailroom's elasticsearch client alone takes ~2 GB to compile. Each binary is
 # gzipped (gzip -kf keeps the raw one: install-release-binary.sh prefers the .gz
 # and falls back to the raw asset) and SHA256SUMS covers all four: 5 assets.
 #
 # Publish: a draft release is created first, then assets are uploaded ONE AT A
-# TIME. A multi-asset `gh release create` once failed mid-upload and gh deleted
-# its own draft, taking the notes with it. The draft is only flipped to a real,
+# TIME. A multi-asset `gh release create` that fails mid-upload deletes its own
+# draft, and the notes with it. The draft is only flipped to a real,
 # "latest" release once all 5 assets are verified present.
 set -euo pipefail
 
-usage() { sed -n '2,45p' "$0" >&2; exit 2; }
+usage() { sed -n '2,43p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 APP=$1; TAG=$2; shift 2
 PUBLISH=0; REPO_DIR=""; TOOLCHAIN=""; STRICT=0; VULNCHECK=1
@@ -161,8 +159,9 @@ REPO=$FORK_OWNER/$APP
 NOTES=${NOTES_FILE:-}
 if [ -z "$NOTES" ]; then
   NOTES=$OUT_DIR/RELEASE-NOTES.md
-  printf '%s %s\n\nBuilt from `main` at %s with %s. Linux amd64 + arm64, static, stripped.\n\n%s\n' \
-    "$APP" "$TAG" "$HEAD_SHA" "$GO_VERSION" "$VULN_NOTE" > "$NOTES"
+  # what the release is and how it was built; the vulnerability check's result stays in the build's output
+  printf '%s %s\n\nBuilt from `main` at %s with %s. Linux amd64 + arm64, static, stripped.\n' \
+    "$APP" "$TAG" "$HEAD_SHA" "$GO_VERSION" > "$NOTES"
 fi
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   echo "release $TAG already exists on $REPO; uploading assets with --clobber"
