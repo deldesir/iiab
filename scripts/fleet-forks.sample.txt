@@ -28,6 +28,7 @@ deldesir/wuzapi
 deldesir/gateway
 deldesir/rivebot
 deldesir/mempalace
+deldesir/rivescript-python
 deldesir/hermes-agent
 deldesir/email-bridge
 deldesir/organized-app
