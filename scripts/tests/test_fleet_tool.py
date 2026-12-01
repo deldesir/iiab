@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -978,6 +979,41 @@ def test_runrole_refreshes_the_checkout_before_the_run(scratch, fake, capsys, mo
     run["git fetch -q origin master"] = (1, "IIAB-BRANCH feature-x")
     with pytest.raises(SystemExit, match="IIAB-BRANCH feature-x"):
         cli.main(["runrole", "shop", "wuzapi"])
+
+
+def test_runrole_takes_a_file_of_variables_for_one_run(scratch, fake, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    run = fake.hosts["shop.example.test"]["run"]
+    run["git fetch -q origin master"] = (0, "IIAB-OK abc1234")
+    run["systemd-run"] = (0, "")
+    run["wc -l <"] = (0, "2\ninactive")
+    run["sed -n '1,2p'"] = (0, "PLAY RECAP\nfailed=0 unreachable=0")
+    run["tail -n 25"] = (0, "ok=3 changed=0 unreachable=0 failed=0")
+    f = tmp_path / "move.yml"
+    f.write_text("ai_update_accept_migrations: true\nai_update_skip: [ai-gateway, rivebot]\n")
+    assert cli.main(["runrole", "shop", "ai-update", "--vars", str(f)]) == 0
+    copied = [c for c in fake.calls if c[0] == "scp_to" and c[1] == "box-002"]
+    assert len(copied) == 1 and copied[0][3].startswith("/root/fleet-runrole-vars-") and copied[0][4] == "0600"
+    kept = Path(copied[0][2])
+    assert kept.parent == config.STATE and oct(kept.stat().st_mode)[-3:] == "600"                 # the hub keeps the file, private
+    assert json.loads(kept.read_text()) == {"ai_update_accept_migrations": True, "ai_update_skip": ["ai-gateway", "rivebot"]}
+    started = next(c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-002" and "systemd-run" in c[2])
+    assert "run-one-role.yml" in started and '"role_to_run":"ai-update"' in started
+    assert '"skip_role_on_error":false' in started and f"--extra-vars @{copied[0][3]}" in started
+    assert "vars=ai_update_accept_migrations,ai_update_skip" in (config.STATE / "actions.log").read_text()
+    out = capsys.readouterr().out
+    assert "variables for this run: ai_update_accept_migrations, ai_update_skip" in out
+    # a file the tool refuses never reaches the box, and is refused before the checkout is touched
+    fake.calls.clear()
+    for text, why in (("- a\n- b\n", "must hold a mapping"), ("role_to_run: x\n", "is set by the tool"), ("Bad-Name: 1\n", "not a variable name")):
+        f.write_text(text)
+        with pytest.raises(SystemExit, match=why):
+            cli.main(["runrole", "shop", "ai-update", "--vars", str(f)])
+    assert not [c for c in fake.calls if c[1] == "box-002"]
+    # the tags form sets skip_role_on_error false too, as the box's own runrole does
+    assert cli.main(["runrole", "shop", "wuzapi", "--tags", "install"]) == 0
+    started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-002" and "systemd-run" in c[2]][-1]
+    assert '"skip_role_on_error":false' in started and "--tags install" in started and "--extra-vars @" not in started
 
 
 def test_check_warns_when_a_listed_service_has_no_app_on_the_bench(scratch, fake):
