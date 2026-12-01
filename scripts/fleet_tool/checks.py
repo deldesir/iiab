@@ -226,7 +226,10 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
         if p["code"] == p["expect"]:
             continue
         if suspended and p["code"] == "503":
-            f("INFO", "suspended", f"{p['url']} answers 503 (suspended)")
+            # A pause is read-only: a paused box keeps answering. One that answers 503 is shut,
+            # which is not what a pause is meant to be (and is what a change of Frappe's default
+            # for reads under maintenance mode would look like after a sync).
+            f("WARN", "suspended", f"{p['url']} answers 503 while paused: a paused box is meant to stay readable ({p['service']})")
             continue
         f("CRIT" if p["critical"] else "WARN", "http", f"HTTP {p['code']} on {p['url']} ({p['service']})")
     if box["connectivity"] == "public" and "tls_days_left" in raw:

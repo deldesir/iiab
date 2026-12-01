@@ -115,6 +115,15 @@ def test_evaluate_levels(scratch):
     r = checks.evaluate(box, dict(ok, probes=[dict(ok["probes"][0], code="502")]), inv, cat)
     assert r["status"] == "CRIT" and "HTTP 502" in r["problems"][0]
 
+    # a pause is read-only: a paused box keeps answering, and one that answers 503 is shut, which is worth a line
+    paused = dict(box, status="suspended")
+    r = checks.evaluate(paused, ok, inv, cat)
+    assert not [x for x in r["findings"] if x["code"] == "suspended"]
+    r = checks.evaluate(paused, dict(ok, probes=[dict(ok["probes"][0], code="503")]), inv, cat)
+    shut = [x for x in r["findings"] if x["code"] == "suspended"]
+    assert shut == [{"level": "WARN", "code": "suspended", "message": "https://shop.example.test/erp/api/method/ping answers 503 while paused: a paused box is meant to stay readable (erp)"}]
+    assert not [x for x in r["findings"] if x["code"] == "http"]
+
 
 def test_evaluate_stale_report_and_night_audit(scratch):
     inv = config.load_inventory()
@@ -348,7 +357,9 @@ def test_suspend_and_resume_flip_the_maintenance_page_and_the_status(scratch, fa
     run["set-maintenance-mode on"] = (0, "")
     run["set-maintenance-mode off"] = (0, "")
     assert cli.main(["suspend", "shop", "--reason", "unpaid"]) == 0
-    assert "suspended (maintenance page on)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "box-002 shop paused: read-only, nothing can be saved and nobody new can sign in. Reason: unpaid" in out
+    assert "still opens for whoever is signed in; saving anything, and signing in, are refused" in out and "maintenance page" not in out
     box = _box(config.load_inventory(), "box-002")
     assert box["status"] == "suspended" and "suspended_for" not in box
     cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "set-maintenance-mode on" in c[2])
@@ -378,7 +389,7 @@ def test_dunning_moves_a_box_through_grace_suspension_and_back(scratch, fake):
     assert lines == ["box-002 shop: 20 d past due, grace 14 d over -> would suspend (fleet dunning --apply)"]
     assert _box(inv, "box-002")["status"] == "grace" and not fake.calls
     lines = lifecycle.apply_dunning(inv, {"box-002": {"overdue_days": 20}}, apply=True)
-    assert lines == ["box-002 shop: box-002 shop suspended (maintenance page on). Reason: unpaid 20 d past due, grace 14 d"]
+    assert lines == ["box-002 shop: box-002 shop paused: read-only, nothing can be saved and nobody new can sign in. Reason: unpaid 20 d past due, grace 14 d"]
     box = _box(inv, "box-002")
     assert box["status"] == "suspended" and box["suspended_for"] == "unpaid"
     assert lifecycle.apply_dunning(inv, {"box-002": {"overdue_days": 0}}, apply=True) == ["box-002 shop: paid -> box-002 shop resumed"]

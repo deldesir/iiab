@@ -1,5 +1,5 @@
 #!/bin/bash
-# Semaphore task wrapper: maintenance page off for BOX
+# Semaphore task wrapper: lift the pause of BOX
 # Survey variables arrive as environment variables (target "env"); the command runs as root
 # through the sudoers rule for the semaphore user (fleet and fleet-kuma-seed only).
 set -uo pipefail
