@@ -13,8 +13,7 @@ def call(method, path, body=None, raw=False):
     with urllib.request.urlopen(req, timeout=60) as r:
         if r.headers.get("Set-Cookie"): cookie = r.headers["Set-Cookie"].split(";")[0]
         d = r.read(); return (json.loads(d) if d else None) if not raw else d
-call("POST", "/auth/login", {"auth": conf["SEMAPHORE_ADMIN_USER"], "password": conf["SEMAPHORE_ADMIN_PASSWORD"]}, raw=True)
-token = call("POST", "/user/tokens", {})["id"]
+call("POST", "/auth/login", {"auth": conf["SEMAPHORE_ADMIN_USER"], "password": conf["SEMAPHORE_ADMIN_PASSWORD"]}, raw=True)   # works in the sign-in session: no API token is created
 pid = next(p["id"] for p in call("GET", "/projects") if p["name"] == "Fleet")
 tpl = next(t for t in call("GET", f"/project/{pid}/templates") if t["name"] == name)
 task = call("POST", f"/project/{pid}/tasks", {"template_id": tpl["id"], "project_id": pid, "environment": json.dumps(env), "params": {}})
