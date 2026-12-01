@@ -43,8 +43,6 @@ accept id, alias or host; output shows "id alias".
   fleet rename ID [NEW_ID] [--alias A]    rename everywhere: inventory, history, vars copy, fleet
                                           site record, monitors (+ push token)
   fleet hostname ID [--now]               set the box's OS (and tailnet) hostname to its id
-  fleet authorize-key FILE [ID...|--all] [--check]   add a public key to root's authorized_keys on
-                                          boxes (a new hub's key); --check only reports
   fleet keys [status [ID...]]             who can sign in as root on each box, against the list in
                                           the inventory (root_keys): named, NOT ON THE LIST, MISSING
   fleet keys trust NAME FILE.pub [--box ID]   put a public key on the list, for every box or one
@@ -63,11 +61,11 @@ import argparse
 
 from .checks import cmd_check, cmd_digest, cmd_list, cmd_status, cmd_tailnet
 from .config import MUTATING, acquire_lock, load_inventory
-from .deploy import cmd_agent_token, cmd_authorize_key, cmd_deploy_agent, cmd_deploy_watchdog, cmd_hostname, cmd_vars
+from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_deploy_watchdog, cmd_hostname, cmd_vars
 from .identity import cmd_onboard, cmd_rename
 from .lifecycle import cmd_dunning, cmd_offboard, cmd_resume, cmd_suspend
 from .assistant import cmd_assistant
-from .keys import cmd_keys
+from .keys import cmd_authorize_key_replaced, cmd_keys
 from .lease import cmd_lease
 from .releases import cmd_manifest
 from .site import cmd_push
@@ -80,7 +78,7 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "upgrade": cmd_upgrade, "suspend": cmd_suspend, "resume": cmd_resume, "offboard": cmd_offboard, "push": cmd_push,
             "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent, "deploy-watchdog": cmd_deploy_watchdog,
             "runrole": cmd_runrole, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
-            "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key,
+            "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
             "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys}
 
 
@@ -163,8 +161,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rename", help="rename a box everywhere: inventory, history, vars copy, fleet site, monitors")
     p.add_argument("id"); p.add_argument("new_id", nargs="?"); p.add_argument("--alias")
     p = sub.add_parser("hostname", help="set the box's OS and tailnet hostname to its id"); p.add_argument("id"); p.add_argument("--now", action="store_true")
-    p = sub.add_parser("authorize-key", help="add a public key to root's authorized_keys on boxes; --check only reports")
-    p.add_argument("file"); p.add_argument("ids", nargs="*"); p.add_argument("--all", action="store_true"); p.add_argument("--check", action="store_true")
+    p = sub.add_parser("authorize-key", help="replaced by `fleet keys trust` and `fleet keys apply`")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("keys", help="who can sign in as root on each box, against the list in the inventory: status, trust, apply")
     ps = p.add_subparsers(dest="action", metavar="ACTION")
     c = ps.add_parser("status", help="every key on every box: named, NOT ON THE LIST, or MISSING"); c.add_argument("ids", nargs="*")

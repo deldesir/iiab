@@ -134,6 +134,15 @@ def read_key_file(path: str) -> tuple[str, str]:
     return " ".join(lines[0].split()), fingerprint(lines[0])
 
 
+def cmd_authorize_key_replaced(a, inv):
+    """`fleet authorize-key` added a key to boxes without putting it on the list. One command
+    adds keys now, through the list."""
+    sys.exit("fleet: authorize-key is replaced. Put the key on the list, then on the machines:\n"
+             "  fleet keys trust NAME FILE.pub [--box ID]\n"
+             "  fleet keys apply ID... | --all\n"
+             "`fleet keys` shows what each machine holds.")
+
+
 def cmd_keys(a, inv):
     action = getattr(a, "action", None) or "status"
     if action == "trust":
