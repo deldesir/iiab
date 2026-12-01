@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, TARGETS, frozen, label, load_catalog, paint, parse_conf, select_boxes, state
+from .keys import judge as judge_root_keys
 from .releases import heads_of, manifest_apps, read_manifest
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
 from .state import latest_check, latest_checks, write_check
@@ -67,7 +68,7 @@ def hub_backup_age_hours(host: str) -> float | None:
 
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
-              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease")
+              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys")
 PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": ""}
 
 
@@ -169,6 +170,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     res.update({k: v for k, v in raw.items() if k != "findings"})
     suspended = box["status"] == "suspended"
     judge_lease(raw, f)
+    judge_root_keys(box, raw, inv, f)
     if raw.get("unreachable"):
         f("CRIT", "unreachable", "unreachable: could not read app heads over ssh")
     if raw.get("stale_h") is not None:
