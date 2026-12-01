@@ -1,4 +1,4 @@
-"""What the hub installs on a box: the agent, the watchdog, a key, a hostname; the private copies of each box's local_vars."""
+"""What the hub installs on a box: the agent, a key, a hostname; the private copies of each box's local_vars."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, log_action, read_conf, require_targets, save_inventory, select_boxes, write_private
+from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, log_action, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -53,36 +53,6 @@ def cmd_deploy_agent(a, inv):
         print(f"Check: fleet status  ({label(box)} reports within the hour; its push monitor in Uptime Kuma turns up)")
     return 0 if rc == 0 else 1
 
-
-def cmd_deploy_watchdog(a, inv):
-    box = select_boxes(inv, [a.id], False)[0]
-    if box["role"] == "hub":
-        sys.exit("fleet: the hub watchdog must run on another box")
-    hub = next(b for b in inv["boxes"] if b["role"] == "hub")
-    units = SCRIPTS / "fleet-units"
-    scp_to(box, SCRIPTS / "fleet-hub-watchdog", "/usr/local/sbin/fleet-hub-watchdog")
-    for u in ("fleet-hub-watchdog.service", "fleet-hub-watchdog.timer"):
-        scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    conf = (f"# Hub watchdog (0600). Fill the Contabo API credentials (Customer Control Panel -> API) to let it\n"
-            f"# start the hub when Contabo reports it stopped. Without them it only logs.\n"
-            f"HUB_PING_URL=https://{hub['host']}/erp/api/method/ping\nHUB_PUBLIC_HOST={hub['host']}\nFAIL_THRESHOLD=3\nCOOLDOWN_MIN=30\n"
-            f"CONTABO_CLIENT_ID=\nCONTABO_CLIENT_SECRET=\nCONTABO_API_USER=\nCONTABO_API_PASSWORD=\nCONTABO_INSTANCE_ID=\n")
-    tmp = STATE / f"watchdog-{box['id']}.conf"
-    write_private(tmp, conf)
-    rc, out = run_on(box, "test -f /etc/iiab/fleet-hub-watchdog.conf && echo exists || echo new")
-    if "exists" not in out:
-        scp_to(box, tmp, "/etc/iiab/fleet-hub-watchdog.conf", "0600")
-    tmp.unlink(missing_ok=True)
-    rc, out = run_on(box, "mkdir -p /var/lib/fleet && systemctl daemon-reload && systemctl enable --now fleet-hub-watchdog.timer && /usr/local/sbin/fleet-hub-watchdog --once")
-    print(out[-800:])
-    log_action(f"deploy-watchdog {box['id']} rc={rc}")
-    if rc == 0:
-        inv["hub_watchdog_box"] = box["id"]
-        save_inventory(inv)
-        print(f"inventory: hub_watchdog_box = {box['id']} (the hub's check now reads its log)")
-        print(f"Next:  on {label(box)}, fill /etc/iiab/fleet-hub-watchdog.conf with the Contabo API credentials; it only logs until then\n"
-              f"Check: ssh {box['ssh_user']}@{box['reach']['ssh']} tail -n 5 /var/lib/fleet/hub-watchdog.log")
-    return 0 if rc == 0 else 1
 
 
 def cmd_vars(a, inv):

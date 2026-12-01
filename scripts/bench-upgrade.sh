@@ -237,7 +237,7 @@ done
 step "python + node requirements"
 asf "bench setup requirements" || fail "setup requirements"
 # A box can carry an app the release manifest does not name (the hub's fleet_ops): the
-# requirements step has been seen to drop its editable install from the env. Put back any app
+# requirements step can drop its editable install from the env. Put back any app
 # the env can no longer import before anything runs against it.
 for a in $APPS; do
   asf "env/bin/python -c 'import $a'" >/dev/null 2>&1 && continue
@@ -261,7 +261,7 @@ drop_swap
 
 # A patch can leave a second DB connection open inside the migrate process; its own
 # schema ALTER then waits on that connection's metadata lock, and MariaDB's default
-# lock_wait_timeout is a DAY. Seen when jumping from old code; a rerun is clean because
+# lock_wait_timeout is a DAY. After a large jump a rerun is clean because
 # the patch is already logged. The watchdog ends a migrate stuck like that so the retry runs.
 migrate_once() {
   local site=${1:-$SITE}

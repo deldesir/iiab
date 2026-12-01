@@ -142,7 +142,7 @@ def deliver(box: dict, doc: dict) -> str:
     still read as due tomorrow."""
     if box["mode"] == "push":
         p = _store(box["id"], doc)
-        return f"offline box: hand the lease over on site (door two or three)\n  file: {p}\n  paste line: {handover_line(doc)}"
+        return f"offline box: hand the lease over on site\n  file: {p}\n  paste line: {handover_line(doc)}"
     if box.get("local"):
         try:
             pub = pub_path().read_bytes()               # before anything is written: a lease beside no key would read as invalid

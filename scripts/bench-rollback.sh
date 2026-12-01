@@ -12,7 +12,7 @@
 # whether that database holds tables. It never drops a database without first holding a dump of
 # what is in it. It takes up nothing by itself: a second run after a run that stopped is a new
 # run, asked every question again. When it refuses it changes nothing and lists the runs on
-# record. The design that replaces it is in the blueprint (a release as a transaction).
+# record.
 #
 # It returns to the last run only: an earlier one is put back by a person, by hand. And it
 # restores only a plan a person has read: the plan prints the record's stamp, and the run that

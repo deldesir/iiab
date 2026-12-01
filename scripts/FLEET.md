@@ -34,9 +34,6 @@ and contacts live in the hub's private inventory, never in this repository.
   <id>` installs `fleet-agent`, which reports hourly to the fleet site, feeds the box's
   push monitor and self-upgrades to the current manifest inside its window).
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
-- **Hub watchdog**: `fleet deploy-watchdog <box>` installs `fleet-hub-watchdog` on another
-  box; after 3 failed probes it asks the hosting provider's API for the instance status and
-  sends `start` if stopped (credentials in `/etc/iiab/fleet-hub-watchdog.conf` on that box).
 - **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
 - `bench-upgrade.sh` handles every app in `sites/apps.txt`, follows each app's own

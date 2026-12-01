@@ -186,7 +186,7 @@ def cmd_rollback(a, inv):
 
 def cmd_backup_pull(a, inv):
     """Mirror /library/backups/fleet from the box that runs fleet-backup-mail onto this hub,
-    so the fleet's backups also sit on hardware we own. Keeps what the source keeps."""
+    so the fleet's backups also sit on the hub. Keeps what the source keeps."""
     mail_box = _set_backup_box(inv)      # the returned value, not the name imported from checks (bound to None at import)
     if not mail_box:
         sys.exit("fleet: set backup_mail_box in the inventory to the box running fleet-backup-mail (not this machine)")
