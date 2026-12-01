@@ -4,7 +4,8 @@
 #
 # Usage:
 #   ./runrole ai-update
-#   ./runrole ai-update -e '{"ai_update_skip": ["wuzapi"]}'
+#   With variables (runrole passes none), from the top of the checkout:
+#   ansible-playbook -i ansible_hosts run-one-role.yml --connection=local --extra-vars '{"skip_role_on_error":false,"role_to_run":"ai-update","ai_update_skip":["wuzapi"]}'
 
 - name: Install, then enable or disable the AI stack update
   block:
