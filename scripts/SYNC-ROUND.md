@@ -374,6 +374,27 @@ a release manifest instead; `RESTORE=0` keeps the current database (code-only). 
 - **The gateway's SDK pin follows the engine's.** hermes-agent pins the Anthropic SDK in its own
   `anthropic` extra; the gateway's direct pin had stayed two releases of the engine behind. When the
   hermes pin moves, read that extra and move the gateway's pin in the same lock.
+- **A reader who did not write the merge found what the tests that ran did not.** Told to break
+  the merged trees, with the fork's mode described and nothing else, independent readers found:
+  the fork's own Postgres search still naming a column the web app drops in the same round
+  (every flow start that skips contacts already in a flow would have failed; the suite that could
+  not start carries the two cases that catch it); a workspace on the pipeline box that the new
+  release would have purged for good on its first night; and a converter test failing for its own
+  reason, counted among the tests waiting for the database because thirty-eight failures had been
+  read as thirty-seven and a duplicate. Run that reading on every merge with a conflict or a
+  schema change, before the pull request is called ready, and count failures by cause.
+- **The web app's new release purges a workspace that was only switched off.** The old release
+  never purged an inactive workspace without a release date; the new one dates its deletion from
+  its last change and purges it at the next nightly task. `ai-update` now stops before the
+  migration when such a workspace exists (`rapidpro_purge_inactive_workspaces: true` accepts the
+  purge). Before any jump of the web app, read `orgs_org` and ask the owner about every row that
+  is not plainly live.
+- **For a jump of many releases, everything that writes stops, not only the Go services.** The
+  flow tallies are copied from trigger-kept counts by two migrations, then the triggers and the
+  source table go: a run that moves between the copy and the start of the new message handler is
+  counted by neither, and nothing is left to repair from. Gunicorn, the Celery worker and beat,
+  mailroom, courier and the gateway stop; Postgres and Valkey stay (the two tally migrations read
+  Valkey); migrate; start the new set. `ai-update` does not do this yet (blueprint D-024).
 - **A test that compares the local date with a UTC timestamp fails for part of every day.** The
   staged gateway suite had one failure at half past midnight, none an hour later. Run a failing test
   under `TZ=UTC` before reading it as a regression.
