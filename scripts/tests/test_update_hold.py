@@ -102,6 +102,7 @@ def hold(tmp_path, box, **extra):
   connection: local
   gather_facts: false
   vars:
+    ansible_python_interpreter: "{{{{ ansible_playbook_python }}}}"
     rapidpro_dir: {box}
     rapidpro_version: main
     iiab_admin_user: {getpass.getuser()}
@@ -115,8 +116,11 @@ def hold(tmp_path, box, **extra):
         dest: {out}
         mode: "0600"
 """)
+    # from the scratch folder and without the checkout's own ansible.cfg: the test must not depend on a box's setup
+    cfg = tmp_path / "ansible.cfg"
+    cfg.write_text("[defaults]\n")
     run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], capture_output=True, text=True,
-                         env=dict(os.environ, ANSIBLE_NOCOLOR="1"))
+                         cwd=tmp_path, env=dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_CONFIG=str(cfg)))
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-500:]
     return json.loads(out.read_text())
 
