@@ -41,7 +41,7 @@ COURIER_PKGS=${COURIER_PKGS:-"./handlers/wuzapi/... ./core/models/... ./runtime/
 # Upstream tests that can only mean something with the services on, skipped by name:
 #   - bodies that drive Elasticsearch, DynamoDB or S3 directly (rt.ES.Client, rt.Dynamo.History, rt.S3.Client ...)
 #     rather than through the runtime's gates: TestDeindexContacts, TestPruneContacts,
-#     TestResolveRecipientsIndexesExcludedCreatedContacts, TestDeindex, TestResendClearsPreviousStatus,
+#     TestResolveRecipientsIndexesExcludedCreatedContacts, TestDeindex, TestIndexContactsCurrentFlow, TestResendClearsPreviousStatus,
 #     courier's TestModelsSuite. With the services off they dereference nil and the panic takes the rest of the
 #     package's tests down with it.
 #   - TestGetContactUUIDsForQuery: one case asserts that a contact created after indexing is invisible to an OR
@@ -49,7 +49,7 @@ COURIER_PKGS=${COURIER_PKGS:-"./handlers/wuzapi/... ./core/models/... ./runtime/
 #   - web/msg TestSearch: its snapshot holds the bare events the DynamoDB test helper writes, not the msg_received
 #     and msg_created events the Postgres search returns.
 # The helpers the other tests go through skip or no-op by themselves. Anything else that fails is worth a look.
-MAILROOM_SKIP=${MAILROOM_SKIP:-'^TestDeindexContacts$|^TestPruneContacts$|^TestResolveRecipientsIndexesExcludedCreatedContacts$|^TestDeindex$|^TestGetContactUUIDsForQuery$'}
+MAILROOM_SKIP=${MAILROOM_SKIP:-'^TestDeindexContacts$|^TestPruneContacts$|^TestResolveRecipientsIndexesExcludedCreatedContacts$|^TestDeindex$|^TestIndexContactsCurrentFlow$|^TestGetContactUUIDsForQuery$'}
 MAILROOM_MSG_SKIP=${MAILROOM_MSG_SKIP:-'^TestResendClearsPreviousStatus$|^TestSearch$'}
 COURIER_SKIP=${COURIER_SKIP:-'^TestModelsSuite$'}
 ONLY=${ONLY:-}
