@@ -12,7 +12,7 @@
   become: true
 
 - name: Backup RapidPro database before migration (a failed dump stops the update, migrate never runs without one)
-  ansible.builtin.shell: sudo -u postgres pg_dump -Fc temba > /var/backups/temba-pre-update-$(date +%Y%m%d%H%M).dump
+  ansible.builtin.shell: umask 077 && sudo -u postgres pg_dump -Fc temba > /var/backups/temba-pre-update-$(date +%Y%m%d%H%M).dump
   become: true
   changed_when: true
 
