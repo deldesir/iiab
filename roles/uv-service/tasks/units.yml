@@ -18,7 +18,7 @@
   become: true
   register: uv_service_units
 
-- name: Reload systemd when a unit of {{ svc.name }} changed
+- name: Reload systemd after a changed unit of {{ svc.name }}
   ansible.builtin.systemd:
     daemon_reload: true
   become: true

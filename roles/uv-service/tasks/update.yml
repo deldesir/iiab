@@ -92,7 +92,7 @@
 - name: Install the units of {{ svc.name }}
   ansible.builtin.include_tasks: units.yml
 
-- name: Enable and start the timers of {{ svc.name }} (one added since the install is not yet enabled)
+- name: Enable and start the timers, one added since the install among them, of {{ svc.name }}
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
