@@ -41,6 +41,9 @@ remoteit_install: False
 remoteit_enabled: False
 tailscale_install: True
 tailscale_enabled: True
+# The VPN addresses of the operator's own devices and of the observer; nobody else on the
+# VPN is answered by the web server, which is the door of every console on this machine.
+tailscale_web_admit: []
 squid_install: False
 squid_enabled: False
 gw_squid_whitelist: False

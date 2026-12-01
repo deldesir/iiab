@@ -11,7 +11,8 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
    install-app fleet_ops`, the setup wizard (`setup_complete` with your company), the
    tailnet nginx listener, and `fleet-site-apiuser.sh` for the fleet-bot API user.
 3. `semaphore-install.sh` — Semaphore UI binary, Postgres database on the IIAB cluster,
-   config.json, admin user, sudoers rule for the fleet commands, tailnet-only unit. Then
+   config.json, admin user, sudoers rule for the fleet commands, a unit that answers on
+   the hub only and an NGINX listener on the tailnet address as its door. Then
    `semaphore-seed.py` (project, local repository, templates); `semaphore-run.py "<template>"`
    runs one from the command line.
    `console-link.py` gives the fleet site's console (the fleet_ops app, `/fleet`) its key to

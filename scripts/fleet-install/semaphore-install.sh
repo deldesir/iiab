@@ -1,6 +1,8 @@
 #!/bin/bash
 # Install Semaphore UI natively on the hub: binary, dedicated user, Postgres database on the
-# IIAB cluster, config.json (0600), admin user, tailnet-only systemd unit. Prints no secrets.
+# IIAB cluster, config.json (0600), admin user, systemd unit. The console answers on this
+# machine only; NGINX is its door on the tailnet address, so the web server's own rules
+# ('tailscale_web_admit') decide who reaches it. Safe to run again. Prints no secrets.
 set -euo pipefail
 LOG=${FLEET_STATE:-/var/lib/fleet}/semaphore-install.log; exec >>"$LOG" 2>&1
 VER=2.19.16; CONF_DIR=/etc/semaphore; CONF=$CONF_DIR/config.json; FLEET_CONF=/etc/iiab/fleet.conf
@@ -40,7 +42,7 @@ k() { head -c 32 /dev/urandom | base64; }
   "postgres": { "host": "127.0.0.1:5432", "user": "semaphore", "pass": "$DBPW", "name": "semaphore", "options": { "sslmode": "disable" } },
   "dialect": "postgres",
   "port": ":$PORT",
-  "interface": "$TAILIP",
+  "interface": "127.0.0.1",
   "tmp_path": "/var/lib/semaphore/tmp",
   "web_host": "http://$TAILIP:$PORT",
   "access_key_encryption": "$(k)",
@@ -51,6 +53,15 @@ k() { head -c 32 /dev/urandom | base64; }
   "max_parallel_tasks": 2
 }
 JSON
+# an install made before the console moved behind NGINX still names the tailnet address
+python3 - "$CONF" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+if c.get("interface") != "127.0.0.1":
+    c["interface"] = "127.0.0.1"
+    json.dump(c, open(sys.argv[1], "w"), indent=2)
+    print("the console now answers on this machine only")
+PY
 chown semaphore:semaphore $CONF; chmod 0600 $CONF
 grep -q "^SEMAPHORE_URL=" $FLEET_CONF 2>/dev/null || printf 'SEMAPHORE_URL=http://%s:%s\nSEMAPHORE_ADMIN_USER=fleet\nSEMAPHORE_ADMIN_PASSWORD=%s\n' "$TAILIP" "$PORT" "$ADMPW" >> $FLEET_CONF
 chmod 0600 $FLEET_CONF
@@ -65,7 +76,7 @@ SUDO
 chmod 0440 /etc/sudoers.d/semaphore-fleet; visudo -cf /etc/sudoers.d/semaphore-fleet
 cat > /etc/systemd/system/semaphore.service <<UNIT
 [Unit]
-Description=Semaphore UI (fleet runbooks; tailnet-only bind)
+Description=Semaphore UI (fleet runbooks; behind NGINX)
 After=network-online.target tailscaled.service postgresql-iiab.service
 Wants=network-online.target
 
@@ -84,7 +95,38 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload; systemctl enable -q --now semaphore
-for _ in $(seq 1 20); do curl -s -o /dev/null -m 3 "http://$TAILIP:$PORT/api/ping" && break; sleep 2; done
-echo "ping: $(curl -s -m 5 http://$TAILIP:$PORT/api/ping)"
+systemctl daemon-reload; systemctl enable -q semaphore; systemctl restart semaphore
+for _ in $(seq 1 20); do curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/api/ping" && break; sleep 2; done
+echo "ping on this machine: $(curl -s -m 5 http://127.0.0.1:$PORT/api/ping)"
+echo "=== $(date +%T) the door on the tailnet address"
+DOOR=/etc/nginx/sites-enabled/semaphore-tailnet.conf
+cat > $DOOR <<NGINX
+# Semaphore's door on the tailnet address (semaphore-install.sh). The service itself answers
+# on this machine only.
+server {
+    listen $TAILIP:$PORT;
+    server_name _;
+    client_max_body_size 50m;
+    location /api/ws {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+    }
+}
+NGINX
+chmod 0644 $DOOR
+nginx -t 2>&1 || { rm -f $DOOR; echo "SEMAPHORE-INSTALL-FAILED: NGINX refused the door; it was removed"; exit 1; }
+systemctl reload nginx
+echo "ping through the door: $(curl -s -m 5 http://$TAILIP:$PORT/api/ping)"
 echo "=== $(date +%T) SEMAPHORE-INSTALL-OK http://$TAILIP:$PORT"
