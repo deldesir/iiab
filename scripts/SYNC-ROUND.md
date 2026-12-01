@@ -318,3 +318,83 @@ a release manifest instead; `RESTORE=0` keeps the current database (code-only). 
   install path; a plain `./runrole organized` on an installed box only re-renders and restarts, and
   the app stays at its old commit with the old `dist`. `ai-update` does not cover this app. Back up
   `dist` first (`tar -C /opt/iiab/organized-app -czf … dist`): the role removes it before the build.
+
+## 10. What the 2026-11-30 round taught
+
+- **A merge without a conflict brought in a crash.** Upstream mailroom added four writes to DynamoDB
+  (webhook call logs on every webhook of a flow, airtime logs, template sync logs, Android sync
+  history). The fork runs with DynamoDB off, its writers are nil, and each write was a nil
+  dereference that no conflict announced. Both Go forks now carry `runtime/dynamo_gate_test.go`,
+  which reads the source: a function that touches `rt.Dynamo.Main`, `.History` or `.Spool` must ask
+  `Enabled()` first. In temba the same class is a direct table use outside the guarded helpers:
+  after a merge, `grep -rnE "dynamo\.(MAIN|HISTORY)\.[a-z_]+\(" temba` (tests and migrations aside)
+  must list only guarded callers. One came in this round (`AirtimeTransfer.get_logs`).
+- **A release can remove what code outside its repository reads.** temba dropped `is_active` from
+  workspaces, API tokens, teams, flow labels and templates in favour of `deleted_on`. The two role
+  scripts that pick a workspace (`retail_line_workspace.py`, `create_email_channel.py`) and the
+  gateway's flow scripts stopped with a `FieldError`. Before merging temba, list what its migrations
+  remove (`grep -lE "RemoveField|DeleteModel" $(git diff --name-only --diff-filter=A <base> <tag> --
+  '*/migrations/*')`) and grep the roles, the gateway and `/usr/local/sbin` for those names. The
+  scripts now select live rows through a `live()` helper that reads whichever column the installed
+  release has. Still to come upstream: LLMs, globals, labels, topics, fields and campaigns carry both
+  columns today; flows, triggers and channels have `is_active` only, and the gateway reads it in raw
+  SQL (`flow_lint.py`, `wuzapi_token.py`) as does `rapidpro-flows-export`.
+- **A jump of many releases is not the deploy upstream designs for.** Upstream makes each release
+  safe against the code of the release before it; a fork that takes forty-five at once, with
+  binaries two weeks old, has no such promise. Two rules follow. The Go releases are published and
+  their pins merged before, or with, the temba merge: a box that updates between the two migrates
+  to a schema its pinned binaries cannot read. And on a box with traffic the order is: new binaries
+  on disk, stop mailroom and courier, migrate, start them. `ai-update` migrates with the old
+  processes still running and restarts at the end; that window is harmless on a box without a
+  channel and costs messages on one with traffic.
+- **Upstream's CI moved to PostgreSQL 18; the boxes run 16.** mailroom's test database is now a
+  pg_dump 18 archive that `pg_restore` 16 cannot read, so `go-fork-tests.sh` reports the suite as
+  NOT RUN (exit 2) instead of thirty-eight identical failures; it needs a newer `pg_restore` first on
+  PATH. Production is a separate question, checked each round: every migration from the deployed
+  release to the new one was applied on 16 (the kept `test_temba` database is that path), and the
+  three deltas were searched for what 16 lacks (`uuidv7(`, `JSON_TABLE`, `MERGE … RETURNING`,
+  `WITHOUT OVERLAPS`, virtual generated columns, `random(min, max)`). Nothing this time. The day
+  something does, the cluster upgrade is a round of its own.
+- **The pairing on a scratch database.** With the suite unable to start, the merged temba and the
+  merged mailroom were run together: `createdb -O temba -T test_temba <scratch>`; the mailroom
+  binary built from the merged tree on its own ports and its own Valkey database, DynamoDB, S3 and
+  search off, Centrifugo and embeddings pointed at a closed port; temba's ignored `settings_local.py`
+  pointing at both. Then the role scripts, a flow import, contact create, search and modify, and a
+  flow with a webhook call (the path of the first lesson). Worth doing even when the suite runs: it
+  is the only test of the two releases that will actually be deployed together. Drop the database
+  and delete `settings_local.py` afterwards.
+- **A conflict count is not the size of a merge.** POSNext showed fourteen conflicted files; the
+  measure was the list of functions each side has. Upstream's v3.0.0 rewrote the checkout and
+  removed the till-side stock checks the fork's negative-stock opt-in lives in, so there was nothing
+  to resolve the customisation *into*. That fork stayed where it was for the round and got a plan of
+  its own. `comm` on `grep -oE "^def [a-z_0-9]+"` of base, ours and theirs tells in one minute.
+- **`sync-forks.sh` runs `fork-survival.py` after every clean merge** (the §9 lesson, no longer by
+  hand): what the fork added before the merge against what the merged tree still adds. Lines that
+  are gone stop that fork like a conflict. Lines a resolution rewrote on purpose show too.
+- **The gateway's SDK pin follows the engine's.** hermes-agent pins the Anthropic SDK in its own
+  `anthropic` extra; the gateway's direct pin had stayed two releases of the engine behind. When the
+  hermes pin moves, read that extra and move the gateway's pin in the same lock.
+- **A reader who did not write the merge found what the tests that ran did not.** Told to break
+  the merged trees, with the fork's mode described and nothing else, independent readers found:
+  the fork's own Postgres search still naming a column the web app drops in the same round
+  (every flow start that skips contacts already in a flow would have failed; the suite that could
+  not start carries the two cases that catch it); a workspace on the pipeline box that the new
+  release would have purged for good on its first night; and a converter test failing for its own
+  reason, counted among the tests waiting for the database because thirty-eight failures had been
+  read as thirty-seven and a duplicate. Run that reading on every merge with a conflict or a
+  schema change, before the pull request is called ready, and count failures by cause.
+- **The web app's new release purges a workspace that was only switched off.** The old release
+  never purged an inactive workspace without a release date; the new one dates its deletion from
+  its last change and purges it at the next nightly task. `ai-update` now stops before the
+  migration when such a workspace exists (`rapidpro_purge_inactive_workspaces: true` accepts the
+  purge). Before any jump of the web app, read `orgs_org` and ask the owner about every row that
+  is not plainly live.
+- **For a jump of many releases, everything that writes stops, not only the Go services.** The
+  flow tallies are copied from trigger-kept counts by two migrations, then the triggers and the
+  source table go: a run that moves between the copy and the start of the new message handler is
+  counted by neither, and nothing is left to repair from. Gunicorn, the Celery worker and beat,
+  mailroom, courier and the gateway stop; Postgres and Valkey stay (the two tally migrations read
+  Valkey); migrate; start the new set. `ai-update` does not do this yet (blueprint D-024).
+- **A test that compares the local date with a UTC timestamp fails for part of every day.** The
+  staged gateway suite had one failure at half past midnight, none an hour later. Run a failing test
+  under `TZ=UTC` before reading it as a regression.

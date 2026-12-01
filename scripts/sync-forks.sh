@@ -11,6 +11,9 @@
 #      are the customizations (the Postgres-only mode, the sub-path desk, the WhatsApp channel,
 #      the relative assets). A conflict aborts that fork loudly and leaves it untouched: it is a
 #      human's decision, resolved in the cache clone and pushed by hand, or left for upstream;
+#   3b. after a clean merge, fork-survival.py checks that every line the fork had added is still in
+#      the merged tree (a merge without a conflict can drop a customisation when upstream splits or
+#      moves the file); lines that are gone stop that fork like a conflict does;
 #   4. with --tests, the fork's own suite runs on the merged tree before anything is pushed:
 #      go-fork-tests.sh for courier and mailroom, `go test ./...` for wuzapi. temba's suite
 #      needs its venv and runs from the live checkout (temba-fork-tests.sh), by hand;
@@ -144,6 +147,20 @@ sync_one() {
   fi
   say "${G}clean merge of $behind upstream commit(s) ($target).${Z}"
 
+  # A merge without a conflict can still drop a customisation (upstream split or moved the file the fork had
+  # changed): what the fork added before the merge is compared with what the merged tree still adds. Lines
+  # that are gone stop this fork here, like a conflict: read the list, repair in the cache clone, push by hand.
+  local survival
+  if survival=$(python3 -I "$HERE/fork-survival.py" "$dir" "origin/$branch" "$target_ref" HEAD 2>&1); then
+    say "$(tail -1 <<<"$survival")"
+  else
+    say "${R}Lines of the fork are missing from the merged tree; nothing pushed for $name:${Z}"
+    printf '%s\n' "$survival" | sed 's/^/    /' | head -40
+    RESULT[$name]="${R}merged, but fork lines are GONE ($target)${Z}: read the list above, repair in $dir"
+    OVERALL_RC=1
+    return
+  fi
+
   local tests="not run"
   if [[ $TESTS -eq 1 ]]; then
     say "running the fork's tests on the merged tree…"
@@ -173,7 +190,7 @@ sync_one() {
       if "${g[@]}" push -q -f origin "HEAD:$sync_branch" 2>/dev/null \
          && gh -R "$fork" pr create --base "$branch" --head "$sync_branch" \
               --title "Sync $branch with upstream $target" \
-              --body "Merge of $behind upstream commit(s) from $upstream ($target) into the fork's $branch, which carries $ahead commit(s) of its own, all preserved (no rebase). Fork tests on the merged tree: $tests. $after" >/dev/null 2>&1; then
+              --body "Merge of $behind upstream commit(s) from $upstream ($target) into the fork's $branch, which carries $ahead commit(s) of its own, all preserved (no rebase). Every line the fork adds on top of upstream is still present in the merged tree. Fork tests on the merged tree: $tests. $after" >/dev/null 2>&1; then
         RESULT[$name]="${G}PR opened (+$behind, $target, tests $tests)${Z}"
       else
         RESULT[$name]="${Y}sync branch pushed; the PR may already exist (+$behind, $target)${Z}"

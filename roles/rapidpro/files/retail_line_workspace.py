@@ -19,6 +19,16 @@ from temba.orgs.models import Org, OrgRole
 from temba.triggers.models import Trigger
 from temba.users.models import User
 
+
+def live(qs):
+    """Rows that are not soft-deleted, whichever way the installed release marks them: the web app is moving
+    from `is_active` to `deleted_on` one model at a time (workspaces first), and this runs on boxes on either side."""
+    names = {f.name for f in qs.model._meta.concrete_fields}
+    if "is_active" in names:
+        return qs.filter(is_active=True)
+    return qs.filter(deleted_on=None) if "deleted_on" in names else qs
+
+
 ORG = os.environ.get("LINE_ORG") or "Shop"
 TZ = os.environ.get("LINE_TZ") or "America/Port-au-Prince"
 FLOW_FILE = os.environ["LINE_FLOW_FILE"]
@@ -28,7 +38,7 @@ SITE = os.environ.get("LINE_SITE") or f"https://{settings.HOSTNAME}"
 user = User.objects.filter(is_superuser=True, is_active=True).exclude(email="system").order_by("id").first()
 assert user, "no superuser to own the workspace"
 
-org = Org.objects.filter(name=ORG, is_active=True).first()
+org = live(Org.objects.filter(name=ORG)).first()
 made_org = False
 if not org:
     with transaction.atomic():
@@ -40,7 +50,7 @@ if not org:
 
 key_state = "unset"
 if KEY:
-    g = Global.objects.filter(org=org, key="gateway_key", is_active=True).first()
+    g = live(Global.objects.filter(org=org, key="gateway_key")).first()
     if g is None:
         Global.get_or_create(org, user, "gateway_key", "Gateway key", KEY)
         key_state = "created"
@@ -53,17 +63,17 @@ if KEY:
 
 export = json.load(open(FLOW_FILE))
 flow_name = export["flows"][0]["name"]
-flow = org.flows.filter(name=flow_name, is_active=True).first()
+flow = live(org.flows.filter(name=flow_name)).first()
 imported = False
 if flow is None:
     org.import_app(export, user, site=SITE)      # the flow and its catch-all trigger
-    flow = org.flows.filter(name=flow_name, is_active=True).first()
+    flow = live(org.flows.filter(name=flow_name)).first()
     imported = True
 
-trigger = Trigger.objects.filter(org=org, flow=flow, trigger_type=Trigger.TYPE_CATCH_ALL, is_active=True, is_archived=False).first()
+trigger = live(Trigger.objects.filter(org=org, flow=flow, trigger_type=Trigger.TYPE_CATCH_ALL, is_archived=False)).first()
 if trigger is None:
     trigger = Trigger.create(org, user, Trigger.TYPE_CATCH_ALL, flow)
 
-channels = org.channels.filter(is_active=True).count()
+channels = live(org.channels.all()).count()
 print(f"LINE-WORKSPACE org={org.id} slug={org.slug} created={made_org} gateway_key={key_state} flow={flow.uuid} imported={imported} "
       f"issues={flow.has_issues} catch_all={trigger.uuid} channels={channels}")

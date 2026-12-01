@@ -43,6 +43,31 @@
   register: rapidpro_sync
   changed_when: "'Installed' in rapidpro_sync.stderr or 'Uninstalled' in rapidpro_sync.stderr"
 
+# The web app's release of 2026-11 replaces is_active on workspaces by deleted_on. A workspace that was
+# switched off by hand (is_active false, never released) was kept for ever by the old release; the new one
+# reads it as deleted on the day it was last modified and purges it, contacts, messages and flows included,
+# at its next nightly task. The query only works before that migration (the columns are gone after it), so
+# an empty answer afterwards is the normal case.
+- name: Workspaces switched off by hand, which the web app's new release would purge
+  ansible.builtin.shell: |
+    sudo -u postgres psql -d temba -Atc "select string_agg(id::text || ' (' || name || ')', ', ') from orgs_org where not is_active and released_on is null" 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  register: rapidpro_limbo_workspaces
+  changed_when: false
+
+- name: Stop before a migration that would schedule those workspaces for deletion
+  ansible.builtin.fail:
+    msg: >-
+      Inactive workspace(s) without a release date: {{ rapidpro_limbo_workspaces.stdout | trim }}. The web app's
+      new release treats them as deleted since their last change and purges them for good, with their contacts,
+      messages and flows, on the first night after this update. Decide first: reactivate the workspace (or
+      suspend it) to keep its data, or release it on purpose. To accept the purge, run again with
+      rapidpro_purge_inactive_workspaces: true.
+  when:
+    - rapidpro_limbo_workspaces.stdout | trim | length > 0
+    - not (rapidpro_purge_inactive_workspaces | default(false) | bool)
+
 - name: Run database migrations
   ansible.builtin.shell: |
     export PATH="/home/{{ iiab_admin_user }}/.local/bin:$PATH"
