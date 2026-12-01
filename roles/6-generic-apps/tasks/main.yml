@@ -104,6 +104,11 @@
     name: snipeit
   when: snipeit_install and not is_proot
 
+- name: OLIVETIN
+  include_role:
+    name: olivetin
+  when: olivetin_install and not is_proot
+
 - name: ERPNEXT
   include_role:
     name: erpnext

@@ -1,0 +1,7 @@
+# roles/olivetin: the package's unit runs as root with the package's sample settings.
+[Service]
+User={{ olivetin_user }}
+Group={{ olivetin_user }}
+WorkingDirectory={{ olivetin_state_dir }}
+ExecStart=
+ExecStart=/usr/local/bin/OliveTin -configdir {{ olivetin_config_dir }}

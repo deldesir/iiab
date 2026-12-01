@@ -1,0 +1,62 @@
+# roles/olivetin: written by the role from /etc/iiab/local_vars.yml. Changes made here are
+# replaced at the next run of the role.
+listenAddressSingleHTTPFrontend: 127.0.0.1:{{ olivetin_backend_port }}
+logLevel: "INFO"
+
+# Nobody is let in without a key or a login, and nobody is taken at a header's word.
+authRequireGuestsToLogin: true
+authLocalUsers:
+  enabled: true
+  users:
+    - username: operator
+      usergroup: operators
+      apiKey: "{{ olivetin_operator_key }}"
+{% if olivetin_operator_password_hash %}
+      password: "{{ olivetin_operator_password_hash }}"
+{% endif %}
+    - username: console
+      usergroup: console
+      apiKey: "{{ olivetin_console_key }}"
+
+# An action is seen and run by the operators, and by the console only where the action names
+# the "console" list (acls: [console]).
+defaultPolicy:
+  showDiagnostics: false
+  showLogList: false
+defaultPermissions:
+  view: false
+  exec: false
+  logs: false
+accessControlLists:
+  - name: operators
+    matchUsergroups: ["operators"]
+    addToEveryAction: true
+    policy:
+      showDiagnostics: true
+      showLogList: true
+    permissions:
+      view: true
+      exec: true
+      logs: true
+      kill: true
+  - name: console
+    matchUsergroups: ["console"]
+    permissions:
+      view: true
+      exec: true
+      logs: true
+      kill: true
+
+# What each run printed and how it ended, kept on disk (OliveTin's own list is in memory).
+saveLogs:
+  resultsDirectory: {{ olivetin_state_dir }}/results/
+  outputDirectory: {{ olivetin_state_dir }}/output/
+
+{% if olivetin_actions_from %}
+{{ lookup('ansible.builtin.file', olivetin_actions_from) }}
+{% else %}
+actions:
+  - title: Show the date
+    id: date
+    exec: ["/bin/date"]
+{% endif %}

@@ -1,0 +1,47 @@
+# OliveTin: a web form in front of predefined commands. https://www.olivetin.app
+
+# olivetin_install: False
+# olivetin_enabled: False
+
+# All above are set in: github.com/iiab/iiab/blob/master/vars/default_vars.yml
+# If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
+
+olivetin_version: 3000.22.0
+olivetin_deb_url: "https://github.com/OliveTin/OliveTin/releases/download/{{ olivetin_version }}/OliveTin_linux_amd64.deb"
+olivetin_deb_sha256: 371966adf36924fe2a35c109ecd097ba99b8ad20af2128b2ec7bc7f383cf853c    # of that version's .deb, from the release's checksums.txt
+
+olivetin_user: olivetin    # the commands run as this user; it is root for nothing but olivetin_sudo_commands
+olivetin_config_dir: /etc/OliveTin
+olivetin_state_dir: /var/lib/olivetin    # the saved results and output of each run
+
+# OliveTin wants the site root, so it does not live under an IIAB sub-path. It listens on
+# loopback only; NGINX is the one door, on a port of its own.
+olivetin_backend_port: 8936
+olivetin_port: 8935
+olivetin_bind: ""    # "" = every interface. On a box with a public side, set a private (e.g. tailnet) address here.
+olivetin_host: "{{ olivetin_bind if olivetin_bind else iiab_hostname }}"
+olivetin_url: "http://{{ olivetin_host }}:{{ olivetin_port }}"
+
+# Two keys, generated once and kept 0600. The operator's is given by NGINX to a person it has
+# let in; the console's is for a program that starts the actions it is allowed.
+olivetin_operator_key_file: /etc/iiab/olivetin-operator.key
+olivetin_operator_key: "{{ lookup('password', olivetin_operator_key_file + ' chars=ascii_letters,digits length=48') }}"
+olivetin_console_key_file: /etc/iiab/olivetin-console.key
+olivetin_console_key: "{{ lookup('password', olivetin_console_key_file + ' chars=ascii_letters,digits length=48') }}"
+
+# Who NGINX lets in. Either another site says so: NGINX asks olivetin_signed_in_url, with the
+# browser's cookies and the Host header olivetin_signed_in_host, and a 2xx answer means yes;
+# anyone else is sent to olivetin_signin_url. Or, with olivetin_signed_in_url empty, OliveTin's
+# own login page is used, for the user "operator" with olivetin_operator_password_hash
+# (an argon2id hash, see OliveTin's documentation).
+olivetin_signed_in_url: ""
+olivetin_signed_in_host: ""
+olivetin_signin_url: ""
+olivetin_operator_password_hash: ""
+
+# The actions: a YAML file holding OliveTin's top-level keys actions:, entities: and
+# actionGroups:, appended to the settings as it is. "" = one sample action.
+olivetin_actions_from: ""
+
+# Commands the olivetin user may run as root without a password, as sudoers command specs.
+olivetin_sudo_commands: []
