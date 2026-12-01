@@ -237,11 +237,20 @@ lease handed to an offline box by hand names the right person too. Without it th
 The hub's side: the nightly check reports a lease inside its notice as a WARN with the days
 left, an expired one as a CRIT, and the digest's first line (the mail's subject) counts the
 leases to renew, with a `Leases:` line naming them. With `auto_renew: true` at the top of the
-inventory the nightly check renews every lease inside its notice whose obligations hold (no
-unpaid invoice past the grace, the offsite copy fresh) and writes what it did, or why it
-refused, into the digest; without it, `fleet lease renew --all` is the one command to run
-when the digest says so. `fleet lease issue`/`renew` refuse a box with those CRIT findings
-unless `--anyway`.
+inventory the nightly check renews every lease whose obligations hold (no unpaid invoice past
+the grace, the offsite copy fresh) once a third of its term has run, and writes what it did,
+or why it refused, into the digest. Renewed that early, a lease never reaches its notice
+while the hub is switched on now and then: the staff of a shop in good standing never see
+the bar. Without `auto_renew`, `fleet lease renew --all` is the one command to run when the
+digest says so; it renews the leases inside their notice or beyond. `fleet lease
+issue`/`renew` refuse a box with those CRIT findings unless `--anyway`.
+
+How long a lease runs when the command names no `--days`: `lease_days` at the top of the
+inventory (a whole number from 15 to 366; thirty when it is not set). With `lease_days: 90`
+and `auto_renew: true`, every lease is topped up to ninety days about once a month, and a hub
+that stays switched off for six weeks still pauses nobody. An offline box keeps its own
+ninety days and is renewed on a visit, never ahead of time: a lease written on the hub is one
+its machine does not hold until someone carries it there.
 
 A full expiry was run on the live fleet once (2026-11), without renewing: the ladder's
 restricted stage arrived on the morning after expiry exactly as designed (desk and storefront

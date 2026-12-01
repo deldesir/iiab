@@ -523,7 +523,7 @@ def cmd_check(a, inv):
     if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
         from .lease import renew_due
         try:
-            lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes)]
+            lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes, ahead=True)]
         except (Exception, SystemExit) as e:        # an exit too (a missing signing key leaves that way): the digest and the heartbeats still have to go out
             lease_notes = [f"lease: the renewal stage stopped ({e.__class__.__name__}: {str(e)[:120]}); leases NOT renewed, run fleet lease renew --all"]
         for line in lease_notes:
