@@ -220,7 +220,7 @@
   become: true
   when: svc.env_local | bool
 
-- name: Install the units of {{ svc.name }} (units.yml, also run on update and on every later pass)
+- name: Install the units (units.yml, also run on update and on every later pass) of {{ svc.name }}
   ansible.builtin.include_tasks: units.yml
 
 - name: Record whether anything changed for {{ svc.name }}
