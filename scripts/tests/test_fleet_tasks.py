@@ -1,5 +1,5 @@
 """The task wrappers (scripts/fleet-tasks): what the task console runs for a named task. They
-are handed a machine id and little else, from a form, and now from the fleet site's console
+are handed a machine id and little else, from a form or from the fleet site's console
 too, so nothing they are handed may reach the fleet command as an option of its own."""
 import os
 import subprocess

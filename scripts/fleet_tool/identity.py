@@ -105,7 +105,7 @@ def cmd_rename(a, inv):
     old_alias = box["alias"]
     # 1. inventory (and the top-level pointers to a box)
     box["id"], box["alias"] = new, alias
-    for k in ("hub_watchdog_box", "backup_mail_box"):
+    for k in ("backup_mail_box",):
         if inv.get(k) == old:
             inv[k] = new
     save_inventory(inv)
@@ -124,8 +124,7 @@ def cmd_rename(a, inv):
         v = Path("/etc/iiab/fleet-vars") / f"{old}.local_vars.yml"
         if v.exists():
             v.rename(v.with_name(f"{new}.local_vars.yml"))
-        for p in (STATE / f"agent-{old}.conf", STATE / f"watchdog-{old}.conf"):
-            p.unlink(missing_ok=True)
+        (STATE / f"agent-{old}.conf").unlink(missing_ok=True)
     # 3. the registry (links from checks and subscriptions follow the rename)
     ok, msg = site_call("fleet_ops.api.rename_box", {"old": old, "new": new, "alias": alias})
     print(f"fleet site: {msg if ok else 'FAILED: ' + str(msg)}")

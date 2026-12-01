@@ -5,7 +5,7 @@
 # kind:      box        runs on the customer's box (Frappe apps, local units)
 #            hub        hosted on the hub for the customer (multi-tenant services)
 # maturity:  ready      forked under the fleet owner, builds on the fleet's develop heads,
-#                       has a smoke check and a backup/restore story, has a price
+#                       has a smoke check and a backup/restore story
 #            on-request exists in the stack, offered case by case, not yet packaged
 #            candidate  upstream app identified, not forked or tested on the fleet heads
 # probes:    HTTP paths on the box (public: https://<host><path>; tailnet: http://<ip><path>)
@@ -60,7 +60,7 @@ services:
     kind: box
     maturity: on-request
     apps: [lending]
-    notes: loan products, disbursements, daily interest accrual, repayments and penalties posting to the box's ERPNext books; payroll deducts staff loans through Frappe HR; ready once priced
+    notes: loan products, disbursements, daily interest accrual, repayments and penalties posting to the box's ERPNext books; payroll deducts staff loans through Frappe HR
   notes:
     title: Second brain (SiYuan)
     kind: box
@@ -109,14 +109,14 @@ services:
     kind: hub
     maturity: ready
     units: [fleet-check.timer, semaphore]
-    notes: lives on the hub; when the hub is a home machine the observer VPS keeps monitoring
+    notes: lives on the hub; the observer keeps monitoring
   education:
     title: School administration (Frappe Education)
     kind: box
     maturity: on-request
     apps: [education]
     upstream: https://github.com/frappe/education
-    notes: the school profile (local_vars_fleet_box_school.yml) installs it with Learning; ready once priced
+    notes: the school profile (local_vars_fleet_box_school.yml) installs it with Learning
   learning:
     title: Courses and learning (Frappe Learning)
     kind: box
@@ -125,7 +125,7 @@ services:
     upstream: https://github.com/frappe/lms
     probes:
       - { path: /erp/lms, expect: 200, critical: false }
-    notes: on the hub for the fleet's training courses, on a school box with Education; ready once priced
+    notes: on the hub for the fleet's training courses, on a school box with Education
   helpdesk:
     title: Support desk (Frappe Helpdesk)
     kind: box
@@ -134,7 +134,7 @@ services:
     upstream: https://github.com/frappe/helpdesk
     probes:
       - { path: /erp/helpdesk, expect: 200, critical: false }
-    notes: on the hub, the customers' support desk with SLAs; ready once the support tier is priced
+    notes: on the hub, the customers' support desk with SLAs
   insights:
     title: Reporting and dashboards (Frappe Insights)
     kind: box
@@ -143,14 +143,14 @@ services:
     upstream: https://github.com/frappe/insights
     probes:
       - { path: /erp/insights, expect: 200, critical: false }
-    notes: part of the standard plan on every box since 2026-11-06, no add-on price; the owner dashboard (scripts/site-scripts/insights-dashboard.py) is built for the Accounts and Sales Manager roles
+    notes: part of the standard plan on every box; the owner dashboard (scripts/site-scripts/insights-dashboard.py) is built for the Accounts and Sales Manager roles
   healthcare:
     title: Clinic management (Marley Health)
     kind: box
     maturity: on-request
     apps: [healthcare]
     upstream: https://github.com/earthians/marley
-    notes: the clinic profile (local_vars_fleet_box_clinic.yml) installs it; the pharmacy sells through the till; ready once priced
+    notes: the clinic profile (local_vars_fleet_box_clinic.yml) installs it; the pharmacy sells through the till
   hospitality:
     title: "Hotel management (Hospitality PMS: front desk, rooms, rates, folios, housekeeping, night audit)"
     kind: box

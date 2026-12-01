@@ -162,8 +162,7 @@ def bench(box: dict, args: str) -> str:
 
 def box_http_code(box: dict, url: str, timeout: int = 20) -> str:
     """HTTP status as the box itself sees it: for services that only listen on its loopback (the
-    hub-kind probes), which the machine running the check cannot reach once the hub and the box
-    that carries the service are no longer the same computer."""
+    hub-kind probes), which the machine running the check cannot reach when the hub and the box that carries the service are different machines."""
     rc, out = run_on(box, f"curl -s -o /dev/null -m {timeout} -w '%{{http_code}}' -L {shlex.quote(url)}", timeout=timeout + 15)
     code = out.strip()[-3:]
     return code if rc == 0 and code.isdigit() else "000"

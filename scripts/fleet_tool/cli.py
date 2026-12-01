@@ -32,7 +32,6 @@ accept id, alias or host; output shows "id alias".
   fleet deploy-agent ID                   install fleet-agent + units on that box (ssh)
   fleet lease issue|revoke|show|deploy ID the signed lease a box applies itself (fleet lease status: all)
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
-  fleet deploy-watchdog ID                install the hub watchdog on a non-hub box (ssh)
   fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
   fleet reboot ID|--all [--now]           reboot inside the window, wait, re-check
   fleet backup-pull [--dest DIR]          mirror the observer's backup copies onto this hub
@@ -48,7 +47,7 @@ accept id, alias or host; output shows "id alias".
   fleet keys trust NAME FILE.pub [--box ID]   put a public key on the list, for every box or one
   fleet keys apply [ID...|--all]          add the listed keys that are missing; removes nothing
 
-Roles: hub (runs this control plane), observer (runs the monitor, the hub watchdog and
+Roles: hub (runs this control plane), observer (runs the monitor and
 fleet-backup-mail), till, customer.
 Connectivity: public boxes are probed over https on their host; tailnet boxes over http on
 their tailnet address (no TLS/domain checks); offline boxes are never polled: fleet-agent
@@ -61,7 +60,7 @@ import argparse
 
 from .checks import cmd_check, cmd_digest, cmd_list, cmd_status, cmd_tailnet
 from .config import MUTATING, acquire_lock, load_inventory
-from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_deploy_watchdog, cmd_hostname, cmd_vars
+from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_hostname, cmd_vars
 from .identity import cmd_onboard, cmd_rename
 from .lifecycle import cmd_dunning, cmd_offboard, cmd_resume, cmd_suspend
 from .assistant import cmd_assistant
@@ -76,7 +75,7 @@ _HELD: list = []   # lock handles kept open for the process's life
 
 COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "check": cmd_check, "digest": cmd_digest, "manifest": cmd_manifest,
             "upgrade": cmd_upgrade, "suspend": cmd_suspend, "resume": cmd_resume, "offboard": cmd_offboard, "push": cmd_push,
-            "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent, "deploy-watchdog": cmd_deploy_watchdog,
+            "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent,
             "runrole": cmd_runrole, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
             "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys}
@@ -136,7 +135,6 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("push", help="mirror inventory, catalog, checks and releases into the fleet site")
     p = sub.add_parser("agent-token", help="the fleet-agent configuration stanza for an offline box"); p.add_argument("id")
     p = sub.add_parser("deploy-agent", help="install fleet-agent and its units on a box over ssh"); p.add_argument("id")
-    p = sub.add_parser("deploy-watchdog", help="install the hub watchdog on a non-hub box over ssh"); p.add_argument("id")
     p = sub.add_parser("runrole", help="run an IIAB role on a box through its own runrole, following the log")
     p.add_argument("id"); p.add_argument("role"); p.add_argument("--tags")
     p.add_argument("--vars", help="a JSON or YAML file of variables for this run (a mapping of plain names; kept with the run's record)")

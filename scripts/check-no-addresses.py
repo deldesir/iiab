@@ -39,7 +39,7 @@ def files(args):
             yield p
         else:
             for f in p.rglob("*"):
-                if f.is_file() and (f.suffix in SUFFIXES or f.name in ("fleet", "fleet-agent", "fleet-kuma-seed", "fleet-hub-watchdog", "fleet-mirror")):
+                if f.is_file() and (f.suffix in SUFFIXES or f.name in ("fleet", "fleet-agent", "fleet-kuma-seed", "fleet-mirror")):
                     yield f
 
 bad = []

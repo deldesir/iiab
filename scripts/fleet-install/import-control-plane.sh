@@ -11,7 +11,7 @@
 # database + files; install the fleet_ops app from the bundle; Semaphore (binary, config, db);
 # nginx tailnet listener; units; fleet command copies. Then review /etc/iiab/fleet.conf
 # (FLEET_PUBLIC_URL, SEMAPHORE_URL point at THIS machine's tailnet address; KUMA_URL stays
-# on the observer) and /etc/iiab/fleet.yml roles (this box = hub, the old hub = observer).
+# on the observer) and /etc/iiab/fleet.yml roles (this box = hub, the previous hub = observer).
 set -euo pipefail
 BUNDLE=${1:?usage: import-control-plane.sh <bundle.tar.gpg>}
 B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passphrase; R=/opt/iiab/iiab
@@ -79,4 +79,4 @@ for u in fleet-check.service fleet-check.timer fleet-digest.service fleet-backup
 systemctl daemon-reload; systemctl enable --now fleet-check.timer fleet-backup-pull.timer fleet-export.timer   # backup-pull needs backup_mail_box in the inventory
 install -m 0755 "$R/scripts/fleet" /usr/local/sbin/fleet; install -m 0755 "$R/scripts/fleet-kuma-seed" /usr/local/sbin/fleet-kuma-seed
 if [ "${WARN:-0}" = 1 ]; then echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is not complete"; exit 1; fi
-echo "IMPORT-OK. Now: edit /etc/iiab/fleet.yml (this machine = hub, local: true; the old hub = observer), run 'fleet check --all', then on the old hub disable fleet-check.timer and semaphore."
+echo "IMPORT-OK. Now: edit /etc/iiab/fleet.yml (this machine = hub, local: true; the previous hub = observer), run 'fleet check --all', then on the previous hub disable fleet-check.timer and semaphore."

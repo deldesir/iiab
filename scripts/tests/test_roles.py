@@ -7,7 +7,7 @@ import yaml
 ROLES = Path(__file__).resolve().parents[2] / "roles"
 
 
-def test_the_support_keys_are_opt_in_and_come_off_a_box_that_was_installed_before():
+def test_support_keys_are_installed_only_when_enabled_and_absent_otherwise():
     tasks = ROLES / "tailscale" / "tasks"
     main, install, off = (yaml.safe_load((tasks / n).read_text()) for n in ("main.yml", "install.yml", "support-keys-off.yml"))
     # the keys go on only when the machine's owner asked for them

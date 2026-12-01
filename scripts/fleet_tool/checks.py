@@ -97,8 +97,6 @@ def collect_pull(box: dict, catalog: dict) -> dict:
     if not raw["heads"]:
         raw["unreachable"] = True
         return raw
-    if box["role"] == "hub" and catalog.get("_watchdog_box"):
-        raw["_inv_watchdog_box"] = catalog["_watchdog_box"]
     units = list(box.get("monitor_units") or [])
     for sid in box["services"]:
         svc = catalog["services"].get(sid) or {}
@@ -149,11 +147,6 @@ def collect_pull(box: dict, catalog: dict) -> dict:
         dom = domain_info(box["host"])
         raw["domain_registrar"], raw["domain_expiry"], raw["domain_days_left"] = dom["registrar"], dom["expiry"], dom["days_left"]
     raw["hub_backup_age_h"] = hub_backup_age_hours(box["host"])
-    if box["role"] == "hub" and raw.get("_inv_watchdog_box"):
-        wd = raw.pop("_inv_watchdog_box")
-        rc, out = run_on(wd, "tail -n 30 /var/lib/fleet/hub-watchdog.log 2>/dev/null")
-        recent = [l for l in out.splitlines() if l[:19] >= (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")]
-        raw["watchdog"] = {"box": wd["id"], "reachable": rc == 0, "starts_48h": [l for l in recent if "START sent" in l], "lines_48h": len(recent)}
     return raw
 
 
@@ -280,12 +273,6 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             f("CRIT", "offsite", f"pipeline off-box copy is {oa} h old")
         elif str(oa).isdigit() and int(oa) > 36:
             f("WARN", "offsite", f"pipeline off-box copy is {oa} h old")
-    wd = raw.get("watchdog")
-    if wd:
-        if not wd.get("reachable"):
-            f("WARN", "watchdog", f"hub watchdog box {wd['box']} unreachable")
-        for l in wd.get("starts_48h") or []:
-            f("WARN", "watchdog", f"watchdog on {wd['box']} started the hub through Contabo: {l[:19]}")
     cur = inv.get("current_release") or ""
     if cur and raw.get("heads"):
         want = manifest_apps(read_manifest(cur))
@@ -491,9 +478,6 @@ def cmd_check(a, inv):
     rec = site_get("fleet_ops.api.receivables")
     if rec is not None:
         catalog["_receivables"] = rec       # an answer, even an empty one. No answer is not "everybody paid": the key stays out, and each box carries what its last check held
-    wd_id = inv.get("hub_watchdog_box")
-    if wd_id:
-        catalog["_watchdog_box"] = next((b for b in inv["boxes"] if b["id"] == wd_id), None)
     boxes = select_boxes(inv, a.ids, a.all)
     results = {}
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
