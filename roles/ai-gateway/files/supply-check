@@ -26,7 +26,10 @@ with the sync). The report lands in /var/lib/supply-check/last.txt and last.json
   /etc/iiab/supply-check.accept   advisories to tolerate, one id per line (GHSA-, PYSEC-, CVE-,
                                   GO-, or npm:<repo>:<package>), the reason after '#': they are
                                   listed as accepted and never CRIT. Private: reasons are ours.
-  scripts/forks.tsv (iiab)        the forks and our repositories; --forks names another file.
+  scripts/forks.tsv (iiab)        the forks; --forks names another file.
+  /etc/iiab/forks.local.tsv       more rows in the same form, kept on the box (the account's own
+                                  repositories); a row here replaces a row of the same name there.
+                                  --local-forks names another file; a missing file is no rows.
 
 Needs: uv (pip-audit through `uv tool run`), the Go toolchain for the binaries, npm for the
 locks, gh logged in for GitHub; each is skipped, never failed, when it is missing.
@@ -53,6 +56,7 @@ from pathlib import Path
 STATE_DIR = Path("/var/lib/supply-check")
 ACCEPT_FILE = Path("/etc/iiab/supply-check.accept")
 FORKS_FILE = Path("/opt/iiab/iiab/scripts/forks.tsv")
+LOCAL_FORKS_FILE = Path("/etc/iiab/forks.local.tsv")
 ROLES_DIR = Path("/opt/iiab/iiab/roles")
 BRIDGE_ENV = Path("/opt/iiab/email-bridge/.env")
 GO = Path("/usr/local/go/bin/go")
@@ -164,6 +168,12 @@ def load_forks(path: Path) -> list[dict[str, str]]:
         fields = fields + [""] * (len(keys) - len(fields))
         rows.append(dict(zip(keys, fields)))
     return rows
+
+
+def merge_forks(rows: list[dict[str, str]], local: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The table's rows with the box's own: a local row replaces the table's row of the same name, the rest follow."""
+    names = {r["name"] for r in local}
+    return [r for r in rows if r["name"] not in names] + local
 
 
 # ── go ────────────────────────────────────────────────────────────────────────────────────────
@@ -571,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="what runs on this box, against what is known to be vulnerable or behind")
     ap.add_argument("--only", help="sections to run, comma-separated: " + ",".join(SECTIONS))
     ap.add_argument("--forks", type=Path, default=FORKS_FILE, help="the forks table (default: the iiab checkout's)")
+    ap.add_argument("--local-forks", type=Path, default=LOCAL_FORKS_FILE, help="more rows, kept on the box (default: /etc/iiab/forks.local.tsv)")
     ap.add_argument("--accept", type=Path, default=ACCEPT_FILE, help="advisories to tolerate")
     ap.add_argument("--state-dir", type=Path, default=STATE_DIR, help="where last.txt and last.json are written")
     ap.add_argument("--mail", action="store_true", help="send the report through the email bridge")
@@ -588,6 +599,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"unknown section(s): {', '.join(sorted(unknown))}")
     accept = load_accept(a.accept)
     forks = load_forks(a.forks) if a.forks.is_file() else []
+    if a.local_forks.is_file():
+        forks = merge_forks(forks, load_forks(a.local_forks))
     report = Report()
     if "go" in sections:
         check_go(report, accept)
