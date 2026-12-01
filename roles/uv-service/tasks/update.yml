@@ -89,6 +89,18 @@
   become: true
   when: uv_service_moved
 
+- name: Install the units of {{ svc.name }}
+  ansible.builtin.include_tasks: units.yml
+
+- name: Enable and start the timers of {{ svc.name }} (one added since the install is not yet enabled)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: "{{ svc.timers }}"
+  become: true
+  when: svc.enabled | bool
+
 - name: Record whether anything changed for {{ svc.name }}
   ansible.builtin.set_fact:
-    uv_service_changed: "{{ uv_service_moved or uv_service_sync is changed or uv_service_pip is changed }}"
+    uv_service_changed: "{{ uv_service_moved or uv_service_sync is changed or uv_service_pip is changed or uv_service_units is changed }}"

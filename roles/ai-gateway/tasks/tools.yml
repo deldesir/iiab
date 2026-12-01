@@ -1,6 +1,7 @@
 ---
-# The maintenance scripts the role ships and their units, installed on install, on every later pass of
-# the role and on update, so that a box follows the checkout it runs from.
+# The maintenance scripts the role ships, copied on install, on every later pass of the role and on
+# update, so that a box follows the checkout it runs from. Their units are written with the service's
+# other units (roles/uv-service/tasks/units.yml).
 - name: Install pipeline maintenance scripts
   ansible.builtin.copy:
     src: "{{ item }}"
@@ -16,18 +17,3 @@
     - deps-refresh
     - iiab-config
   become: true
-
-- name: Install the units of the maintenance scripts
-  ansible.builtin.template:
-    src: "{{ item }}"
-    dest: "/etc/systemd/system/{{ item | regex_replace('\\.j2$', '') }}"
-    mode: "0644"
-  loop: "{{ ai_gateway_maintenance_units | product(['.service.j2', '.timer.j2']) | map('join') | list }}"
-  become: true
-  register: ai_gateway_maintenance_unit_files
-
-- name: Reload systemd when a maintenance unit changed
-  ansible.builtin.systemd:
-    daemon_reload: true
-  become: true
-  when: ai_gateway_maintenance_unit_files is changed

@@ -2,6 +2,9 @@
 # Enable and restart, or disable and stop, the units and timers of one uv service. Included
 # by the calling role's enable-or-disable.yml on every run, as IIAB roles do.
 
+- name: Install the units of {{ svc.name }}
+  ansible.builtin.include_tasks: units.yml
+
 - name: Enable and restart the services of {{ svc.name }}
   ansible.builtin.systemd:
     name: "{{ item }}"
