@@ -2,6 +2,9 @@
 # The ai-update path: the gateway and its libraries move to their wanted versions, the venv
 # is re-synced, the library patches re-applied, stale bytecode cleared, the imports verified,
 # the service restarted when anything moved.
+- name: Install pipeline maintenance scripts
+  ansible.builtin.include_tasks: tools.yml
+
 - name: Move the AI Gateway and its libraries to their wanted versions and re-sync (roles/uv-service)
   ansible.builtin.include_role:
     name: uv-service

@@ -1,0 +1,18 @@
+---
+# The maintenance scripts the role ships, copied on install, on every later pass of the role and on
+# update, so that a box follows the checkout it runs from.
+- name: Install pipeline maintenance scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    mode: "0755"
+  loop:
+    - second-brain-backup
+    - fleet-backup-mail
+    - jwlinker-refresh
+    - hermes-elevate
+    - pipeline-health-check
+    - supply-check
+    - deps-refresh
+    - iiab-config
+  become: true

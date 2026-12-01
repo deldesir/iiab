@@ -135,21 +135,8 @@
     user: "{{ ai_gateway_user }}"
   become: true
 
-- name: Install pipeline maintenance scripts
-  ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/sbin/{{ item }}"
-    mode: "0755"
-  loop:
-    - second-brain-backup
-    - fleet-backup-mail
-    - jwlinker-refresh
-    - hermes-elevate
-    - pipeline-health-check
-    - supply-check
-    - deps-refresh
-    - iiab-config
-  become: true
+- name: Install pipeline maintenance scripts (tools.yml, also run on every later pass and on update)
+  ansible.builtin.include_tasks: tools.yml
 
 # TOTP-gated root window for the chat assistant (hermes-elevate).
 # Enrollment stays MANUAL and one-time: `hermes-elevate generate` as
