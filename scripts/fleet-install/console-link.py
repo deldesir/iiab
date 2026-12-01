@@ -85,7 +85,7 @@ def ensure_user(admin: Api, password: str) -> int:
         raise SystemExit(f"the task console's user {USER} is an administrator: that is not this script's doing, and it will not hand such a key to a web page")
     if found:
         uid = int(found[0]["id"])
-        admin.call("PUT", f"/users/{uid}/password", {"password": password})
+        admin.call("POST", f"/users/{uid}/password", {"password": password})      # a POST on this task console (its router, v2.19.16); a PUT is answered 404
         return uid
     made = admin.call("POST", "/users", {"name": "Fleet console", "username": USER, "email": f"{USER}@localhost", "password": password,
                                          "admin": False, "alert": False, "external": False})
