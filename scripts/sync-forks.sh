@@ -11,6 +11,8 @@
 #      are the customizations (the Postgres-only mode, the sub-path desk, the WhatsApp channel,
 #      the relative assets). A conflict aborts that fork loudly and leaves it untouched: it is a
 #      human's decision, resolved in the cache clone and pushed by hand, or left for upstream;
+#      one kind is resolved here: upstream's edits to files the fork lists in .github/fork/removed,
+#      where the removal is kept;
 #   3b. after a clean merge, fork-survival.py checks that every line the fork had added is still in
 #      the merged tree (a merge without a conflict can drop a customisation when upstream splits or
 #      moves the file); lines that are gone stop that fork like a conflict does;
@@ -136,22 +138,48 @@ sync_one() {
   fi
   say "$behind upstream commit(s) behind $target; the fork carries $ahead of its own. Test-merging…"
   local merge_out
+  local kept_removed=0
   if ! merge_out=$("${g[@]}" merge --no-ff --no-edit "$target_ref" 2>&1); then
     local conflicts
     conflicts=$("${g[@]}" diff --name-only --diff-filter=U)
-    "${g[@]}" merge --abort 2>/dev/null || true
+    # Upstream's edits to files the fork has removed on purpose are not a decision to take again: when every
+    # conflicted path is "deleted by us" and listed in the fork's .github/fork/removed (one path per line, as
+    # the fork's branch has it), the removal is kept and the merge goes on. Anything else stays a conflict.
     if [[ -n "$conflicts" ]]; then
-      say "${R}MERGE CONFLICT, left untouched. Conflicted paths:${Z}"
-      printf '    %s\n' "$conflicts" | head -20
-      RESULT[$name]="${R}CONFLICT ($behind behind, $target)${Z}: resolve in $dir"
-    else
-      say "${R}MERGE FAILED, left untouched:${Z}"; printf '    %s\n' "$merge_out" | head -5
-      RESULT[$name]="${R}merge failed ($behind behind)${Z}"
+      local listed p only_removed=1
+      listed=$("${g[@]}" show "origin/$branch:.github/fork/removed" 2>/dev/null | grep -v '^[[:space:]]*#' | sed 's/[[:space:]]*$//' || true)
+      while IFS= read -r p; do
+        # deleted by us: the index holds the base (stage 1) and theirs (stage 3), not ours (stage 2)
+        if ! grep -qxF -- "$p" <<<"$listed" || [[ "$("${g[@]}" ls-files -u -- "$p" | awk '{print $3}' | tr '\n' ' ')" != "1 3 " ]]; then
+          only_removed=0; break
+        fi
+      done <<<"$conflicts"
+      if [[ $only_removed -eq 1 ]]; then
+        while IFS= read -r p; do "${g[@]}" rm -q -- "$p"; done <<<"$conflicts"
+        if "${g[@]}" commit -q --no-edit; then
+          kept_removed=$(wc -l <<<"$conflicts")
+        fi
+      fi
     fi
-    OVERALL_RC=1
-    return
+    if [[ $kept_removed -eq 0 ]]; then
+      "${g[@]}" merge --abort 2>/dev/null || true
+      if [[ -n "$conflicts" ]]; then
+        say "${R}MERGE CONFLICT, left untouched. Conflicted paths:${Z}"
+        printf '    %s\n' "$conflicts" | head -20
+        RESULT[$name]="${R}CONFLICT ($behind behind, $target)${Z}: resolve in $dir"
+      else
+        say "${R}MERGE FAILED, left untouched:${Z}"; printf '    %s\n' "$merge_out" | head -5
+        RESULT[$name]="${R}merge failed ($behind behind)${Z}"
+      fi
+      OVERALL_RC=1
+      return
+    fi
   fi
-  say "${G}clean merge of $behind upstream commit(s) ($target).${Z}"
+  if [[ $kept_removed -gt 0 ]]; then
+    say "${G}merge of $behind upstream commit(s) ($target); upstream edited $kept_removed file(s) the fork has removed (.github/fork/removed): the removal is kept.${Z}"
+  else
+    say "${G}clean merge of $behind upstream commit(s) ($target).${Z}"
+  fi
 
   # A merge without a conflict can still drop a customisation (upstream split or moved the file the fork had
   # changed): what the fork added before the merge is compared with what the merged tree still adds. Lines
