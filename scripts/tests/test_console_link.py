@@ -74,7 +74,10 @@ class World:
                     world.users.append({"id": 2, "username": body["username"], "admin": False})
                     world.passwords[body["username"]] = body["password"]
                     return {"id": 2}
-                if method == "PUT" and path.endswith("/password"):
+                if path.endswith("/password"):                         # as the real one routes it: POST only, an administrator or the user itself
+                    if method != "POST":
+                        raise SystemExit(f"the task console answered 404 to {method} {path}")
+                    assert admin and int(parts[1]) == 2
                     world.passwords["fleet-console"] = body["password"]
                     return None
                 if (method, path) == ("GET", "/projects"):
@@ -114,7 +117,8 @@ class World:
                     proj[kind].append({**body, "id": world.new_id()})
                     return dict(proj[kind][-1])
                 item = next(x for x in proj[kind] if x["id"] == int(parts[3]))
-                if method == "PUT":
+                if method == "PUT":                                    # the real one refuses an update whose body does not name the same record and project
+                    assert body.get("id") == item["id"] and body.get("project_id") == int(parts[1]), (path, body.get("id"), body.get("project_id"))
                     item.update(body)
                 elif method == "DELETE":
                     proj[kind].remove(item)
