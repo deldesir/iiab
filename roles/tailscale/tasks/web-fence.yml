@@ -4,11 +4,20 @@
 # machine on the VPN (403). Requests from other networks are not touched. An empty list (the
 # default) leaves the web server as it was. main.yml includes this file on every run of the
 # role: './runrole tailscale' after a change to the list is what applies it.
+#
+# The file goes in /etc/nginx/sites-enabled, which nginx.conf includes at the http level, so
+# its rules reach every site. /etc/nginx/conf.d is included inside the main server only.
 
-- name: Look for the web server's settings folder, where the fence is a file
+- name: Look for the web server's folder of sites, where the fence is a file
   ansible.builtin.stat:
-    path: /etc/nginx/conf.d
-  register: tailscale_nginx_confd
+    path: /etc/nginx/sites-enabled
+  register: tailscale_nginx_sites
+
+- name: Remove /etc/nginx/conf.d/tailnet-fence.conf, where an earlier version of this role put the fence
+  ansible.builtin.file:
+    path: /etc/nginx/conf.d/tailnet-fence.conf
+    state: absent
+  register: tailscale_fence_moved
 
 - name: Refuse an entry of tailscale_web_admit that is not an address or a network
   ansible.builtin.assert:
@@ -23,23 +32,23 @@
   changed_when: false
   when: tailscale_web_admit | default([]) | length > 0
 
-- name: Install /etc/nginx/conf.d/tailnet-fence.conf from template, when tailscale_web_admit lists any address
+- name: Install /etc/nginx/sites-enabled/tailnet-fence.conf from template, when tailscale_web_admit lists any address
   ansible.builtin.template:
     src: tailnet-fence.conf.j2
-    dest: /etc/nginx/conf.d/tailnet-fence.conf
+    dest: /etc/nginx/sites-enabled/tailnet-fence.conf
     mode: "0644"
   register: tailscale_fence_installed
-  when: tailscale_nginx_confd.stat.exists and tailscale_web_admit | default([]) | length > 0
+  when: tailscale_nginx_sites.stat.exists and tailscale_web_admit | default([]) | length > 0
 
-- name: Remove /etc/nginx/conf.d/tailnet-fence.conf, when tailscale_web_admit is empty
+- name: Remove /etc/nginx/sites-enabled/tailnet-fence.conf, when tailscale_web_admit is empty
   ansible.builtin.file:
-    path: /etc/nginx/conf.d/tailnet-fence.conf
+    path: /etc/nginx/sites-enabled/tailnet-fence.conf
     state: absent
   register: tailscale_fence_removed
   when: tailscale_web_admit | default([]) | length == 0
 
 - name: Have the web server check its settings and take them, when the fence changed
-  when: tailscale_fence_installed is changed or tailscale_fence_removed is changed
+  when: tailscale_fence_installed is changed or tailscale_fence_removed is changed or tailscale_fence_moved is changed
   block:
     - name: Check the web server's settings
       ansible.builtin.command: nginx -t
@@ -58,7 +67,7 @@
   rescue:
     - name: Take the fence away again, since the web server refused its settings
       ansible.builtin.file:
-        path: /etc/nginx/conf.d/tailnet-fence.conf
+        path: /etc/nginx/sites-enabled/tailnet-fence.conf
         state: absent
 
     - name: Stop here and say so
