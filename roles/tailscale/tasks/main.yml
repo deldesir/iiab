@@ -31,6 +31,10 @@
   include_tasks: support-keys-off.yml
   when: not (tailscale_support_keys | default(false) | bool)
 
+# Fork: on every run too, so a change to the list in local_vars.yml is applied by './runrole tailscale'.
+- name: "Admit over the VPN, at the web server, only the addresses in 'tailscale_web_admit' (everyone when it is empty)"
+  include_tasks: web-fence.yml
+
 
 #- include_tasks: enable-or-disable.yml
 

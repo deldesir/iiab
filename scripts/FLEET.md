@@ -37,7 +37,7 @@ and contacts live in the hub's private inventory, never in this repository.
 - **Hub watchdog**: `fleet deploy-watchdog <box>` installs `fleet-hub-watchdog` on another
   box; after 3 failed probes it asks the hosting provider's API for the instance status and
   sends `start` if stopped (credentials in `/etc/iiab/fleet-hub-watchdog.conf` on that box).
-- **Semaphore UI** (tailnet-bound) runs each runbook as a template with survey questions;
+- **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
 - `bench-upgrade.sh` handles every app in `sites/apps.txt`, follows each app's own
   branch, keeps apps absent from the manifest at their deployed commit, and tolerates a
@@ -323,9 +323,13 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
   tailnet-only nginx listener; a `fleet-bot` user with the Fleet Manager role whose API key
   pair goes into `/etc/iiab/fleet.conf`.
 - The email bridge needs `/send-json` for the monitor's alerts.
+- Who the hub's web server answers over the VPN: `tailscale_web_admit` in the hub's
+  `local_vars.yml` lists the addresses (the operator's devices, the observer), then
+  `./runrole tailscale`. Every console on the hub is behind that web server.
 - Semaphore UI 2.x: binary from its releases to `/usr/local/bin`, a `semaphore` user, a
-  Postgres database, `/etc/semaphore/config.json` (dialect, interface = tailnet address,
-  port, tmp_path, web_host, the three keys), `semaphore user add --admin`, a sudoers rule
+  Postgres database, `/etc/semaphore/config.json` (dialect, interface = loopback,
+  port, tmp_path, web_host, the three keys), an NGINX listener on the tailnet address as its
+  door, `semaphore user add --admin`, a sudoers rule
   for `/usr/local/sbin/fleet*`, then seed project, local repository (this repo's path),
   inventory and templates through its API (`semaphore-seed.py`).
 

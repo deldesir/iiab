@@ -68,7 +68,7 @@ import json, sys
 old, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
 for k in ("access_key_encryption", "cookie_hash", "cookie_encryption"):   # the restored rows were encrypted with the old keys
     new[k] = old[k]
-new["interface"] = sys.argv[3]; new["web_host"] = f"http://{sys.argv[3]}:3002"
+new["interface"] = "127.0.0.1"; new["web_host"] = f"http://{sys.argv[3]}:3002"
 json.dump(new, open(sys.argv[2], "w"), indent=2)
 PY
   chown semaphore:semaphore /etc/semaphore/config.json; systemctl start semaphore

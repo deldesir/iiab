@@ -237,6 +237,9 @@ tailscale_install: True
 tailscale_enabled: False    # Stub var, doesn't yet do anything!
 # The upstream project's remote-support keys (root for its maintainers) are opt-in:
 tailscale_support_keys: False
+# Over the VPN, NGINX answers only the addresses or networks listed here, plus the machine's
+# own, and refuses every other machine on the VPN (403). Empty = everyone on the VPN.
+tailscale_web_admit: []
 
 # proot-distro - android/termux defined
 #is_proot: "{{ (('proot-distro' in ((ansible_facts['kernel'] | default('')) | lower))
