@@ -16,7 +16,7 @@
   ansible.builtin.command: bash /opt/iiab/iiab/scripts/install-release-binary.sh "{{ rapidpro_courier_binary_url }}" "{{ rapidpro_courier_bin }}"
   become: true
   when:
-    - "'courier' not in ai_update_skip"
+    - "'courier' not in ai_update_skip_now"
     - courier_git_result.changed | default(false)
   register: courier_download_result
   failed_when: false
@@ -35,7 +35,7 @@
     GOARCH: "{{ rapidpro_go_arch }}"
   become: true
   when:
-    - "'courier' not in ai_update_skip"
+    - "'courier' not in ai_update_skip_now"
     - courier_git_result.changed | default(false)
     - courier_download_result.rc | default(1) != 0
   register: courier_build_result
@@ -52,7 +52,7 @@
   ansible.builtin.command: bash /opt/iiab/iiab/scripts/install-release-binary.sh "{{ rapidpro_mailroom_binary_url }}" "{{ rapidpro_mailroom_bin }}"
   become: true
   when:
-    - "'mailroom' not in ai_update_skip"
+    - "'mailroom' not in ai_update_skip_now"
     - mailroom_git_result.changed | default(false)
   register: mailroom_download_result
   failed_when: false
@@ -71,7 +71,7 @@
     GOARCH: "{{ rapidpro_go_arch }}"
   become: true
   when:
-    - "'mailroom' not in ai_update_skip"
+    - "'mailroom' not in ai_update_skip_now"
     - mailroom_git_result.changed | default(false)
     - mailroom_download_result.rc | default(1) != 0
   register: mailroom_build_result
@@ -87,6 +87,6 @@
 - name: "Install WuzAPI binary (gz-preferred, checksum-verified)"
   ansible.builtin.command: bash /opt/iiab/iiab/scripts/install-release-binary.sh "{{ wuzapi_binary_url }}" "{{ wuzapi_dir }}/wuzapi"
   become: true
-  when: "'wuzapi' not in ai_update_skip"
+  when: "'wuzapi' not in ai_update_skip_now"
   register: wuzapi_binary_result
   changed_when: "'installed' in wuzapi_binary_result.stdout"

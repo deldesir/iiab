@@ -40,12 +40,12 @@
     chmod 755 {{ rapidpro_dir }}/run 2>/dev/null || true
   become: true
   changed_when: false
-  when: "'rapidpro' not in ai_update_skip"
+  when: "'rapidpro' not in ai_update_skip_now"
 
 - name: "Clean stale DynamoDB/ES spool files (local-first mode)"
   ansible.builtin.shell: rm -f {{ rapidpro_dir }}/spool/*/dynamo/*.jsonl {{ rapidpro_dir }}/spool/*/elastic/*.jsonl
   become: true
   changed_when: false
   when:
-    - "'rapidpro' not in ai_update_skip"
+    - "'rapidpro' not in ai_update_skip_now"
     - not (rapidpro_aws_enabled | default(false))

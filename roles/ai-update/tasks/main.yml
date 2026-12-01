@@ -13,6 +13,8 @@
     # decides the binary install and the restart). One failure anywhere lands in the rescue.
     - name: Stage 0 - the roles' variables and git's safe.directory entries
       ansible.builtin.include_tasks: prepare.yml
+    - name: Stage 0 - is this run a move of the flow engine, and was it asked for?
+      ansible.builtin.include_tasks: hold.yml
     - name: Stage 1 - the uv services' update entries, the other repositories pulled
       ansible.builtin.include_tasks: pull.yml
     - name: Stage 2 - the Go services' release binaries

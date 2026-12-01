@@ -24,8 +24,19 @@
     - option: ai_update_last_run
       value: "{{ lookup('pipe', 'date --iso-8601=seconds') }}"
     - option: ai_update_skipped
-      value: "{{ ai_update_skip | join(',') or 'none' }}"
+      value: "{{ ai_update_skip_now | join(',') or 'none' }}"
+    - option: ai_update_held
+      value: "{{ ai_update_held }}"
 
 - name: Update complete
   ansible.builtin.debug:
     msg: "Cognitive pipeline updated. All changed services restarted."
+  when: not ai_update_held
+
+- name: Update complete, the flow engine held
+  ansible.builtin.debug:
+    msg: >-
+      The flow engine was held where it is: {{ rapidpro_pending_migrations.stdout }} new migration(s) of the web app wait.
+      The rest was updated. To move the flow engine, follow scripts/SYNC-ROUND.md, section 9, and pass
+      ai_update_accept_migrations: true.
+  when: ai_update_held
