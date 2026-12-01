@@ -177,3 +177,10 @@ def test_the_three_commands_show_list_and_add_and_remove_nothing(scratch, fake, 
     assert cli.main(["keys", "status", "shop"]) == 0 and "night guard" in capsys.readouterr().out
     hotel["ssh-keygen -lf"] = (255, "ssh: connect to host: timed out")                       # a box that does not answer is said, never read as "no keys"
     assert cli.main(["keys", "status", "hotel"]) == 1 and "did not answer" in capsys.readouterr().out
+
+
+def test_the_older_command_points_to_the_one_that_keeps_the_list(scratch, fake):
+    for old in (["authorize-key", "next-hub.pub", "--all"], ["authorize-key", "x.pub", "box-002", "--check"], ["authorize-key"]):
+        with pytest.raises(SystemExit, match="(?s)authorize-key is replaced.*fleet keys trust NAME FILE.pub.*fleet keys apply"):
+            cli.main(old)
+    assert not fake.calls                                                                    # it reaches no machine

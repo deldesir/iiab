@@ -163,36 +163,3 @@ def cmd_hostname(a, inv):
     if rc == 0:
         print(f"Check: ssh {box['ssh_user']}@{box['reach']['ssh']} hostname   # {box['id']}; fleet tailnet shows the node's name once its admins rename it")
     return 0 if rc == 0 else 1
-
-
-def cmd_authorize_key(a, inv):
-    """Let another machine (typically the next hub) in as root on the selected boxes: append
-    its public key to /root/.ssh/authorized_keys where it is missing. --check only reports."""
-    pub = Path(a.file).read_text().strip().splitlines()
-    pub = [l for l in pub if l and not l.startswith("#")]
-    if len(pub) != 1 or not re.match(r"^(ssh-(rsa|ed25519)|ecdsa-sha2-\S+) \S+", pub[0]):
-        sys.exit("fleet: expected one OpenSSH public key line in the file")
-    key = pub[0]
-    keytype, blob = key.split()[:2]
-    require_targets(a)
-    rc_all = 0
-    for b in select_boxes(inv, a.ids, a.all):
-        probe = f"grep -qsF {shlex.quote(blob)} /root/.ssh/authorized_keys && echo PRESENT || echo ABSENT"
-        rc, out = run_on(b, probe, timeout=30)
-        if rc != 0 and "ABSENT" not in out and "PRESENT" not in out:
-            print(f"{label(b)}: unreachable ({out[-80:]})")
-            rc_all = 1
-            continue
-        if "PRESENT" in out:
-            print(f"{label(b)}: already present")
-            continue
-        if a.check:
-            print(f"{label(b)}: absent")
-            continue
-        add = (f"install -d -m 700 /root/.ssh && printf '%s\\n' {shlex.quote(key)} >> /root/.ssh/authorized_keys"
-               f" && chmod 600 /root/.ssh/authorized_keys && echo ADDED")
-        rc, out = run_on(b, add, timeout=30)
-        print(f"{label(b)}: {'added' if 'ADDED' in out else 'FAILED ' + out[-80:]}")
-        rc_all = rc_all or (0 if "ADDED" in out else 1)
-    log_action(f"authorize-key {keytype} {blob[-12:]} check={a.check} boxes={','.join(b['id'] for b in select_boxes(inv, a.ids, a.all))}")
-    return rc_all
