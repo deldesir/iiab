@@ -1,0 +1,52 @@
+---
+# Stage 1b, only on a move with ai_update_stop_writers: stop the timers that write and then the writers, in
+# the order of ai_update_writers (the bridge first, so that a message that reaches WhatsApp meanwhile waits
+# there). A unit this box does not have is left out. What was stopped is kept for start.yml and the record.
+
+- name: Which of the writers this box has
+  ansible.builtin.command: >-  # noqa: command-instead-of-module (a listing, not a state change)
+    systemctl list-unit-files --no-legend --plain
+    {{ ai_update_stop_units | map('regex_replace', '$', '.service') | join(' ') }}
+  register: ai_update_writer_files
+  changed_when: false
+  failed_when: false
+  when: ai_update_stop_units | length > 0
+
+- name: The writers to stop, those this box has, in order
+  ansible.builtin.set_fact:
+    ai_update_stopped_units: >-
+      {{ ai_update_stop_units
+         | select('in', (ai_update_writer_files.stdout_lines | default([]))
+                        | map('split') | map('first') | map('regex_replace', '\.service$', '') | list)
+         | list }}
+
+- name: The timers that write, running on this box
+  ansible.builtin.command: >-  # noqa: command-instead-of-module (a listing, not a state change)
+    systemctl list-units --type=timer --state=active --no-legend --plain {{ ai_update_timer_globs | join(' ') }}
+  register: ai_update_timer_units
+  changed_when: false
+  failed_when: false
+  when: ai_update_stop_units | length > 0
+
+- name: The timers to stop
+  ansible.builtin.set_fact:
+    ai_update_stopped_timers: "{{ (ai_update_timer_units.stdout_lines | default([])) | map('split') | map('first') | list }}"
+
+- name: Stop the timers that write, for the move
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+  become: true
+  loop: "{{ ai_update_stopped_timers }}"
+
+- name: Stop the writers, in order, for the move
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+  become: true
+  loop: "{{ ai_update_stopped_units }}"
+
+- name: The move begins, with the writers stopped
+  ansible.builtin.debug:
+    msg: "Stopped for the move: {{ ai_update_stopped_units | join(', ') }}; timers: {{ ai_update_stopped_timers | length }}."
+  when: ai_update_stopped_units | length > 0

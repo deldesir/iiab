@@ -15,17 +15,30 @@
       ansible.builtin.include_tasks: prepare.yml
     - name: Stage 0 - is this run a move of the flow engine, and was it asked for?
       ansible.builtin.include_tasks: hold.yml
+    - name: Stage 0 - what a move stops and starts again
+      ansible.builtin.include_tasks: move-plan.yml
     - name: Stage 1 - the uv services' update entries, the other repositories pulled
       ansible.builtin.include_tasks: pull.yml
+    - name: Stage 1b - on a move, the writers stopped before the binaries and the migration
+      ansible.builtin.include_tasks: stop.yml
+      when: ai_update_stop_units | length > 0
     - name: Stage 2 - the Go services' release binaries
       ansible.builtin.include_tasks: binaries.yml
     - name: Stage 3 - patches, post-update steps, static assets, permissions, spool
       ansible.builtin.include_tasks: apply.yml
     - name: Stage 4 - restart what changed
       ansible.builtin.include_tasks: restart.yml
+    - name: Stage 4b - after a move, the writers started again in order, then the timers
+      ansible.builtin.include_tasks: start.yml
+      when: ai_update_stopped_units | default([]) | length > 0
     - name: Stage 5 - the run recorded
       ansible.builtin.include_tasks: record.yml
   rescue:
     - name: "UPDATE FAILED — SEE ERROR ABOVE"
       ansible.builtin.fail:
-        msg: "Pipeline update failed. Check the error above. Some services may need manual restart."
+        msg: >-
+          Pipeline update failed. Check the error above. Some services may need manual restart.
+          {% if ai_update_stopped_units | default([]) | length > 0 %}Stopped for the move and NOT started again:
+          {{ ai_update_stopped_units | join(', ') }}; timers: {{ ai_update_stopped_timers | default([]) | join(', ') }}.
+          Read scripts/SYNC-ROUND.md, section 9, before starting them: a migration that failed is rolled back,
+          one that ended wants the new binaries.{% endif %}

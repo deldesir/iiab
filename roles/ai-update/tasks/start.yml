@@ -1,0 +1,18 @@
+---
+# Stage 4b, only after stop.yml stopped something: start every writer again, restarted in the opposite order
+# of the stop (the gateway first, the message handler after it), whether or not stage 4 already started it,
+# so that the order holds; then the timers.
+
+- name: Start the writers again, in order, after the move
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  become: true
+  loop: "{{ ai_update_start_units | select('in', ai_update_stopped_units | default([])) | list }}"
+
+- name: Start the timers again after the move
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: started
+  become: true
+  loop: "{{ ai_update_stopped_timers | default([]) }}"
