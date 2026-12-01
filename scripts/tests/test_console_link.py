@@ -84,13 +84,13 @@ class World:
                     pid = world.new_id()
                     world.projects[pid] = {"name": body["name"], "members": {uid: "owner"}, "keys": [], "inventory": [], "environment": [], "repositories": [], "templates": []}
                     return {"id": pid, "name": body["name"]}
-                if (method, path) == ("GET", "/user/tokens"):
-                    return [{"id": t["id"], "expired": t["expired"]} for t in world.tokens if t["user"] == who]
-                if (method, path) == ("POST", "/user/tokens"):
-                    world.tokens.append({"id": f"token-{len(world.tokens) + 1}", "user": who, "expired": False})
+                if (method, path) == ("GET", "/user/tokens"):          # as the real one lists them: the first eight characters only
+                    return [{"id": t["id"][:8], "expired": t["expired"]} for t in world.tokens if t["user"] == who]
+                if (method, path) == ("POST", "/user/tokens"):         # the whole token is told once, here
+                    world.tokens.append({"id": f"{len(world.tokens) + 1:08d}" + "k" * 36, "user": who, "expired": False})
                     return {"id": world.tokens[-1]["id"]}
-                if method == "DELETE" and path.startswith("/user/tokens/"):
-                    next(t for t in world.tokens if t["id"] == parts[-1])["expired"] = True
+                if method == "DELETE" and path.startswith("/user/tokens/"):      # and it expires one by those eight characters
+                    next(t for t in world.tokens if t["user"] == who and t["id"].startswith(parts[-1]))["expired"] = True
                     return None
                 assert parts[0] == "project", (method, path)
                 proj = world.projects[int(parts[1])]
@@ -143,7 +143,8 @@ def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothi
     assert link.main([]) == 0
     out = capsys.readouterr().out
     conf = json.loads(hub.site.read_text())
-    assert conf == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0, "fleet_tasks_url": "http://127.0.0.1:3002", "fleet_tasks_token": "token-1"}
+    assert conf == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0, "fleet_tasks_url": "http://127.0.0.1:3002", "fleet_tasks_token": hub.tokens[0]["id"]}
+    assert len(conf["fleet_tasks_token"]) == 44 and not hub.tokens[0]["expired"]                              # the whole key, and alive: the one it just made is not taken for an old one
     assert stat.S_IMODE(hub.site.stat().st_mode) == 0o640 and not list(hub.site.parent.glob("*.tmp"))        # same mode, nothing left beside it
     mine = hub.console()
     assert sorted(t["name"] for t in mine["templates"]) == ["Fleet · check", "Fleet · reboot", "Fleet · resume", "Fleet · suspend"]      # no rollout, no role run
@@ -153,13 +154,13 @@ def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothi
     assert mine["environment"][0]["env"] == MARKED and mine["repositories"][0]["git_url"] == "/srv/scripts"
     assert hub.users[1] == {"id": 2, "username": "fleet-console", "admin": False} and mine["members"][2] == "task_runner" and 2 not in hub.projects[7]["members"]
     assert "project made" in out and "added, as task_runner" in out and "it sees that project and its 4 tasks, nothing else" in out and "on this machine" in out
-    for secret in ("token-1", "admin-secret", "db-secret", hub.passwords["fleet-console"]):
+    for secret in (hub.tokens[0]["id"], hub.tokens[0]["id"][:8], "admin-secret", "db-secret", hub.passwords["fleet-console"]):
         assert secret not in out                                                                             # nothing secret is printed
     assert not any(t["user"] == "fleet" for t in hub.tokens)                                                 # and no key of the administrator's is left behind
     first_password = hub.passwords["fleet-console"]
     assert link.main([]) == 0                                                                                # again: a fresh key, the old one dead, nothing made twice
     out = capsys.readouterr().out
-    assert json.loads(hub.site.read_text())["fleet_tasks_token"] == "token-2" and [t["expired"] for t in hub.tokens] == [True, False]
+    assert json.loads(hub.site.read_text())["fleet_tasks_token"] == hub.tokens[1]["id"] and [t["expired"] for t in hub.tokens] == [True, False]
     assert hub.passwords["fleet-console"] != first_password and "as it was" in out and "already there" in out and "(1 older one(s) expired)" in out
     assert len(hub.users) == 2 and len(hub.projects) == 2 and len(mine["templates"]) == 4 and len(mine["repositories"]) == 1
     # whatever was widened by hand is put back

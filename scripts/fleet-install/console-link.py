@@ -156,11 +156,17 @@ def ensure_member(admin: Api, pid: int, uid: int) -> str:
 
 
 def expire_tokens(me: Api, keep: str | None = None) -> int:
+    """Expire this user's tokens, all but `keep`. The task console lists a token by its first
+    characters only (eight, at v2.19) and expires one by those same characters: so the token to
+    keep is the one whose listed beginning it starts with. Comparing the two whole, as this
+    did at first, took the fresh token for an old one and expired it."""
     n = 0
     for t in me.call("GET", "/user/tokens") or []:
-        if t.get("id") and t["id"] != keep and not t.get("expired"):
-            me.call("DELETE", f"/user/tokens/{t['id']}", ok=(404,))
-            n += 1
+        shown = str(t.get("id") or "")
+        if not shown or t.get("expired") or (keep and keep.startswith(shown)):
+            continue
+        me.call("DELETE", f"/user/tokens/{shown}", ok=(404,))
+        n += 1
     return n
 
 
