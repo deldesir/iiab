@@ -200,6 +200,10 @@ a release manifest instead; `RESTORE=0` keeps the current database (code-only). 
   cache clone: commit the merge, test, push the `sync-<date>` branch and open the pull request by
   hand. Push before the script runs on that fork again: a run resets the cache clone's branch
   to the fork's.
+- A fork can remove files of upstream's on purpose and list them in `.github/fork/removed` (the
+  install repository and mailroom do, for upstream's workflow files). When upstream edits one,
+  `sync-forks.sh` keeps the removal and goes on; a conflict on any other path stops that fork as
+  before.
 - **A clean merge can drop a customisation**, for instance when upstream splits or moves the
   file it lives in. `sync-forks.sh` runs `fork-survival.py` after every clean merge: what the
   fork added before the merge against what the merged tree still adds. Lines that are gone stop
