@@ -103,3 +103,20 @@ def test_a_real_conflict_beside_a_listed_removal_stays_a_conflict(estate):
     assert run.returncode != 0
     assert "MERGE CONFLICT" in run.stdout and "the removal is kept" not in run.stdout
     assert git(tmp_path / "cache" / "demo", "status", "--porcelain") == ""   # left untouched: the merge was aborted
+
+
+def test_a_listed_file_the_fork_still_carries_stays_a_conflict(estate):
+    """Listed as removed, but the fork has put a file of that name back: both sides changed it, nothing is removed."""
+    tmp_path, up, hub = estate
+    fork = tmp_path / "fork"
+    write(fork, WORKFLOW, "name: the fork's own\non: push\n")
+    git(fork, "add", "-A")
+    git(fork, "commit", "-q", "-m", "the fork puts a workflow of that name back")
+    git(fork, "push", "-q", str(hub / "fork.git"), "HEAD:main")
+    push_upstream(up, hub, **{WORKFLOW: "name: CI\non: [push, pull_request]\n"})
+    run = sync(tmp_path)
+    assert run.returncode != 0
+    assert "MERGE CONFLICT" in run.stdout and "the removal is kept" not in run.stdout
+    clone = tmp_path / "cache" / "demo"
+    assert (clone / WORKFLOW).read_text() == "name: the fork's own\non: push\n"   # the fork's file is untouched
+
