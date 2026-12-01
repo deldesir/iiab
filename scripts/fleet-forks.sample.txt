@@ -1,6 +1,5 @@
 # Repositories the fleet deploys from: one owner/repo per line. Copy to /etc/iiab/fleet-forks.txt
-# on the observer and complete it with the private ones (the training kits, the records, the
-# fleet site app) and the storefront repositories; the file is private because names are.
+# and add the others the fleet deploys from.
 deldesir/iiab
 deldesir/iiab-admin-console
 deldesir/iiab-factory
@@ -28,6 +27,7 @@ deldesir/wuzapi
 deldesir/gateway
 deldesir/rivebot
 deldesir/mempalace
+deldesir/rivescript-python
 deldesir/hermes-agent
 deldesir/email-bridge
 deldesir/organized-app

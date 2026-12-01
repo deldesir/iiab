@@ -33,8 +33,14 @@ done
 # how each suite is synced and run (the repository's own CI does the same)
 declare -A SYNC_ARGS=([gateway]="--all-extras" [talkmaster]="--all-extras" [jwlinker]="--all-extras" [rivebot]="--all-extras")
 UV=${UV_BIN:-/usr/local/bin/uv}
-GIT=(git -c user.name="${GIT_USER_NAME:-Blondel Mondesir}" -c user.email="${GIT_USER_EMAIL:-blondel.md@gmail.com}")
 export HOME=${HOME:-/root}
+# commits are attributed to GIT_USER_NAME / GIT_USER_EMAIL when set, otherwise to git's own configuration
+GIT=(git)
+if [[ -n "${GIT_USER_NAME:-}" ]]; then GIT+=(-c user.name="$GIT_USER_NAME"); fi
+if [[ -n "${GIT_USER_EMAIL:-}" ]]; then GIT+=(-c user.email="$GIT_USER_EMAIL"); fi
+if ! "${GIT[@]}" config user.name >/dev/null || ! "${GIT[@]}" config user.email >/dev/null; then
+  echo "deps-refresh: no git identity: set GIT_USER_NAME and GIT_USER_EMAIL, or git's user.name and user.email" >&2; exit 2
+fi
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 if ! gh auth status >/dev/null 2>&1; then say "gh is not logged in here: nothing to do"; exit 0; fi

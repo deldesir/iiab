@@ -109,7 +109,7 @@ def test_grouping_and_version_order():
 
 def test_drift_reads_github_compare_from_the_fork_side():
     sc = load()
-    # courier, 2026-11-07: upstream had 24 commits the fork lacked; the fork carried 65 of its own
+    # upstream 24 commits ahead of the fork, the fork carrying 65 of its own
     assert sc.drift({"ahead_by": 24, "behind_by": 65, "status": "diverged"}) == (24, 65)
     assert sc.drift({}) == (0, 0)
 

@@ -69,8 +69,14 @@ if [[ -t 1 ]]; then R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[1m'; Z=$'\e[0m
 say() { printf '%s\n' "$*"; }
 hdr() { printf '\n%s== %s ==%s\n' "$B" "$*" "$Z"; }
 
-# git in the cache clone: the ownership guard relaxed (clones are root-owned), merges attributed to the fork owner.
-GIT=(git -c safe.directory='*' -c user.name="${GIT_USER_NAME:-Blondel Mondesir}" -c user.email="${GIT_USER_EMAIL:-blondel.md@gmail.com}")
+# git in the cache clone: the ownership guard relaxed (clones are root-owned). Merges are attributed to
+# GIT_USER_NAME / GIT_USER_EMAIL when set, otherwise to git's own configuration.
+GIT=(git -c safe.directory='*')
+if [[ -n "${GIT_USER_NAME:-}" ]]; then GIT+=(-c user.name="$GIT_USER_NAME"); fi
+if [[ -n "${GIT_USER_EMAIL:-}" ]]; then GIT+=(-c user.email="$GIT_USER_EMAIL"); fi
+if ! "${GIT[@]}" config user.name >/dev/null || ! "${GIT[@]}" config user.email >/dev/null; then
+  echo "No git identity: set GIT_USER_NAME and GIT_USER_EMAIL, or git's user.name and user.email." >&2; exit 2
+fi
 
 declare -A RESULT
 OVERALL_RC=0

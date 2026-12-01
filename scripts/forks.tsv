@@ -14,6 +14,7 @@ mailroom	go	deldesir/mailroom	main	nyaruka/mailroom	main	rapidpro:rapidpro_mailr
 courier	go	deldesir/courier	main	nyaruka/courier	main	rapidpro:rapidpro_courier_release	tag	release tags shadow upstream's
 wuzapi	go	deldesir/wuzapi	main	asternic/wuzapi	main	wuzapi:wuzapi_release	branch	own release sequence (upstream tags none)
 mempalace	python	deldesir/mempalace	develop	MemPalace/mempalace	develop	-	branch	inside the gateway venv
+rivescript-python	python	deldesir/rivescript-python	master	aichaos/rivescript-python	master	-	branch	inside the rivebot venv (rivebot's pyproject names it); upstream quiet since 2021
 organized-app	js	deldesir/organized-app	main	sws2apps/organized-app	main	-	branch	the congregation SPA
 frappe	frappe	deldesir/frappe	develop	frappe/frappe	develop	-	branch	benches
 erpnext	frappe	deldesir/erpnext	develop	frappe/erpnext	develop	-	branch	benches
