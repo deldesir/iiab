@@ -28,6 +28,7 @@ class World:
     def __init__(self):
         self.users = [{"id": 1, "username": "fleet", "admin": True}]
         self.passwords, self.tokens, self.next, self.leak = {"fleet": "admin-secret"}, [], 100, False
+        self.logins = []
         tasks = [("Fleet · check", "check.sh", ["BOX"]), ("Fleet · reboot", "reboot.sh", ["BOX", "NOW"]), ("Fleet · suspend", "suspend.sh", ["BOX", "REASON"]),
                  ("Fleet · resume", "resume.sh", ["BOX"]), ("Fleet · upgrade", "upgrade.sh", ["BOX", "RELEASE", "NOW"]), ("IIAB · run role", "runrole.sh", ["BOX", "ROLE"])]
         self.projects = {7: {"name": "Fleet", "members": {1: "owner"}, "keys": [], "inventory": [], "environment": [],
@@ -52,6 +53,7 @@ class World:
             def login(self, user, password):
                 if world.passwords.get(user) != password:
                     raise SystemExit("the task console answered 401 to POST /auth/login")
+                world.logins.append(user)
                 self.who = user
                 return self
 
@@ -131,6 +133,7 @@ def hub(tmp_path, monkeypatch):
     world = World()
     conf = tmp_path / "fleet.conf"
     conf.write_text("# the hub\nFLEET_SITE_NAME=fleet.local\nSEMAPHORE_URL=http://hub.example.test:3002\nSEMAPHORE_ADMIN_USER=fleet\nSEMAPHORE_ADMIN_PASSWORD=admin-secret\n")
+    world.conf = conf
     site = tmp_path / "bench" / "sites" / "fleet.local"
     site.mkdir(parents=True)
     (site / "site_config.json").write_text(json.dumps({"db_name": "x", "db_password": "db-secret", "developer_mode": 0}))
@@ -184,6 +187,18 @@ def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothi
     assert link.main(["--off"]) == 0
     assert all(t["expired"] for t in hub.tokens) and json.loads(hub.site.read_text()) == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0}
     assert "taken away" in capsys.readouterr().out
+
+
+def test_the_scripts_sign_in_with_their_own_account_not_the_operators(hub, capsys):
+    # an install made before the scripts had an account: the operator's account, as before
+    assert link.main([]) == 0 and hub.logins[0] == "fleet"
+    # the install made the scripts an account and wrote it to fleet.conf: the operator's is not used
+    hub.users.append({"id": 50, "username": "fleet-scripts", "admin": True})
+    hub.passwords["fleet-scripts"] = "scripts-secret"
+    hub.conf.write_text(hub.conf.read_text() + "SEMAPHORE_SCRIPTS_USER=fleet-scripts\nSEMAPHORE_SCRIPTS_PASSWORD=scripts-secret\n")
+    hub.logins.clear()
+    assert link.main([]) == 0
+    assert "fleet-scripts" in hub.logins and "fleet" not in hub.logins          # the operator's account is free to take a second factor
 
 
 def test_it_refuses_rather_than_hand_a_wide_key_to_a_web_page(hub, capsys):

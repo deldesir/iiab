@@ -200,7 +200,8 @@ def main(argv: list[str]) -> int:
     conf = read_conf()
     site_config = BENCH / "sites" / conf["FLEET_SITE_NAME"] / "site_config.json"
     base = conf["SEMAPHORE_URL"].rstrip("/")
-    admin = Api(base).login(conf["SEMAPHORE_ADMIN_USER"], conf["SEMAPHORE_ADMIN_PASSWORD"])
+    who = "SCRIPTS" if conf.get("SEMAPHORE_SCRIPTS_USER") else "ADMIN"   # the scripts' own account when the install made one
+    admin = Api(base).login(conf[f"SEMAPHORE_{who}_USER"], conf[f"SEMAPHORE_{who}_PASSWORD"])
     fleet = named(admin, "/projects", PROJECT)
     if not fleet:
         raise SystemExit(f"the task console has no {PROJECT} project: run semaphore-seed.py first")

@@ -334,7 +334,9 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
 - Semaphore UI 2.x: binary from its releases to `/usr/local/bin`, a `semaphore` user, a
   Postgres database, `/etc/semaphore/config.json` (dialect, interface = loopback,
   port, tmp_path, web_host, the three keys), an NGINX listener on the tailnet address as its
-  door, `semaphore user add --admin`, a sudoers rule
+  door, a second administrator `fleet-scripts` whose password is in `fleet.conf`
+  (`SEMAPHORE_SCRIPTS_USER`, `SEMAPHORE_SCRIPTS_PASSWORD`) and whom the setup scripts sign in
+  as, so the operator's own account can take a second factor, `semaphore user add --admin`, a sudoers rule
   for `/usr/local/sbin/fleet*`, then seed project, local repository (this repo's path),
   inventory and templates through its API (`semaphore-seed.py`).
 

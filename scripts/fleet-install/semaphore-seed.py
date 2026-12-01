@@ -43,7 +43,9 @@ class Api:
 
 
 api = Api()
-api.call("POST", "/auth/login", {"auth": conf["SEMAPHORE_ADMIN_USER"], "password": conf["SEMAPHORE_ADMIN_PASSWORD"]}, raw=True)
+# the scripts' own account when the install made one, so the operator's account may carry a second factor
+who = "SCRIPTS" if conf.get("SEMAPHORE_SCRIPTS_USER") else "ADMIN"
+api.call("POST", "/auth/login", {"auth": conf[f"SEMAPHORE_{who}_USER"], "password": conf[f"SEMAPHORE_{who}_PASSWORD"]}, raw=True)
 
 projects = api.call("GET", "/projects")
 proj = next((p for p in projects if p["name"] == "Fleet"), None) or api.call("POST", "/projects", {"name": "Fleet", "alert": False, "max_parallel_tasks": 1})

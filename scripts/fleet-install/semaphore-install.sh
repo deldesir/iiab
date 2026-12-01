@@ -68,6 +68,19 @@ chmod 0600 $FLEET_CONF
 echo "=== $(date +%T) migrate + admin"
 sudo -u semaphore -H /usr/local/bin/semaphore migrate --config $CONF >/dev/null
 sudo -u semaphore -H /usr/local/bin/semaphore user add --admin --login fleet --name "Fleet operator" --email "${FLEET_OPERATOR_EMAIL:-$(grep -oE '^RECIPIENT="?[^"]+' /etc/iiab/fleet-backup.conf 2>/dev/null | cut -d= -f2 | tr -d '"')}" --password "$ADMPW" --config $CONF >/dev/null 2>&1 || echo "admin user exists (kept)"
+# The account the setup scripts sign in with (semaphore-seed.py, semaphore-run.py, console-link.py),
+# so that the operator's own account can take a second factor. Its password lives in fleet.conf
+# (0600) and is set from there on every run.
+SPW=$(grep -oE '^SEMAPHORE_SCRIPTS_PASSWORD=.*' $FLEET_CONF 2>/dev/null | cut -d= -f2- || true)
+[ -n "$SPW" ] || SPW=$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-22)
+if sudo -u semaphore -H /usr/local/bin/semaphore user add --admin --login fleet-scripts --name "Fleet setup scripts" --email "scripts@$(grep -oE '^FLEET_SITE_NAME=.*' $FLEET_CONF | cut -d= -f2- || echo fleet.local)" --password "$SPW" --config $CONF >/dev/null 2>&1; then
+  echo "scripts user made"
+else
+  sudo -u semaphore -H /usr/local/bin/semaphore user change-by-login --login fleet-scripts --password "$SPW" --config $CONF >/dev/null 2>&1 || { echo "SEMAPHORE-INSTALL-FAILED: the scripts user exists and its password could not be set"; exit 1; }
+  echo "scripts user exists: password set from fleet.conf"
+fi
+grep -q "^SEMAPHORE_SCRIPTS_USER=" $FLEET_CONF 2>/dev/null || printf 'SEMAPHORE_SCRIPTS_USER=fleet-scripts\nSEMAPHORE_SCRIPTS_PASSWORD=%s\n' "$SPW" >> $FLEET_CONF
+chmod 0600 $FLEET_CONF
 echo "=== $(date +%T) sudoers + unit"
 cat > /etc/sudoers.d/semaphore-fleet <<SUDO
 # Semaphore task templates run the fleet command as root, nothing else.
