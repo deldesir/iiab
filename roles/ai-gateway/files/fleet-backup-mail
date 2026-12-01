@@ -193,6 +193,16 @@ backup_box() {
   pull "$box" "$BENCH/sites/$SITE/public/files/" "$DEST/$label/files/public/" --delete || return 1
   pull "$box" "$BENCH/sites/$SITE/private/files/" "$DEST/$label/files/private/" --delete || return 1
 
+  # The flow engine's database, on a box that carries it (its contacts, messages and flows live
+  # nowhere else): dumped on the box, root-only, and taken into the same bundle.
+  local flow=""
+  if on "$box" "test -d /opt/iiab/rapidpro && sudo -u postgres psql -Atc \"select 1 from pg_database where datname='temba'\" | grep -q 1"; then
+    if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc temba > /var/backups/temba-nightly.dump.new && mv -f /var/backups/temba-nightly.dump.new /var/backups/temba-nightly.dump"; then
+      pull "$box" /var/backups/temba-nightly.dump "$out/" && flow=$out/temba-nightly.dump
+    fi
+    [ -n "$flow" ] || { echo "  the flow engine's database could not be dumped" >&2; return 1; }
+  fi
+
   local mtime age_h warn=""
   mtime=$(on "$box" "stat -c %Y '$db'") || return 1
   age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
@@ -202,6 +212,7 @@ backup_box() {
   # backup key when the box encrypts natively — safe, the bundle is encrypted).
   local stage=$WORK/$label; mkdir -p "$stage"
   cp -a "$out"/${prefix}-* "$stage/"
+  [ -n "$flow" ] && cp -a "$flow" "$stage/"
   tar -czf "$stage/uploaded-files.tar.gz" -C "$DEST/$label" files
   local native=""
   if [[ "$(basename "$db")" == *-enc.* ]]; then
@@ -218,6 +229,11 @@ backup_box() {
     fi
     echo "  tar xzf uploaded-files.tar.gz   # then copy files/public + files/private into sites/$SITE/"
     echo "  bench --site $SITE migrate"
+    if [ -n "$flow" ]; then
+      echo
+      echo "The flow engine's database (temba-nightly.dump, pg_dump custom format), with the flow engine stopped:"
+      echo "  sudo -u postgres pg_restore --clean --if-exists -d temba temba-nightly.dump"
+    fi
     echo
     echo "The *site_config_backup* file holds the site's encryption_key: copy that key into the"
     echo "new site_config.json or stored passwords/API secrets in the restored DB are unreadable."
