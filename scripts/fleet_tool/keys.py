@@ -101,6 +101,21 @@ def judge(box: dict, raw: dict, inv: dict, f) -> None:
         f("WARN", "rootkey-missing", f"on the fleet's list and not on this box: {', '.join(missing)}; fleet keys apply {box['id']}")
 
 
+def held(box: dict, raw: dict, inv: dict) -> list[str] | None:
+    """The names of the owner's keys this box holds, in the list's order, for the console to say
+    which of them open it. None when that is not known: no list is kept, the list cannot be
+    read, or the probe does not report keys."""
+    try:
+        want = entries(inv, box)
+    except SystemExit:
+        return None
+    have = str(raw.get("root_keys") or "?")
+    if not want or have == "?":
+        return None
+    fps = set() if have == "none" else {x for x in have.split(",") if x}
+    return [e["name"] for e in want if e["fp"] in fps]
+
+
 def read_box(box: dict) -> list[tuple[str, str]] | None:
     """(fingerprint, comment) for every key in root's authorized_keys on a box; None when the box did not answer."""
     _, out = run_on(box, f"ssh-keygen -lf {BOX_KEYS} 2>/dev/null; echo KEYS-READ", timeout=30)

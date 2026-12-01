@@ -13,7 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, TARGETS, frozen, label, load_catalog, paint, parse_conf, select_boxes, state
-from .keys import judge as judge_root_keys
+from .keys import held as owner_keys_held, judge as judge_root_keys
 from .releases import heads_of, manifest_apps, read_manifest
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
 from .state import latest_check, latest_checks, write_check
@@ -171,6 +171,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     suspended = box["status"] == "suspended"
     judge_lease(raw, f)
     judge_root_keys(box, raw, inv, f)
+    mine = owner_keys_held(box, raw, inv)
+    if mine is not None:
+        res["owner_keys"] = mine                     # names only: the console says which of his keys open this box
     if raw.get("unreachable"):
         f("CRIT", "unreachable", "unreachable: could not read app heads over ssh")
     if raw.get("stale_h") is not None:
