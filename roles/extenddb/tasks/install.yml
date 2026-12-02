@@ -8,13 +8,13 @@
     shell: /usr/sbin/nologin
   become: true
 
-- name: Create the configuration directory, owned by the service user (init writes the configuration there)
+- name: Create the configuration directory, owned by the service user (init writes the configuration there) and open to traverse, so the users the services run as reach the published certificate (the secrets inside stay closed by their own modes)
   ansible.builtin.file:
     path: "{{ extenddb_conf_dir }}"
     state: directory
     owner: "{{ extenddb_user }}"
     group: "{{ extenddb_user }}"
-    mode: "0750"
+    mode: "0755"
   become: true
 
 - name: Install the binary from the release (gz-preferred, checksum-verified)
