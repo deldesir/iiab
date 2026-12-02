@@ -43,6 +43,17 @@ Environment='AWS_REGION={{ rapidpro_aws_region }}'
 Environment='MAILROOM_S3_ENDPOINT=https://s3.{{ rapidpro_aws_region }}.amazonaws.com'
 Environment='MAILROOM_S3_ATTACHMENTS_BUCKET={{ rapidpro_s3_bucket_prefix }}-attachments'
 Environment='MAILROOM_DYNAMO_TABLE_PREFIX={{ rapidpro_dynamo_table_prefix }}'
+{% elif rapidpro_dynamo_backend == 'extenddb' %}
+# The store on the box: history and logs kept in ExtendDB on the box's PostgreSQL, reached over the
+# loopback behind its own certificate; the key is read from the extenddb role's root-only file. S3 and
+# Elasticsearch stay off, as in the local-first mode.
+EnvironmentFile=-{{ rapidpro_dynamo_env_file }}
+Environment='AWS_REGION={{ rapidpro_aws_region }}'
+Environment='AWS_CA_BUNDLE={{ rapidpro_dynamo_ca_file }}'
+Environment='MAILROOM_DYNAMO_ENDPOINT={{ rapidpro_dynamo_endpoint }}'
+Environment='MAILROOM_DYNAMO_TABLE_PREFIX={{ rapidpro_dynamo_table_prefix }}'
+Environment='MAILROOM_S3_ATTACHMENTS_BUCKET=off'
+Environment='MAILROOM_ELASTIC_ENDPOINT=off'
 {% else %}
 # Local-first mode: no DynamoDB, no S3, no Elasticsearch. The config loader
 # ignores empty environment values, so each service is switched off with the

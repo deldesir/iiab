@@ -152,11 +152,23 @@ STORAGES = {
 
 STORAGE_URL = f"{AWS_S3_ENDPOINT_URL}/{BUCKET_PREFIX}-default"
 {% else %}
+{% if rapidpro_dynamo_backend == 'extenddb' %}
+# ----------------------------------------------------------------------------------
+# DynamoDB — the store on the box (ExtendDB on the box's PostgreSQL); the key comes from the
+# environment the units read it into, the certificate from AWS_CA_BUNDLE in the same environment
+# ----------------------------------------------------------------------------------
+DYNAMO_TABLE_PREFIX = "{{ rapidpro_dynamo_table_prefix }}"
+DYNAMO_ENDPOINT_URL = "{{ rapidpro_dynamo_endpoint }}"
+AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+AWS_REGION = "{{ rapidpro_aws_region }}"
+{% else %}
 # ----------------------------------------------------------------------------------
 # DynamoDB — disabled (local-first: all data stays in PostgreSQL)
 # ----------------------------------------------------------------------------------
 DYNAMO_TABLE_PREFIX = ""
 DYNAMO_ENDPOINT_URL = None
+{% endif %}
 
 # ----------------------------------------------------------------------------------
 # Storage — Local Filesystem (no AWS dependencies)

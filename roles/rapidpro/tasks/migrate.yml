@@ -54,13 +54,26 @@
   when: not rapidpro_aws_enabled
   changed_when: true   # creates what is missing; the command does not report which
 
+- name: Read the store's key, when the store is on the box
+  ansible.builtin.slurp:
+    src: "{{ rapidpro_dynamo_env_file }}"
+  register: rapidpro_dynamo_env
+  become: true
+  no_log: true
+  when: rapidpro_dynamo_backend == 'extenddb'
+
 - name: Run DynamoDB migrations (create tables)
   ansible.builtin.shell: |
     export PATH="/home/{{ iiab_admin_user }}/.local/bin:$PATH"
     uv run python manage.py migrate_dynamo
   args:
     chdir: "{{ rapidpro_dir }}"
+  environment:
+    AWS_CA_BUNDLE: "{{ rapidpro_dynamo_ca_file if rapidpro_dynamo_backend == 'extenddb' else '' }}"
+    AWS_ACCESS_KEY_ID: "{{ (rapidpro_dynamo_env.content | b64decode | regex_search('AWS_ACCESS_KEY_ID=(\\S+)', '\\1'))[0] if rapidpro_dynamo_backend == 'extenddb' else '' }}"
+    AWS_SECRET_ACCESS_KEY: "{{ (rapidpro_dynamo_env.content | b64decode | regex_search('AWS_SECRET_ACCESS_KEY=(\\S+)', '\\1'))[0] if rapidpro_dynamo_backend == 'extenddb' else '' }}"
   become: true
   become_user: "{{ iiab_admin_user }}"
-  when: rapidpro_aws_enabled
+  no_log: true
+  when: rapidpro_aws_enabled or rapidpro_dynamo_backend == 'extenddb'
   changed_when: true   # creates the tables that are missing; the command does not report which
