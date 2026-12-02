@@ -160,6 +160,19 @@
   become: true
   notify: Restart extenddb
 
+- name: Pin the backup jobs in the configuration (each needs two connections of every pool)
+  community.general.ini_file:
+    path: "{{ extenddb_config }}"
+    section: backup
+    option: max_concurrent_jobs
+    value: "{{ extenddb_backup_jobs }}"
+    no_extra_spaces: false
+    owner: "{{ extenddb_user }}"
+    group: "{{ extenddb_user }}"
+    mode: "0640"
+  become: true
+  notify: Restart extenddb
+
 - name: Remove pool keys this version does not know (the server refuses to start on an unknown key)
   community.general.ini_file:
     path: "{{ extenddb_config }}"

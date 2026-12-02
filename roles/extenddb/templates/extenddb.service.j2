@@ -9,7 +9,8 @@ User={{ extenddb_user }}
 Group={{ extenddb_user }}
 Environment=HOME={{ extenddb_state_dir }}
 WorkingDirectory={{ extenddb_state_dir }}
-ExecStart={{ extenddb_bin }} serve --config {{ extenddb_config }}
+# serve forks and its parent exits unless told to stay in the foreground
+ExecStart={{ extenddb_bin }} serve --foreground --config {{ extenddb_config }}
 Restart=on-failure
 RestartSec=5
 LimitMEMLOCK=64M

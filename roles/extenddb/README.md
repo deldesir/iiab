@@ -21,3 +21,5 @@ Pointing the three services at it is the `rapidpro` role's third mode (`rapidpro
 
 See `defaults/main.yml`. On a box: `extenddb_install: True`, `extenddb_enabled: True` in `/etc/iiab/local_vars.yml`;
 the box's PostgreSQL limit (`postgresql_max_connections`) must leave room for the two pools.
+
+Left open: the server keeps the key its stored secrets are encrypted under inside its catalog and says so at every start; `extenddb encryption-key switch --key-file <path>` would move it to a file outside the catalog. Not done yet.

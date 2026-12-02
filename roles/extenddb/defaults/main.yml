@@ -36,10 +36,12 @@ extenddb_app_secret: "{{ extenddb_conf_dir }}/app.secret"
 # the administrator's password, printed once by init and kept root-only
 extenddb_admin_secret: "{{ extenddb_conf_dir }}/admin.secret"
 
-# connection pools: the smallest the server accepts (this version knows pool_size and catalog_pool_size
-# only); the box's limit is postgresql_max_connections
-extenddb_pool_size: 10
-extenddb_catalog_pool_size: 10
+# connection pools (this version knows pool_size and catalog_pool_size only). The server raises a pool
+# to 2 * backup.max_concurrent_jobs + 10 on its own, so the backup jobs are pinned to one and the pools
+# to the twelve that then suffice; the box's limit is postgresql_max_connections
+extenddb_pool_size: 12
+extenddb_catalog_pool_size: 12
+extenddb_backup_jobs: 1
 
 # the store's one client on a box: the flow engine's three services, as one user with one key
 extenddb_client_user: flow-engine
