@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Start a task of the fleet's task console from the observer, with the sessions' narrow key.
+
+  fleet-task "Fleet · check" '{"BOX": "box-003"}'
+  fleet-task --list
+
+The key (/etc/iiab/fleet-sessions.json, handed over by sessions-link.py on the hub) can start
+the Fleet project's tasks and nothing else. The task's output is printed as it is; nothing
+secret is printed. Exit 0 when the task ended well, 1 otherwise."""
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+KEY = "/etc/iiab/fleet-sessions.json"
+
+
+def main(argv):
+    try:
+        key = json.load(open(KEY))
+    except OSError:
+        print(f"no key at {KEY}: run sessions-link.py on the hub", file=sys.stderr)
+        return 2
+    base, token, project = key["url"].rstrip("/"), key["token"], key.get("project", "Fleet")
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(base + "/api" + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", "Accept": "application/json", "Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                d = r.read()
+                return json.loads(d) if d else None
+        except urllib.error.HTTPError as e:
+            print(f"the task console answered {e.code} to {method} {path}", file=sys.stderr)
+            raise SystemExit(1) from None
+
+    pid = next((p["id"] for p in call("GET", "/projects") or [] if p.get("name") == project), None)
+    if pid is None:
+        print(f"the key does not see the {project} project", file=sys.stderr)
+        return 1
+    templates = call("GET", f"/project/{pid}/templates") or []
+    if not argv or argv[0] == "--list":
+        for t in sorted(t.get("name", "") for t in templates):
+            print(t)
+        return 0
+    name = argv[0]
+    env = json.loads(argv[1]) if len(argv) > 1 else {}
+    tpl = next((t for t in templates if t.get("name") == name), None)
+    if not tpl:
+        print(f"no task named {name!r}; --list shows them", file=sys.stderr)
+        return 1
+    task = call("POST", f"/project/{pid}/tasks", {"template_id": tpl["id"], "project_id": pid, "environment": json.dumps(env), "params": {}})
+    tid = task["id"]
+    status = ""
+    for _ in range(240):                                   # up to 2 h, as the hub follows a role
+        time.sleep(30 if status == "running" else 3)
+        status = (call("GET", f"/project/{pid}/tasks/{tid}") or {}).get("status", "")
+        if status in ("success", "error", "stopped"):
+            break
+    print(f"task {tid} status: {status}")
+    for line in call("GET", f"/project/{pid}/tasks/{tid}/output") or []:
+        print("  ", str(line.get("output", ""))[:200])
+    return 0 if status == "success" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -42,6 +42,10 @@ def test_what_each_wrapper_runs_for_a_plain_id(tmp_path):
     assert run(tmp_path, "suspend.sh", BOX="box-004") == (0, [*fleet, "suspend", "box-004", "--reason="])
     assert run(tmp_path, "runrole.sh", BOX="box-004", ROLE="tailscale") == (0, [*fleet, "runrole", "box-004", "tailscale"])
     assert run(tmp_path, "runrole.sh", BOX="box-004", ROLE="--tags") == (2, None)
+    assert run(tmp_path, "update-tool.sh") == (0, [*fleet, "self-update"])
+    assert run(tmp_path, "update-console.sh") == (0, [*fleet, "console", "update"])
+    assert run(tmp_path, "update-console.sh", MIGRATE="yes") == (0, [*fleet, "console", "update", "--migrate"])
+    assert run(tmp_path, "update-console.sh", MIGRATE="--now") == (0, [*fleet, "console", "update"])          # anything but yes is no
     rc, ran = run(tmp_path, "runrole.sh", BOX="box-004", ROLE="ai-update", VARS='{"ai_update_accept_migrations": true}')
     assert rc == 0 and ran[:-1] == [*fleet, "runrole", "box-004", "ai-update", "--vars"] and "fleet-runrole-vars." in ran[-1]
     assert not Path(ran[-1]).exists()                                                        # the wrapper's file is removed after the run

@@ -33,6 +33,8 @@ accept id, alias or host; output shows "id alias".
   fleet lease issue|revoke|show|deploy ID the signed lease a box applies itself (fleet lease status: all)
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
   fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
+  fleet self-update                       bring the hub's install checkout to master and install this tool from it
+  fleet console update [--migrate]        bring the fleet site's app to main, clear its cache, restart its units
   fleet reboot ID|--all [--now]           reboot inside the window, wait, re-check
   fleet backup-pull [--dest DIR]          mirror the observer's backup copies onto this hub
   fleet vars pull|diff|show [ID...|--all] private copies of each box's local_vars.yml on the hub
@@ -68,7 +70,7 @@ from .keys import cmd_authorize_key_replaced, cmd_keys
 from .lease import cmd_lease
 from .releases import cmd_manifest
 from .site import cmd_push
-from .upgrade import cmd_backup_pull, cmd_reboot, cmd_rollback, cmd_runrole, cmd_upgrade
+from .upgrade import cmd_backup_pull, cmd_console_update, cmd_reboot, cmd_rollback, cmd_runrole, cmd_self_update, cmd_upgrade
 
 
 _HELD: list = []   # lock handles kept open for the process's life
@@ -76,7 +78,7 @@ _HELD: list = []   # lock handles kept open for the process's life
 COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "check": cmd_check, "digest": cmd_digest, "manifest": cmd_manifest,
             "upgrade": cmd_upgrade, "suspend": cmd_suspend, "resume": cmd_resume, "offboard": cmd_offboard, "push": cmd_push,
             "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent,
-            "runrole": cmd_runrole, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
+            "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
             "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys}
 
@@ -138,6 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runrole", help="run an IIAB role on a box through its own runrole, following the log")
     p.add_argument("id"); p.add_argument("role"); p.add_argument("--tags")
     p.add_argument("--vars", help="a JSON or YAML file of variables for this run (a mapping of plain names; kept with the run's record)")
+    sub.add_parser("self-update", help="bring the hub's install checkout to master and install this tool from it")
+    p = sub.add_parser("console", help="the fleet site's console: update brings its app to main, clears the cache and restarts the site")
+    p.add_argument("what", choices=["update"]); p.add_argument("--migrate", action="store_true", help="run the site's migrations too")
     p = sub.add_parser("reboot", help="reboot a box inside its window, wait for it, re-check")
     p.add_argument("id", nargs="?"); p.add_argument("--all", action="store_true", help="every remote pull-mode box, canary order"); p.add_argument("--now", action="store_true")
     p = sub.add_parser("backup-pull", help="mirror the observer's backup copies onto this hub"); p.add_argument("--dest")

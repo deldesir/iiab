@@ -72,7 +72,7 @@ class World:
                 if (method, path) == ("GET", "/users"):
                     return [dict(u) for u in world.users]
                 if (method, path) == ("POST", "/users"):
-                    assert admin and body["admin"] is False and body["username"] == "fleet-console"
+                    assert admin and body["admin"] is False and body["username"].startswith("fleet-")      # the page's user, or the sessions' (sessions-link.py)
                     world.users.append({"id": 2, "username": body["username"], "admin": False})
                     world.passwords[body["username"]] = body["password"]
                     return {"id": 2}
@@ -80,7 +80,9 @@ class World:
                     if method != "POST":
                         raise SystemExit(f"the task console answered 404 to {method} {path}")
                     assert admin and int(parts[1]) == 2
-                    world.passwords["fleet-console"] = body["password"]
+                    uid_ = int(path.split("/")[2])
+                    who_ = next(u["username"] for u in world.users if u["id"] == uid_)
+                    world.passwords[who_] = body["password"]
                     return None
                 if (method, path) == ("GET", "/projects"):
                     return [{"id": pid, "name": p["name"]} for pid, p in world.projects.items() if admin or uid in p["members"] or world.leak]
