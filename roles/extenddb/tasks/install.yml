@@ -157,10 +157,21 @@
       value: "{{ extenddb_pool_size }}"
     - option: catalog_pool_size
       value: "{{ extenddb_catalog_pool_size }}"
-    - option: max_connections
-      value: "{{ extenddb_max_connections }}"
-    - option: max_catalog_connections
-      value: "{{ extenddb_max_catalog_connections }}"
+  become: true
+  notify: Restart extenddb
+
+- name: Remove pool keys this version does not know (the server refuses to start on an unknown key)
+  community.general.ini_file:
+    path: "{{ extenddb_config }}"
+    section: storage.postgres
+    option: "{{ item }}"
+    state: absent
+    owner: "{{ extenddb_user }}"
+    group: "{{ extenddb_user }}"
+    mode: "0640"
+  loop:
+    - max_connections
+    - max_catalog_connections
   become: true
   notify: Restart extenddb
 
