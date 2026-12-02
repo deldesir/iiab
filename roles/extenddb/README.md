@@ -10,7 +10,7 @@ at the tag `extenddb_release` and verified against the release's `SHA256SUMS`.
 What the role does, once: a system user; a PostgreSQL admin role (CREATEDB, CREATEROLE) with a generated password
 (root-only); `extenddb init`, which creates the two databases, the self-signed certificate (`localhost`) and
 the configuration, and prints the administrator's password once, kept root-only; the address, port, region and
-the smallest pools pinned in the configuration; the certificate published world-readable for the clients; a
+the smallest pools pinned in the configuration; the certificate published world-readable for the clients, in a directory every user may enter (the secrets in it are closed by their own modes); a
 hardened systemd unit. Every pass: the unit rendered, the service enabled and started, and through the running
 server a user `flow-engine` with a policy allowing every DynamoDB action and a key generated on the box and
 imported (root-only, in a file systemd reads for the services' units).
