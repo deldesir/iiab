@@ -8,6 +8,11 @@ Wants=postgresql.service {{ valkey_service_name }}
 User={{ iiab_admin_user }}
 Group=www-data
 WorkingDirectory={{ rapidpro_dir }}
+{% if rapidpro_dynamo_backend == 'extenddb' %}
+# the store on the box: its key, read root-only by systemd, and its certificate for the SDK
+EnvironmentFile=-{{ rapidpro_dynamo_env_file }}
+Environment='AWS_CA_BUNDLE={{ rapidpro_dynamo_ca_file }}'
+{% endif %}
 # Standardize on the app directory, not /run
 UMask=0007
 ExecStart={{ rapidpro_dir }}/.venv/bin/gunicorn temba.wsgi:application --access-logfile - --error-logfile - --workers 3 --bind unix:{{ rapidpro_dir }}/run/gunicorn.sock --forwarded-allow-ips=* --max-requests 1000 --max-requests-jitter 50

@@ -8,6 +8,11 @@ Wants=postgresql.service {{ valkey_service_name }}
 User={{ iiab_admin_user }}
 Group={{ iiab_admin_user }}
 WorkingDirectory={{ rapidpro_dir }}
+{% if rapidpro_dynamo_backend == 'extenddb' %}
+# the store on the box: its key, read root-only by systemd, and its certificate for the SDK
+EnvironmentFile=-{{ rapidpro_dynamo_env_file }}
+Environment='AWS_CA_BUNDLE={{ rapidpro_dynamo_ca_file }}'
+{% endif %}
 # Run worker and beat together for simplicity in this setup
 ExecStart={{ rapidpro_dir }}/.venv/bin/celery -A temba worker -l info -B --max-tasks-per-child=1000
 Restart=on-failure

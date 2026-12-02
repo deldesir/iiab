@@ -72,6 +72,15 @@ rapidpro_s3_bucket_prefix: "temba"
 # DynamoDB table prefix
 rapidpro_dynamo_table_prefix: "Temba"
 
+# The store on the box: with rapidpro_aws_enabled false, rapidpro_dynamo_backend 'extenddb' points the three
+# services at the DynamoDB-compatible server the extenddb role installs on the box's PostgreSQL (history and
+# logs kept, S3 and search still off); 'none' keeps the store off. The key file and the certificate are the
+# extenddb role's; its endpoint is the loopback, by the name on its certificate.
+rapidpro_dynamo_backend: none
+rapidpro_dynamo_endpoint: "https://localhost:{{ extenddb_port | default(18443) }}"
+rapidpro_dynamo_env_file: "{{ extenddb_client_env | default('/etc/extenddb/flow-engine.env') }}"
+rapidpro_dynamo_ca_file: "{{ extenddb_ca_file | default('/etc/extenddb/ca.pem') }}"
+
 # Architecture mapping (follows kiwix/gitea pattern)
 rapidpro_arch_dict:
   x86_64: amd64
