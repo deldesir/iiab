@@ -23,28 +23,42 @@
   register: extenddb_binary
   changed_when: "'installed' in extenddb_binary.stdout"
 
-- name: Generate the database password once, root-only
-  ansible.builtin.shell: set -o pipefail && umask 077 && openssl rand -hex 24 > "{{ extenddb_pg_secret }}"
+- name: Generate the two database passwords once, root-only (the admin role's, the application role's)
+  ansible.builtin.shell: set -o pipefail && umask 077 && openssl rand -hex 24 > "{{ item }}"
   args:
-    creates: "{{ extenddb_pg_secret }}"
+    creates: "{{ item }}"
     executable: /bin/bash
+  loop:
+    - "{{ extenddb_pg_secret }}"
+    - "{{ extenddb_app_secret }}"
   become: true
 
-- name: Read the database password
+- name: Read the admin role's password
   ansible.builtin.slurp:
     src: "{{ extenddb_pg_secret }}"
   register: extenddb_pg_secret_file
   become: true
   no_log: true
 
-- name: Create the database role with CREATEDB, or set its password (init creates the two databases itself)
+- name: Read the application role's password
+  ansible.builtin.slurp:
+    src: "{{ extenddb_app_secret }}"
+  register: extenddb_app_secret_file
+  become: true
+  no_log: true
+
+- name: Create the admin role (CREATEDB, CREATEROLE), or set its password
   ansible.builtin.shell: |
-    set -o pipefail
-    if [ "$(sudo -u postgres psql -p {{ extenddb_pg_port }} -Atc "select 1 from pg_roles where rolname='{{ extenddb_pg_user }}'")" = 1 ]; then
-      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" -c "ALTER ROLE {{ extenddb_pg_user }} WITH LOGIN CREATEDB PASSWORD :'pw'"
+    set -eo pipefail
+    if [ "$(sudo -u postgres psql -p {{ extenddb_pg_port }} -Atc "select 1 from pg_roles where rolname='{{ extenddb_pg_admin_user }}'")" = 1 ]; then
+      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" <<'SQL'
+    ALTER ROLE {{ extenddb_pg_admin_user }} WITH LOGIN CREATEDB CREATEROLE PASSWORD :'pw';
+    SQL
       echo role-kept
     else
-      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" -c "CREATE ROLE {{ extenddb_pg_user }} WITH LOGIN CREATEDB PASSWORD :'pw'"
+      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" <<'SQL'
+    CREATE ROLE {{ extenddb_pg_admin_user }} WITH LOGIN CREATEDB CREATEROLE PASSWORD :'pw';
+    SQL
       echo role-created
     fi
   args:
@@ -74,6 +88,8 @@
       - --pg-port
       - "{{ extenddb_pg_port }}"
       - --pg-user
+      - "{{ extenddb_pg_admin_user }}"
+      - --extenddb-user
       - "{{ extenddb_pg_user }}"
       - --catalog-db
       - "{{ extenddb_catalog_db }}"
@@ -87,6 +103,7 @@
   environment:
     HOME: "{{ extenddb_state_dir }}"
     EXTENDDB_PG_PASSWORD: "{{ extenddb_pg_secret_file.content | b64decode | trim }}"
+    EXTENDDB_APP_PASSWORD: "{{ extenddb_app_secret_file.content | b64decode | trim }}"
   become: true
   become_user: "{{ extenddb_user }}"
   register: extenddb_init
