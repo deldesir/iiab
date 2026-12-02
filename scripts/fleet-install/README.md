@@ -14,8 +14,9 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
    config.json, admin user, a second administrator for the setup scripts (so the operator's
    account can take a second factor), sudoers rule for the fleet commands, a unit that
    answers on the hub only and an NGINX listener on the tailnet address as its door. Then
-   `semaphore-seed.py` (project, local repository, templates); `semaphore-run.py "<template>"`
-   runs one from the command line.
+   `semaphore-seed.py` (project, local repository, templates; the box questions are lists
+   built from the inventory, `id · alias (business)`, and `install-fleet.sh` re-runs the seed
+   so they follow it); `semaphore-run.py "<template>"` runs one from the command line.
    `console-link.py` gives the fleet site's console (the fleet_ops app, `/fleet`) its key to
    those tasks: a Semaphore user that may run the Fleet project's tasks and nothing else,
    whose token and the task console's address go into the fleet site's own settings.

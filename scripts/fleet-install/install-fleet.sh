@@ -11,3 +11,8 @@ install -d -m 0755 /usr/local/lib/fleet_tool
 rsync -a --delete --exclude __pycache__ "$here/fleet_tool/" /usr/local/lib/fleet_tool/
 [ -f "$here/fleet-kuma-seed" ] && install -m 0755 "$here/fleet-kuma-seed" /usr/local/sbin/fleet-kuma-seed
 /usr/local/sbin/fleet --help >/dev/null && echo "fleet installed: $(/usr/local/sbin/fleet --help | head -1 | cut -c1-60)"
+# The task console's templates follow the tool: the box lists in their forms are built from the
+# inventory, so the seed runs after every install on a hub that has a task console.
+if grep -q '^SEMAPHORE_URL=' /etc/iiab/fleet.conf 2>/dev/null; then
+  python3 "$here/fleet-install/semaphore-seed.py" || { echo "fleet: the task console was not re-seeded (above); run scripts/fleet-install/semaphore-seed.py by hand" >&2; exit 1; }
+fi

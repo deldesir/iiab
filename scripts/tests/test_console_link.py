@@ -184,7 +184,7 @@ def test_the_page_gets_a_project_of_its_own_four_tasks_and_a_key_that_sees_nothi
     assert "task removed: Fleet · upgrade" in out and "its environment put back" in out and len(mine["templates"]) == 4 and mine["environment"][0]["env"] == MARKED
     assert [v["name"] for v in next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")["survey_vars"]] == ["BOX"]
     reboot = next(t for t in mine["templates"] if t["name"] == "Fleet · reboot")
-    assert reboot["description"] == "Reboot one box inside its maintenance window" and [v["title"] for v in reboot["survey_vars"]] == ["Box id"]      # the copy's words fit the copy
+    assert reboot["description"] == "Reboot one box inside its maintenance window" and [v["title"] for v in reboot["survey_vars"]] == ["Box"]         # the copy's words fit the copy
     assert next(t for t in mine["templates"] if t["name"] == "Fleet · check")["description"] == "Fleet · check"                                         # the others keep the original's
     assert link.main(["--off"]) == 0
     assert all(t["expired"] for t in hub.tokens) and json.loads(hub.site.read_text()) == {"db_name": "x", "db_password": "db-secret", "developer_mode": 0}
@@ -235,3 +235,13 @@ def test_a_site_file_is_whole_or_as_it_was(tmp_path):
     with pytest.raises(ValueError):
         link.write_site_keys(f, {"fleet_tasks_url": "u", "fleet_tasks_token": "t"})
     assert f.read_text() == "{ not json" and not list(tmp_path.glob("*.tmp"))                                # an unreadable file is left alone
+
+
+def test_a_box_list_reaches_the_copy_without_its_every_remote_box_entry(hub):
+    source = next(t for t in hub.projects[7]["templates"] if t["name"] == "Fleet · reboot")
+    source["survey_vars"][0].update({"type": "enum", "values": [{"name": "every remote box, each inside its window", "value": "all"},
+                                                                 {"name": "box-002 · shop (Shop SA)", "value": "box-002"}]})
+    assert link.main([]) == 0
+    copy = next(t for t in hub.console()["templates"] if t["name"] == "Fleet · reboot")["survey_vars"][0]
+    assert copy["type"] == "enum" and copy["values"] == [{"name": "box-002 · shop (Shop SA)", "value": "box-002"}] and copy["title"] == "Box"
+    assert source["survey_vars"][0]["values"][0]["value"] == "all"                                           # the original keeps its entry
