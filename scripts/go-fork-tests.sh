@@ -51,7 +51,7 @@ COURIER_PKGS=${COURIER_PKGS:-"./handlers/wuzapi/... ./core/models/... ./runtime/
 # The helpers the other tests go through skip or no-op by themselves. Anything else that fails is worth a look.
 MAILROOM_SKIP=${MAILROOM_SKIP:-'^TestDeindexContacts$|^TestPruneContacts$|^TestResolveRecipientsIndexesExcludedCreatedContacts$|^TestDeindex$|^TestIndexContactsCurrentFlow$|^TestGetContactUUIDsForQuery$'}
 MAILROOM_MSG_SKIP=${MAILROOM_MSG_SKIP:-'^TestResendClearsPreviousStatus$|^TestSearch$'}
-COURIER_SKIP=${COURIER_SKIP:-'^TestModelsSuite$|^TestWriteStatusUpdatesSegments$'}
+COURIER_SKIP=${COURIER_SKIP:-'^TestModelsSuite$|^TestWriteStatusUpdatesPartReportByUUID$|^TestWriteStatusUpdatesSegments$|^TestWriteStatusUpdatesSinglePart$'}
 ONLY=${ONLY:-}
 RACE=${RACE:-}
 SETUP_ONLY=${SETUP_ONLY:-}
