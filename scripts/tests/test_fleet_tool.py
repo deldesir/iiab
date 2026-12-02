@@ -1565,7 +1565,7 @@ def test_self_update_brings_the_checkout_to_master_then_installs_the_tool(scratc
     out = capsys.readouterr().out
     assert "IIAB checkout at abc1234" in out and "SELF-UPDATE-OK" in out
     installs = [c[1] for c in fake.calls if c[0] == "run_local" and c[1][-1].endswith("install-fleet.sh")]
-    assert len(installs) == 1 and installs[0][0] == "bash"
+    assert len(installs) == 1 and installs[0][0] == "systemd-run" and "--wait" in installs[0]      # outside the caller's own sandbox
     assert "self-update rc=0" in (config.STATE / "actions.log").read_text()
     hub["git fetch -q origin master"] = (1, "IIAB-DIRTY")
     with pytest.raises(SystemExit, match="not brought to master"):
@@ -1575,7 +1575,7 @@ def test_self_update_brings_the_checkout_to_master_then_installs_the_tool(scratc
 def test_console_update_pulls_the_app_clears_the_cache_restarts_and_waits_for_the_site(scratch, fake, capsys, monkeypatch):
     monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
     conf = site.load_push_conf() or {}
-    url = (conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    url = (conf.get("FLEET_PUBLIC_URL") or conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
     host = url.split("//", 1)[-1].split("/")[0]
     fake.hosts.setdefault(host, {"run": {}, "http": {}})["http"][f"{url}/api/method/ping"] = "200"
     assert cli.main(["console", "update"]) == 0

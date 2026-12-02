@@ -292,7 +292,11 @@ def cmd_self_update(a, inv):
     if not ok:
         sys.exit(f"fleet: {note}")
     print(f"== {hub['id']}: {note}")
-    rc, out, err = run_local(["bash", f"{IIAB_CHECKOUT}/scripts/fleet-install/install-fleet.sh"])
+    # Through systemd, not in the caller's own process: a task console's unit keeps /usr read-only
+    # for itself, and the install writes under /usr/local.
+    unit = f"fleet-self-update-{int(time.time())}"
+    rc, out, err = run_local(["systemd-run", f"--unit={unit}", "--wait", "--collect", "--pipe", "--quiet",
+                              "/bin/bash", f"{IIAB_CHECKOUT}/scripts/fleet-install/install-fleet.sh"])
     print((out or err).strip()[-400:])
     log_action(f"self-update rc={rc} {note}")
     print(f"SELF-UPDATE-{'OK' if rc == 0 else 'FAILED'}")
@@ -324,7 +328,9 @@ def cmd_console_update(a, inv):
     names = [ln.split()[0] for ln in units.splitlines() if ln.strip() and ln.split()[0].endswith(".service")]
     if names:
         run_local(["systemctl", "restart", *names])
-    url = (conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    # The site is asked through its own door (the public address: NGINX names the site), not the
+    # bench's bare port, which answers 404 without a host name.
+    url = (conf.get("FLEET_PUBLIC_URL") or conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
     code = ""
     for _ in range(30):
         time.sleep(2)
