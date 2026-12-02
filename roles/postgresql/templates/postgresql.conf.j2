@@ -79,7 +79,9 @@ listen_addresses = 'localhost'		# what IP address(es) to listen on;
 					# defaults to 'localhost', '*' = all
 					# (change requires restart)
 port = 5432				# (change requires restart)
-{% if (ansible_facts['memtotal_mb'] | default(1024)) < 1000 %}
+{% if postgresql_max_connections is defined %}
+max_connections = {{ postgresql_max_connections }}			# set by postgresql_max_connections (change requires restart)
+{% elif (ansible_facts['memtotal_mb'] | default(1024)) < 1000 %}
 max_connections = 30			# (change requires restart)
 {% elif (ansible_facts['memtotal_mb'] | default(1024)) > 1000 and (ansible_facts['memtotal_mb'] | default(1024)) < 2000 %}
 max_connections = 45			# (change requires restart)

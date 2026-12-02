@@ -617,6 +617,7 @@ anki_max_sync_payload_megs: 100
 # demand as a dependency -- by Moodle &/or Pathagar
 postgresql_install: False
 postgresql_enabled: False
+# postgresql_max_connections: 100   # the limit; unset, the template picks a tier by memory
 
 # Warning: Moodle is a serious LMS, that takes a while to install
 moodle_install: False
