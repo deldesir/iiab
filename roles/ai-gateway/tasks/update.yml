@@ -34,6 +34,7 @@
   args:
     chdir: "{{ ai_gateway_dir }}"
   become: true
+  become_user: "{{ ai_gateway_user }}"   # as the service user: python run as root leaves root-owned bytecode in the venv
   register: ai_gateway_verify
   changed_when: false
   when: uv_service_changed | bool
