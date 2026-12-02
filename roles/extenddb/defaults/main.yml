@@ -20,14 +20,19 @@ extenddb_port: 18443
 # the services sign their requests for this region; the server accepts only its own
 extenddb_region: "{{ rapidpro_aws_region | default('us-east-1') }}"
 
-# PostgreSQL: a role of its own with CREATEDB (init creates the two databases), over the loopback,
-# its password generated once and kept root-only
+# PostgreSQL, over the loopback. init connects as an admin role that may create databases and roles (no
+# superuser; the pgvector extension is then skipped with a notice, and the flow engine uses no vector
+# index), creates the application role the server connects as, and makes it the owner of the two
+# databases. Both passwords are generated once and kept root-only; the application role's also lives in
+# the configuration's connection string, which the service user reads.
 extenddb_pg_host: 127.0.0.1
 extenddb_pg_port: 5432
+extenddb_pg_admin_user: extenddb_admin
 extenddb_pg_user: extenddb
 extenddb_catalog_db: extenddb_catalog
 extenddb_data_db: extenddb
 extenddb_pg_secret: "{{ extenddb_conf_dir }}/pg.secret"
+extenddb_app_secret: "{{ extenddb_conf_dir }}/app.secret"
 # the administrator's password, printed once by init and kept root-only
 extenddb_admin_secret: "{{ extenddb_conf_dir }}/admin.secret"
 

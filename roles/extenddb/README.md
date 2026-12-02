@@ -7,7 +7,7 @@ fork's mode runs with that store off and drops what upstream writes there.
 A box does not build: the binary comes from the releases of `extenddb_release_repo`, built there from upstream
 at the tag `extenddb_release` and verified against the release's `SHA256SUMS`.
 
-What the role does, once: a system user; a PostgreSQL role of its own with CREATEDB and a generated password
+What the role does, once: a system user; a PostgreSQL admin role (CREATEDB, CREATEROLE) with a generated password
 (root-only); `extenddb init`, which creates the two databases, the self-signed certificate (`localhost`) and
 the configuration, and prints the administrator's password once, kept root-only; the address, port, region and
 the smallest pools pinned in the configuration; the certificate published world-readable for the clients; a
