@@ -1556,3 +1556,35 @@ def test_rollback_restores_only_a_plan_someone_confirmed_and_names_a_release_wit
     assert cli.main(["rollback", "shop", "--now", "--release", "2026.10-r1", "--no-restore"]) == 0
     started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
     assert "--setenv=RESTORE=0" in started and "MANIFEST=" in started
+
+
+def test_self_update_brings_the_checkout_to_master_then_installs_the_tool(scratch, fake, capsys):
+    hub = fake.hosts["hub.example.test"]["run"]
+    hub["git fetch -q origin master"] = (0, "IIAB-OK abc1234")
+    assert cli.main(["self-update"]) == 0
+    out = capsys.readouterr().out
+    assert "IIAB checkout at abc1234" in out and "SELF-UPDATE-OK" in out
+    installs = [c[1] for c in fake.calls if c[0] == "run_local" and c[1][-1].endswith("install-fleet.sh")]
+    assert len(installs) == 1 and installs[0][0] == "bash"
+    assert "self-update rc=0" in (config.STATE / "actions.log").read_text()
+    hub["git fetch -q origin master"] = (1, "IIAB-DIRTY")
+    with pytest.raises(SystemExit, match="not brought to master"):
+        cli.main(["self-update"])
+
+
+def test_console_update_pulls_the_app_clears_the_cache_restarts_and_waits_for_the_site(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    conf = site.load_push_conf() or {}
+    url = (conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    host = url.split("//", 1)[-1].split("/")[0]
+    fake.hosts.setdefault(host, {"run": {}, "http": {}})["http"][f"{url}/api/method/ping"] = "200"
+    assert cli.main(["console", "update"]) == 0
+    locals_ = [c[1] for c in fake.calls if c[0] == "run_local"]
+    assert ["sudo", "-u", "frappe", "git", "-C", "/home/frappe/frappe-bench/apps/fleet_ops", "pull", "--ff-only", "origin", "main"] in locals_
+    assert any("clear-cache" in " ".join(c) for c in locals_) and not any("migrate" in " ".join(c) for c in locals_)
+    assert "CONSOLE-UPDATE-OK" in capsys.readouterr().out
+    fake.calls.clear()
+    assert cli.main(["console", "update", "--migrate"]) == 0
+    assert any(" migrate" in " ".join(c) for c in [c[1] for c in fake.calls if c[0] == "run_local"])
+    fake.hosts[host]["http"][f"{url}/api/method/ping"] = "502"
+    assert cli.main(["console", "update"]) == 1                                              # the site did not come back: said so, not hidden

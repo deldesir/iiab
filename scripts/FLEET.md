@@ -323,6 +323,12 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
 - Who the hub's web server answers over the VPN: `tailscale_web_admit` in the hub's
   `local_vars.yml` lists the addresses (the operator's devices, the observer), then
   `./runrole tailscale`. Every console on the hub is behind that web server.
+- `fleet self-update` brings the hub's install checkout to master and installs the tool from it;
+  `fleet console update [--migrate]` brings the fleet site's app to main, clears the site's
+  cache (so a changed hook is read), restarts its units and waits for the site to answer. Both
+  are task-console templates ("Fleet · update tool", "Fleet · update console"). A session on
+  the observer starts them with `fleet-task`, a program and a narrow key that
+  `sessions-link.py` hands over: a task runner in the Fleet project and nothing else.
 - `fleet runrole ID ROLE [--tags T] [--vars FILE]`: the role runs on the box through its own
   `runrole` (or `run-one-role.yml` when tags or variables are given, with
   `skip_role_on_error` false either way). `--vars` is a JSON or YAML file, a mapping of plain

@@ -16,7 +16,8 @@ from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen
 from .releases import manifest_path, read_manifest
 from .site import push
 from .state import write_check
-from .transport import http_code, refresh_checkout, release_run_on, rsync, run_on, scp_to
+from .site import load_push_conf
+from .transport import IIAB_CHECKOUT, http_code, refresh_checkout, release_run_on, rsync, run_local, run_on, scp_to
 
 
 def box_log(box: dict, prefix: str) -> tuple[str, int]:
@@ -279,6 +280,61 @@ def load_role_vars(path: Path) -> tuple[str, list[str]]:
     if SET_BY_THE_TOOL & set(data):
         sys.exit(f"fleet: --vars {path}: {', '.join(sorted(SET_BY_THE_TOOL & set(data)))} is set by the tool, not by a file")
     return json.dumps(data), sorted(data)
+
+
+def cmd_self_update(a, inv):
+    """The hub's install checkout brought to master and the tool installed from it: the way a
+    session on the observer, or the operator at the task console, updates this tool."""
+    hub = next((b for b in inv["boxes"] if b.get("role") == "hub"), None)
+    if not hub or not hub.get("local"):
+        sys.exit("fleet: self-update runs on the hub")
+    ok, note = refresh_checkout(hub)
+    if not ok:
+        sys.exit(f"fleet: {note}")
+    print(f"== {hub['id']}: {note}")
+    rc, out, err = run_local(["bash", f"{IIAB_CHECKOUT}/scripts/fleet-install/install-fleet.sh"])
+    print((out or err).strip()[-400:])
+    log_action(f"self-update rc={rc} {note}")
+    print(f"SELF-UPDATE-{'OK' if rc == 0 else 'FAILED'}")
+    return 0 if rc == 0 else 1
+
+
+def cmd_console_update(a, inv):
+    """The fleet site's app brought to its main and the site's web, workers and scheduler
+    restarted (the cache cleared first, so a changed hook is read). --migrate runs the site's
+    migrations too."""
+    hub = next((b for b in inv["boxes"] if b.get("role") == "hub"), None)
+    if not hub or not hub.get("local"):
+        sys.exit("fleet: console update runs on the hub")
+    conf = load_push_conf() or {}
+    site, bench_dir = conf.get("FLEET_SITE_NAME") or "fleet.local", hub.get("bench") or "/home/frappe/frappe-bench"
+    app = f"{bench_dir}/apps/fleet_ops"
+    rc, out, err = run_local(["sudo", "-u", "frappe", "git", "-C", app, "pull", "--ff-only", "origin", "main"])
+    if rc != 0:
+        print((err or out).strip()[-300:])
+        sys.exit("fleet: the console's app could not be brought to main")
+    rc, head, _ = run_local(["sudo", "-u", "frappe", "git", "-C", app, "rev-parse", "--short", "HEAD"])
+    steps = [f"bench --site {site} clear-cache"] + ([f"bench --site {site} migrate"] if a.migrate else [])
+    for step in steps:
+        rc, out, err = run_local(["sudo", "-u", "frappe", "-H", "bash", "-lc", f"cd {bench_dir} && {step}"])
+        if rc != 0:
+            print((err or out).strip()[-300:])
+            sys.exit(f"fleet: {step} failed")
+    rc, units, _ = run_local(["systemctl", "list-units", "--no-pager", "--plain", "--no-legend", "frappe-bench-frappe-*"])
+    names = [ln.split()[0] for ln in units.splitlines() if ln.strip() and ln.split()[0].endswith(".service")]
+    if names:
+        run_local(["systemctl", "restart", *names])
+    url = (conf.get("FLEET_SITE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    code = ""
+    for _ in range(30):
+        time.sleep(2)
+        code = http_code(f"{url}/api/method/ping")
+        if code == "200":
+            break
+    print(f"== {hub['id']}: fleet_ops at {head.strip()}; {len(names)} units restarted; the site answers {code}")
+    log_action(f"console-update fleet_ops={head.strip()} migrate={bool(a.migrate)} units={len(names)} ping={code}")
+    print(f"CONSOLE-UPDATE-{'OK' if code == '200' else 'FAILED'}")
+    return 0 if code == "200" else 1
 
 
 def cmd_runrole(a, inv):
