@@ -1,0 +1,45 @@
+---
+# The DynamoDB-compatible server the flow engine's services write their history and logs to, on the
+# box's own PostgreSQL. A box does not build: the binary comes from the releases of
+# extenddb_release_repo, built there from upstream at the same tag and verified against the
+# release's SHA256SUMS.
+extenddb_release: v1.1.0
+extenddb_release_repo: deldesir/extenddb-release
+extenddb_binary_url: "https://github.com/{{ extenddb_release_repo }}/releases/download/{{ extenddb_release }}/extenddb-linux-amd64"
+extenddb_bin: /usr/local/bin/extenddb
+
+extenddb_user: extenddb
+extenddb_conf_dir: /etc/extenddb
+extenddb_state_dir: /var/lib/extenddb
+extenddb_config: "{{ extenddb_conf_dir }}/extenddb.toml"
+# where init writes the self-signed certificate, under the service user's home
+extenddb_tls_dir: "{{ extenddb_state_dir }}/.extenddb/tls"
+
+extenddb_bind_addr: 127.0.0.1
+extenddb_port: 18443
+# the services sign their requests for this region; the server accepts only its own
+extenddb_region: "{{ rapidpro_aws_region | default('us-east-1') }}"
+
+# PostgreSQL: a role of its own with CREATEDB (init creates the two databases), over the loopback,
+# its password generated once and kept root-only
+extenddb_pg_host: 127.0.0.1
+extenddb_pg_port: 5432
+extenddb_pg_user: extenddb
+extenddb_catalog_db: extenddb_catalog
+extenddb_data_db: extenddb
+extenddb_pg_secret: "{{ extenddb_conf_dir }}/pg.secret"
+# the administrator's password, printed once by init and kept root-only
+extenddb_admin_secret: "{{ extenddb_conf_dir }}/admin.secret"
+
+# connection pools: the smallest the server accepts; the box's limit is postgresql_max_connections
+extenddb_pool_size: 10
+extenddb_catalog_pool_size: 10
+extenddb_max_connections: 20
+extenddb_max_catalog_connections: 10
+
+# the store's one client on a box: the flow engine's three services, as one user with one key
+extenddb_client_user: flow-engine
+# AWS_ACCESS_KEY_ID= and AWS_SECRET_ACCESS_KEY= lines, root-only; systemd reads it for the services' units
+extenddb_client_env: "{{ extenddb_conf_dir }}/flow-engine.env"
+# the server's certificate, world-readable, for the clients' AWS_CA_BUNDLE
+extenddb_ca_file: "{{ extenddb_conf_dir }}/ca.pem"

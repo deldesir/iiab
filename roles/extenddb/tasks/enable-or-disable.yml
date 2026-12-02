@@ -1,0 +1,30 @@
+---
+- name: Render the extenddb systemd unit again, if extenddb_enabled
+  ansible.builtin.template:
+    src: extenddb.service.j2
+    dest: /etc/systemd/system/extenddb.service
+    mode: "0644"
+  become: true
+  notify: Restart extenddb
+  when: extenddb_enabled
+
+- name: Enable & start 'extenddb' systemd service, if extenddb_enabled
+  ansible.builtin.systemd:
+    name: extenddb
+    daemon_reload: true
+    enabled: true
+    state: started
+  become: true
+  when: extenddb_enabled
+
+- name: Disable & stop 'extenddb' systemd service, if not extenddb_enabled
+  ansible.builtin.systemd:
+    name: extenddb
+    enabled: false
+    state: stopped
+  become: true
+  when: not extenddb_enabled
+
+- name: The store's client user and key, through the running server
+  ansible.builtin.include_tasks: client.yml
+  when: extenddb_enabled
