@@ -5,8 +5,9 @@ Makes a user `fleet-sessions` in the task console, a task runner in the Fleet pr
 member of nothing else, issues it one API token, and hands the token with the console's
 address to the observer as /etc/iiab/fleet-sessions.json (0600), beside the `fleet-task`
 program that uses it. With that key a session on the observer can start the Fleet project's
-tasks (a check, a rollout, a role run, the tool's own update) and nothing else: no project
-of the page's, no user, no template. `--off` expires the key and removes the file.
+tasks (a check, a rollout, a role run, the tool's own update) and change nothing else: no
+project of the page's, no template, no user (the task console lets any of its users read
+the user list; that is the console's own rule). `--off` expires the key and removes the file.
 
 Credentials come from /etc/iiab/fleet.conf; the observer is the inventory's box of role
 observer. No secret is printed.
