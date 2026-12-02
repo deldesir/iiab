@@ -1,0 +1,27 @@
+[Unit]
+Description=ExtendDB, the DynamoDB-compatible store of the flow engine's history and logs
+After=network.target postgresql-iiab.service
+Wants=postgresql-iiab.service
+
+[Service]
+Type=simple
+User={{ extenddb_user }}
+Group={{ extenddb_user }}
+Environment=HOME={{ extenddb_state_dir }}
+WorkingDirectory={{ extenddb_state_dir }}
+ExecStart={{ extenddb_bin }} serve --config {{ extenddb_config }}
+Restart=on-failure
+RestartSec=5
+LimitMEMLOCK=64M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ extenddb_state_dir }} {{ extenddb_conf_dir }}
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

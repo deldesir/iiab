@@ -1,0 +1,177 @@
+---
+- name: Create the extenddb system user, its home the state directory
+  ansible.builtin.user:
+    name: "{{ extenddb_user }}"
+    system: true
+    home: "{{ extenddb_state_dir }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+  become: true
+
+- name: Create the configuration directory, owned by the service user (init writes the configuration there)
+  ansible.builtin.file:
+    path: "{{ extenddb_conf_dir }}"
+    state: directory
+    owner: "{{ extenddb_user }}"
+    group: "{{ extenddb_user }}"
+    mode: "0750"
+  become: true
+
+- name: Install the binary from the release (gz-preferred, checksum-verified)
+  ansible.builtin.command: bash /opt/iiab/iiab/scripts/install-release-binary.sh "{{ extenddb_binary_url }}" "{{ extenddb_bin }}"
+  become: true
+  register: extenddb_binary
+  changed_when: "'installed' in extenddb_binary.stdout"
+
+- name: Generate the database password once, root-only
+  ansible.builtin.shell: set -o pipefail && umask 077 && openssl rand -hex 24 > "{{ extenddb_pg_secret }}"
+  args:
+    creates: "{{ extenddb_pg_secret }}"
+    executable: /bin/bash
+  become: true
+
+- name: Read the database password
+  ansible.builtin.slurp:
+    src: "{{ extenddb_pg_secret }}"
+  register: extenddb_pg_secret_file
+  become: true
+  no_log: true
+
+- name: Create the database role with CREATEDB, or set its password (init creates the two databases itself)
+  ansible.builtin.shell: |
+    set -o pipefail
+    if [ "$(sudo -u postgres psql -p {{ extenddb_pg_port }} -Atc "select 1 from pg_roles where rolname='{{ extenddb_pg_user }}'")" = 1 ]; then
+      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" -c "ALTER ROLE {{ extenddb_pg_user }} WITH LOGIN CREATEDB PASSWORD :'pw'"
+      echo role-kept
+    else
+      sudo -u postgres psql -p {{ extenddb_pg_port }} -q -v pw="$EXTENDDB_PG_PASSWORD" -c "CREATE ROLE {{ extenddb_pg_user }} WITH LOGIN CREATEDB PASSWORD :'pw'"
+      echo role-created
+    fi
+  args:
+    executable: /bin/bash
+  environment:
+    EXTENDDB_PG_PASSWORD: "{{ extenddb_pg_secret_file.content | b64decode | trim }}"
+  register: extenddb_pg_role
+  changed_when: "'role-created' in extenddb_pg_role.stdout"
+  become: true
+  no_log: true
+
+- name: Does the catalog database exist (init runs once, and refuses when it does)
+  ansible.builtin.command: sudo -u postgres psql -p {{ extenddb_pg_port }} -Atc "select 1 from pg_database where datname='{{ extenddb_catalog_db }}'"
+  register: extenddb_catalog_exists
+  changed_when: false
+  become: true
+
+- name: Initialise the server once (the two databases, the certificate, the configuration; the administrator's password is printed once)
+  ansible.builtin.command:
+    argv:
+      - "{{ extenddb_bin }}"
+      - init
+      - --config
+      - "{{ extenddb_config }}"
+      - --pg-host
+      - "{{ extenddb_pg_host }}"
+      - --pg-port
+      - "{{ extenddb_pg_port }}"
+      - --pg-user
+      - "{{ extenddb_pg_user }}"
+      - --catalog-db
+      - "{{ extenddb_catalog_db }}"
+      - --data-db
+      - "{{ extenddb_data_db }}"
+      - --bind-addr
+      - "{{ extenddb_bind_addr }}"
+      - --tls-san
+      - localhost
+    chdir: "{{ extenddb_conf_dir }}"
+  environment:
+    HOME: "{{ extenddb_state_dir }}"
+    EXTENDDB_PG_PASSWORD: "{{ extenddb_pg_secret_file.content | b64decode | trim }}"
+  become: true
+  become_user: "{{ extenddb_user }}"
+  register: extenddb_init
+  changed_when: true
+  no_log: true
+  when: extenddb_catalog_exists.stdout != "1"
+
+- name: Keep the administrator's password, root-only
+  ansible.builtin.copy:
+    content: "{{ (extenddb_init.stdout | regex_search('Password: +(\\S+)', '\\1'))[0] }}\n"
+    dest: "{{ extenddb_admin_secret }}"
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  no_log: true
+  when: extenddb_init is not skipped
+
+- name: Pin the server's address, port and region in the configuration
+  community.general.ini_file:
+    path: "{{ extenddb_config }}"
+    section: server
+    option: "{{ item.option }}"
+    value: "{{ item.value }}"
+    no_extra_spaces: false
+    owner: "{{ extenddb_user }}"
+    group: "{{ extenddb_user }}"
+    mode: "0640"
+  with_items:
+    - option: bind_addr
+      value: '"{{ extenddb_bind_addr }}"'
+    - option: port
+      value: "{{ extenddb_port }}"
+    - option: region
+      value: '"{{ extenddb_region }}"'
+  become: true
+  notify: Restart extenddb
+
+- name: Pin the connection pools in the configuration (the smallest the server accepts)
+  community.general.ini_file:
+    path: "{{ extenddb_config }}"
+    section: storage.postgres
+    option: "{{ item.option }}"
+    value: "{{ item.value }}"
+    no_extra_spaces: false
+    owner: "{{ extenddb_user }}"
+    group: "{{ extenddb_user }}"
+    mode: "0640"
+  with_items:
+    - option: pool_size
+      value: "{{ extenddb_pool_size }}"
+    - option: catalog_pool_size
+      value: "{{ extenddb_catalog_pool_size }}"
+    - option: max_connections
+      value: "{{ extenddb_max_connections }}"
+    - option: max_catalog_connections
+      value: "{{ extenddb_max_catalog_connections }}"
+  become: true
+  notify: Restart extenddb
+
+- name: Publish the server's certificate for its clients (the private key stays with the service user)
+  ansible.builtin.copy:
+    src: "{{ extenddb_tls_dir }}/cert.pem"
+    dest: "{{ extenddb_ca_file }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: Install the extenddb systemd unit
+  ansible.builtin.template:
+    src: extenddb.service.j2
+    dest: /etc/systemd/system/extenddb.service
+    mode: "0644"
+  become: true
+  notify: Restart extenddb
+
+- name: "Set 'extenddb_installed: True'"
+  ansible.builtin.set_fact:
+    extenddb_installed: true
+
+- name: "Add 'extenddb_installed: True' to {{ iiab_state_file }}"
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"
+    regexp: "^extenddb_installed"
+    line: "extenddb_installed: True"
+  become: true

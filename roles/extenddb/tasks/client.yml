@@ -1,0 +1,68 @@
+---
+# The flow engine's three services are one client of the store: one user, one policy, one key. The key is
+# generated here once and imported into the server; the server's management commands are a client of the
+# running server and read the administrator's password from EXTENDDB_PASSWORD.
+
+- name: Wait for the server to answer on its port
+  ansible.builtin.wait_for:
+    host: "{{ extenddb_bind_addr }}"
+    port: "{{ extenddb_port }}"
+    timeout: 60
+
+- name: Read the administrator's password
+  ansible.builtin.slurp:
+    src: "{{ extenddb_admin_secret }}"
+  register: extenddb_admin_secret_file
+  become: true
+  no_log: true
+
+- name: Generate the client's key once, root-only
+  ansible.builtin.shell: |
+    set -o pipefail
+    umask 077
+    id="AKIA$(tr -dc 'A-Z0-9' < /dev/urandom | head -c 16)"
+    secret="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40)"
+    printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$id" "$secret" > "{{ extenddb_client_env }}"
+  args:
+    creates: "{{ extenddb_client_env }}"
+    executable: /bin/bash
+  become: true
+
+- name: Read the client's key
+  ansible.builtin.slurp:
+    src: "{{ extenddb_client_env }}"
+  register: extenddb_client_env_file
+  become: true
+  no_log: true
+
+- name: Create the client user and import its key, unless both are there already
+  ansible.builtin.shell: |
+    set -o pipefail
+    cfg="{{ extenddb_config }}"
+    account=$({{ extenddb_bin }} manage --config "$cfg" --user admin list-accounts | grep -oE '[0-9]{12}' | head -1)
+    test -n "$account"
+    if ! {{ extenddb_bin }} manage --config "$cfg" --user admin list-users --account-id "$account" | grep -q "\"{{ extenddb_client_user }}\""; then
+      {{ extenddb_bin }} manage --config "$cfg" --user admin create-user --account-id "$account" --user-name "{{ extenddb_client_user }}"
+      {{ extenddb_bin }} manage --config "$cfg" --user admin put-user-policy --account-id "$account" --user-name "{{ extenddb_client_user }}" \
+        --policy-name FullAccess --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"}]}'
+      echo user-created
+    fi
+    if ! {{ extenddb_bin }} manage --config "$cfg" --user admin list-access-keys --account-id "$account" --user-name "{{ extenddb_client_user }}" | grep -q "\"$KEY_ID\""; then
+      {{ extenddb_bin }} settings --config "$cfg" set allow_credential_import true
+      {{ extenddb_bin }} manage --config "$cfg" --user admin import-access-key --account-id "$account" --user-name "{{ extenddb_client_user }}" \
+        --access-key-id "$KEY_ID" --secret-access-key "$KEY_SECRET" --yes
+      {{ extenddb_bin }} settings --config "$cfg" set allow_credential_import false
+      echo key-imported
+    fi
+  args:
+    chdir: "{{ extenddb_conf_dir }}"
+    executable: /bin/bash
+  environment:
+    HOME: "{{ extenddb_state_dir }}"
+    EXTENDDB_PASSWORD: "{{ extenddb_admin_secret_file.content | b64decode | trim }}"
+    KEY_ID: "{{ (extenddb_client_env_file.content | b64decode | regex_search('AWS_ACCESS_KEY_ID=(\\S+)', '\\1'))[0] }}"
+    KEY_SECRET: "{{ (extenddb_client_env_file.content | b64decode | regex_search('AWS_SECRET_ACCESS_KEY=(\\S+)', '\\1'))[0] }}"
+  register: extenddb_client
+  changed_when: "'user-created' in extenddb_client.stdout or 'key-imported' in extenddb_client.stdout"
+  become: true
+  no_log: true

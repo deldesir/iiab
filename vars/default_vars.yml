@@ -491,6 +491,10 @@ nextcloud_enabled: False
 # RapidPro for building and managing mobile-based services
 rapidpro_install: False
 rapidpro_enabled: False
+
+# ExtendDB, the DynamoDB-compatible store of the flow engine's history and logs, on the box's PostgreSQL
+extenddb_install: False
+extenddb_enabled: False
 rapidpro_db_name: "temba"
 rapidpro_db_user: "temba"
 rapidpro_db_pass: ""   # no default: set it in /etc/iiab/local_vars.yml; the role refuses to run while it is empty

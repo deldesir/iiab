@@ -1,0 +1,47 @@
+---
+- name: Assert that "extenddb_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: extenddb_install is sameas true
+    fail_msg: "PLEASE SET 'extenddb_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "extenddb_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: extenddb_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'extenddb_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Install, then enable or disable extenddb
+  block:
+    - name: Install extenddb if 'extenddb_installed' not defined, e.g. in {{ iiab_state_file }}
+      ansible.builtin.include_tasks: install.yml
+      when: extenddb_installed is undefined
+
+    - name: Enable or disable extenddb
+      ansible.builtin.include_tasks: enable-or-disable.yml
+
+    - name: Add 'extenddb' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"
+        section: extenddb
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: ExtendDB
+        - option: description
+          value: '"ExtendDB is a DynamoDB-compatible server on the PostgreSQL of the box: the history and logs of the flow engine stay on the box"'
+        - option: extenddb_install
+          value: "{{ extenddb_install }}"
+        - option: extenddb_enabled
+          value: "{{ extenddb_enabled }}"
+        - option: extenddb_release
+          value: "{{ extenddb_release }}"
+        - option: extenddb_port
+          value: "{{ extenddb_port }}"
+  rescue:
+    - name: "SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})"
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error

@@ -1,0 +1,8 @@
+---
+- name: Restart extenddb
+  ansible.builtin.systemd:
+    name: extenddb
+    state: restarted
+    daemon_reload: true
+  become: true
+  when: extenddb_enabled | default(false)

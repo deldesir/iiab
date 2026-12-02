@@ -203,6 +203,19 @@ backup_box() {
     [ -n "$flow" ] || { echo "  the flow engine's database could not be dumped" >&2; return 1; }
   fi
 
+  # The stand-in's two databases (the flow engine's history and logs), where its role ran: dumped the
+  # same way and taken into the same bundle.
+  local store=""
+  for sdb in extenddb_catalog extenddb; do
+    if on "$box" "sudo -u postgres psql -Atc \"select 1 from pg_database where datname='$sdb'\" | grep -q 1"; then
+      if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc $sdb > /var/backups/$sdb-nightly.dump.new && mv -f /var/backups/$sdb-nightly.dump.new /var/backups/$sdb-nightly.dump"; then
+        pull "$box" "/var/backups/$sdb-nightly.dump" "$out/" && store="$store $out/$sdb-nightly.dump"
+      else
+        echo "  the stand-in's database $sdb could not be dumped" >&2; return 1
+      fi
+    fi
+  done
+
   local mtime age_h warn=""
   mtime=$(on "$box" "stat -c %Y '$db'") || return 1
   age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
@@ -213,6 +226,7 @@ backup_box() {
   local stage=$WORK/$label; mkdir -p "$stage"
   cp -a "$out"/${prefix}-* "$stage/"
   [ -n "$flow" ] && cp -a "$flow" "$stage/"
+  for f in $store; do cp -a "$f" "$stage/"; done
   tar -czf "$stage/uploaded-files.tar.gz" -C "$DEST/$label" files
   local native=""
   if [[ "$(basename "$db")" == *-enc.* ]]; then
@@ -233,6 +247,12 @@ backup_box() {
       echo
       echo "The flow engine's database (temba-nightly.dump, pg_dump custom format), with the flow engine stopped:"
       echo "  sudo -u postgres pg_restore --clean --if-exists -d temba temba-nightly.dump"
+    fi
+    if [ -n "$store" ]; then
+      echo
+      echo "The stand-in's databases (extenddb_catalog-nightly.dump, extenddb-nightly.dump), with the extenddb service stopped:"
+      echo "  sudo -u postgres pg_restore --clean --if-exists -d extenddb_catalog extenddb_catalog-nightly.dump"
+      echo "  sudo -u postgres pg_restore --clean --if-exists -d extenddb extenddb-nightly.dump"
     fi
     echo
     echo "The *site_config_backup* file holds the site's encryption_key: copy that key into the"
