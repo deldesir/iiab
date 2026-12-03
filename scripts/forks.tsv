@@ -1,5 +1,7 @@
 # The forks this estate deploys from, for supply-check and sync-forks.sh.
-# kind: go | python | frappe | js | ansible = a fork, merge-synced with its upstream. Rows of kind own or
+# kind: go | python | frappe | js | ansible = a fork, merge-synced with its upstream. copy = a fork that
+#       adds nothing to its upstream: the benches take the app from upstream at the release's commit
+#       (bench-upgrade.sh) and the sync leaves it alone. Rows of kind own or
 #       own-aux (an account's own repositories; - for upstream and sync) are read from a file kept on the
 #       box, /etc/iiab/forks.local.tsv, in the same columns. pin = <role>:<variable> in
 #       roles/<role>/defaults naming the release the roles install, or -.
@@ -24,10 +26,10 @@ builder	frappe	deldesir/builder	develop	frappe/builder	develop	-	branch	benches
 webshop	frappe	deldesir/webshop	develop	frappe/webshop	develop	-	branch	benches
 POSNext	frappe	deldesir/POSNext	develop	BrainWise-DEV/POSNext	develop	-	branch	tills
 hospitality_pms	frappe	deldesir/hospitality_pms	version-16	globcomqatar/hospitality_pms	version-16	-	branch	hotel profile
-lending	frappe	deldesir/lending	develop	frappe/lending	develop	-	branch	benches
-print_designer	frappe	deldesir/print_designer	develop	frappe/print_designer	develop	-	branch	benches
-insights	frappe	deldesir/insights	develop	frappe/insights	develop	-	branch	benches
-lms	frappe	deldesir/lms	develop	frappe/lms	develop	-	branch	benches
-helpdesk	frappe	deldesir/helpdesk	develop	frappe/helpdesk	develop	-	branch	benches
-education	frappe	deldesir/education	develop	frappe/education	develop	-	branch	benches
-marley	frappe	deldesir/marley	develop	earthians/marley	develop	-	branch	benches
+lending	copy	deldesir/lending	develop	frappe/lending	develop	-	branch	benches
+print_designer	copy	deldesir/print_designer	develop	frappe/print_designer	develop	-	branch	benches
+insights	copy	deldesir/insights	develop	frappe/insights	develop	-	branch	benches
+lms	copy	deldesir/lms	develop	frappe/lms	develop	-	branch	benches
+helpdesk	copy	deldesir/helpdesk	develop	frappe/helpdesk	develop	-	branch	benches
+education	copy	deldesir/education	develop	frappe/education	develop	-	branch	benches
+marley	copy	deldesir/marley	develop	earthians/marley	develop	-	branch	benches

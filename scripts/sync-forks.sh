@@ -61,7 +61,7 @@ declare -A KIND FORK BRANCH UPSTREAM UPBRANCH SYNC HELD
 ORDER=(); LATE=()
 while IFS=$'\t' read -r name kind fork branch upstream up_branch _pin sync _notes; do
   [[ -z "$name" || "$name" == \#* ]] && continue
-  [[ "$kind" == own* ]] && continue
+  [[ "$kind" == own* || "$kind" == copy ]] && continue   # a copy adds nothing: the benches take upstream's commit
   if [[ ${#SELECTED[@]} -eq 0 ]] && held_since=$(awk -F'\t' -v n="$name" '!/^#/ && $1 == n {print $2; exit}' "$HELD_FILE" 2>/dev/null) && [[ -n "$held_since" ]]; then
     HELD[$name]=$held_since; continue   # held on purpose (scripts/forks-held.tsv): left alone unless named
   fi

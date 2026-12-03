@@ -551,6 +551,8 @@ def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, s
     for row in forks:
         if row["kind"].startswith("own"):
             check_alerts(report, accept, row)
+        elif row["kind"] == "copy":
+            report.add("OK", "github", f"{row['name']}: a copy, taken from {row['upstream']} at the release's commit")
         else:
             check_fork(report, row, (held or {}).get(row["name"]))
 

@@ -706,3 +706,82 @@ def test_the_import_does_not_warn_about_the_lines_its_own_first_run_rewrote(tmp_
     a.write_text("FLEET_PUBLIC_URL=one\n")
     b.write_text("FLEET_PUBLIC_URL=two\n")
     assert not is_same(a, b)                                                  # and the exception is fleet.conf's alone
+
+
+# ---- a copy: a fork that adds nothing, taken from its upstream
+
+def add_copy(lab, name="lending", owner="frappe", own_change=False):
+    """An upstream with U1..U3; its fork merged U2 (adding nothing, or one change of its own); the bench deployed at that merge."""
+    def commit(repo, msg, **files):
+        for rel, text in files.items():
+            (repo / rel).write_text(text)
+        lab.git("add", "-A", cwd=repo)
+        lab.git("-c", "user.name=lab", "-c", "user.email=lab@example.test", "commit", "-q", "--allow-empty", "-m", msg, cwd=repo)
+        return lab.git("rev-parse", "HEAD", cwd=repo)
+    up = lab.root / "remotes" / owner / name
+    up.mkdir(parents=True)
+    lab.git("init", "-q", "-b", "develop", cwd=up)
+    commit(up, "U1", version="U1")
+    fork = lab.root / "remotes" / "deldesir" / name
+    lab.git("clone", "-q", str(up), str(fork), cwd=lab.root)
+    commit(fork, "the fork's start", **({"local": "a change of the fork's own"} if own_change else {}))
+    u2 = commit(up, "U2", version="U2")
+    lab.git("-c", "user.name=lab", "-c", "user.email=lab@example.test", "pull", "-q", "--no-rebase", "--no-ff", "origin", "develop", cwd=fork)
+    merge = lab.git("rev-parse", "HEAD", cwd=fork)
+    u3 = commit(up, "U3", version="U3")
+    app = lab.bench / "apps" / name
+    lab.git("clone", "-q", str(fork), str(app), cwd=lab.root)
+    lab.git("checkout", "-q", "-B", "develop", merge, cwd=app)
+    with (lab.bench / "sites" / "apps.txt").open("a") as f:
+        f.write(f"{name}\n")
+    return app, u2, merge, u3
+
+
+def upgrade_with(lab, **pins) -> str:
+    (lab.root / "manifest").write_text("release=lab\n" + "".join(f"{a}={c}\n" for a, c in pins.items()))
+    return lab._run("bench-upgrade.sh", MANIFEST=str(lab.root / "manifest"))
+
+
+def test_a_copy_moves_from_its_forks_merge_to_upstreams_commit(lab):
+    app, _, merge, u3 = add_copy(lab)
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert lab.git("rev-parse", "HEAD", cwd=app) == u3
+    assert lab.git("rev-parse", "--abbrev-ref", "HEAD", cwd=app) == "develop"
+    assert "lending: taken from its upstream" in out and "moves to upstream's commit" in out
+    assert lab.git("remote", cwd=app) == "origin"            # fetched as an address: no remote added
+    assert lab.head() == lab.B
+
+
+def test_a_copy_already_on_upstream_fast_forwards_as_any_app(lab):
+    app, _, _, u3 = add_copy(lab)
+    assert verdict(upgrade_with(lab, frappe=lab.B, lending=u3)).startswith("UPGRADE-OK")
+    out = upgrade_with(lab, frappe=lab.C, lending=u3)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert "moves to upstream's commit" not in out
+    assert lab.git("rev-parse", "HEAD", cwd=app) == u3
+
+
+def test_a_fork_with_a_change_of_its_own_is_never_moved_to_upstream(lab):
+    app, _, merge, u3 = add_copy(lab, own_change=True)
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "lending: target commit is not a fast-forward" in verdict(out), out
+    assert lab.git("rev-parse", "HEAD", cwd=app) == merge
+    assert lab.head() == lab.A                               # refused before anything moved
+    assert "systemctl stop" not in lab.calls()
+
+
+def test_an_app_that_follows_the_forks_is_not_moved_off_a_diverged_commit(lab):
+    """The move is for the apps that follow an upstream; one of ours on a commit the target lacks stops the run as before."""
+    lab.git("-c", "user.name=lab", "-c", "user.email=lab@example.test", "commit", "-q", "--allow-empty", "-m", "a box's own", cwd=lab.app)
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "frappe: target commit is not a fast-forward" in verdict(out), out
+
+
+def test_a_preflight_on_a_copy_changes_nothing(lab):
+    app, _, merge, u3 = add_copy(lab)
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\nlending={u3}\n")
+    out = lab._run("bench-upgrade.sh", MANIFEST=str(lab.root / "manifest"), PREFLIGHT_ONLY="1")
+    assert verdict(out).startswith("PREFLIGHT-OK"), out
+    assert lab.git("rev-parse", "HEAD", cwd=app) == merge and lab.head() == lab.A
+    assert lab.git("remote", cwd=app) == "origin"

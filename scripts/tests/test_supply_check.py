@@ -22,7 +22,7 @@ def test_forks_table_parses_and_names_every_pin_role():
     assert {"courier", "mailroom", "wuzapi", "frappe"} <= names
     assert not [r["name"] for r in rows if r["kind"].startswith("own")], "own rows belong in the box's local file"
     for r in rows:
-        assert r["kind"] in {"go", "python", "frappe", "js", "ansible", "own", "own-aux"}, r
+        assert r["kind"] in {"go", "python", "frappe", "js", "ansible", "copy", "own", "own-aux"}, r
         if r["pin"] != "-":
             role, _, var = r["pin"].partition(":")
             assert (ROOT / "roles" / role / "defaults" / "main.yml").exists(), r["pin"]
@@ -164,3 +164,17 @@ def test_main_gives_a_system_unit_a_home(tmp_path, monkeypatch):
     assert rc == 0
     assert seen["home"] == "/root"
     assert (tmp_path / "last.txt").is_file()
+
+
+def test_a_copy_is_reported_as_taken_from_upstream_and_not_compared():
+    sc = load()
+    copies = {r["name"] for r in sc.load_forks(ROOT / "scripts" / "forks.tsv") if r["kind"] == "copy"}
+    assert copies == {"lending", "print_designer", "insights", "lms", "helpdesk", "education", "marley"}
+    asked = []
+    sc.run = lambda *a, **k: (0, "", "")
+    sc.gh_json = lambda path: (asked.append(path), ({}, ""))[1]
+    row = {"name": "lending", "kind": "copy", "fork": "o/lending", "branch": "develop", "upstream": "u/lending", "upstream_branch": "develop", "pin": "-"}
+    report = sc.Report()
+    sc.check_github(report, {}, [row])
+    assert [(lvl, text) for lvl, _, text in report.rows] == [("OK", "lending: a copy, taken from u/lending at the release's commit")]
+    assert asked == []

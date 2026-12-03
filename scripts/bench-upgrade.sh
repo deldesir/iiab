@@ -9,7 +9,8 @@
 #   PREFLIGHT_ONLY=1   run every check that can refuse the upgrade, change nothing
 #   ALLOW_DISCARD=ERE  paths whose local changes were verified by hand as disposable
 #   FORK_OWNER=name    GitHub owner whose forks the bench tracks (default: deldesir);
-#                      apps listed in APP_OWNER (payments, whatsapp -> frappe) follow their own upstream
+#                      apps listed in APP_OWNER (payments, whatsapp -> frappe, and the copies) follow
+#                      their own upstream
 #   APPS="a b c"       apps to handle (default: every app in sites/apps.txt)
 #   MANIFEST=file      release manifest (app=commit lines, see scripts/FLEET.md): every app is
 #                      pinned to exactly that commit instead of the fork's current develop head,
@@ -33,8 +34,13 @@ APPS=${APPS:-$(tr "\n" " " < $B/sites/apps.txt 2>/dev/null)}
 [ -n "$APPS" ] || APPS="frappe erpnext"
 FORK_OWNER=${FORK_OWNER:-deldesir}
 # Apps that are not forks track their upstream directly; name the GitHub owner whose
-# remote to follow. Everything else follows FORK_OWNER.
-declare -A APP_OWNER=( [payments]=frappe [whatsapp]=frappe [telephony]=frappe )
+# remote to follow. Everything else follows FORK_OWNER. The copies (kind copy in
+# scripts/forks.tsv: forks that add nothing to their upstream) are among them: a bench that
+# still has a copy cloned from its fork fetches the same address with the owner changed, and
+# moves off the fork's merge commit only when its files are those of an upstream commit.
+declare -A APP_OWNER=( [payments]=frappe [whatsapp]=frappe [telephony]=frappe
+  [lending]=frappe [print_designer]=frappe [insights]=frappe [lms]=frappe [helpdesk]=frappe
+  [education]=frappe [marley]=earthians )
 # Extra paths (ERE) whose local changes were checked by hand and may be discarded on
 # THIS box, e.g. a hotfix that has since landed in the fork. Empty = none.
 ALLOW_DISCARD=${ALLOW_DISCARD:-}
@@ -170,13 +176,37 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   echo "rollback state recorded in $rec (backup held beside it)"
 fi
 
+# The deployed commit's files are exactly those of a commit in the target's history: a copy's
+# fork merged upstream and added nothing, so moving to upstream's commit loses nothing. A shallow
+# clone is deepened once, a year back, before the answer is no; no stops the run.
+same_files_upstream() {   # app target source branch
+  local a=$1 target=$2 src=$3 br=$4 tree since
+  tree=$(val "git -C apps/$a rev-parse HEAD^{tree}")
+  [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$(asf "git -C apps/$a log --format=%T $target" | grep -cx "$tree")" -gt 0 ] && return 0
+  [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ] || return 1
+  since=$(date -u -d "@$(( $(val "git -C apps/$a log -1 --format=%ct HEAD") - 31536000 ))" +%FT%TZ)
+  asf "git -C apps/$a fetch -q --shallow-since=$since $src $br" || return 1
+  [ "$(asf "git -C apps/$a log --format=%T $target" | grep -cx "$tree")" -gt 0 ]
+}
+
 step "fetch fork heads"
-declare -A TARGET
+declare -A TARGET BRANCH_OF MOVE
 for a in $APPS; do
   owner=${APP_OWNER[$a]:-$FORK_OWNER}
   remote=$(asf "git -C apps/$a remote -v" | awk -v o="[/:]$owner/" '$2 ~ o && /fetch/ {print $1; exit}')
+  if [ -z "$remote" ] && [ "$owner" != "$FORK_OWNER" ]; then
+    # a copy still cloned from its fork: the fork's address with the owner changed, fetched as an
+    # address (no remote is added, so a preflight changes nothing)
+    fork_url=$(asf "git -C apps/$a remote -v" | awk -v o="[/:]$FORK_OWNER/" '$2 ~ o && /fetch/ {print $2; exit}')
+    if [ -n "$fork_url" ]; then
+      remote=$(sed -E "s#([/:])$FORK_OWNER/#\\1$owner/#" <<<"$fork_url")
+      echo "$a: taken from its upstream, $remote"
+    fi
+  fi
   [ -n "$remote" ] || fail "$a: no remote pointing at $owner"
   branch=$(val "git -C apps/$a rev-parse --abbrev-ref HEAD"); [ -n "$branch" ] && [ "$branch" != HEAD ] || branch=develop
+  BRANCH_OF[$a]=$branch
   if [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ]; then
     # depth-1 clone (bench get-app): deepen to just before the deployed commit so the
     # ancestry check and the fast-forward below can see how the two commits relate
@@ -214,7 +244,14 @@ for a in $APPS; do
   dirty=$(asf "git -C apps/$a status --porcelain --untracked-files=no" | grep -v -E "^[[:space:]]*\$|yarn\.lock\$|\.d\.ts\$|package-lock\.json\$${ALLOW_DISCARD:+|$ALLOW_DISCARD}" || true)
   [ -z "$dirty" ] || fail "$a has local changes that are not disposable:
 $dirty"
-  asf "git -C apps/$a merge-base --is-ancestor HEAD ${TARGET[$a]}" || fail "$a: target commit is not a fast-forward of the deployed commit (the box is ahead of the release or diverged; going back is bench-rollback.sh)"
+  if ! asf "git -C apps/$a merge-base --is-ancestor HEAD ${TARGET[$a]}"; then
+    if [ -n "${APP_OWNER[$a]:-}" ] && same_files_upstream "$a" "${TARGET[$a]}" "$remote" "$branch"; then
+      MOVE[$a]=switch
+      echo "$a: the deployed commit adds nothing to an upstream commit before the target; it moves to upstream's commit"
+    else
+      fail "$a: target commit is not a fast-forward of the deployed commit (the box is ahead of the release or diverged; going back is bench-rollback.sh)"
+    fi
+  fi
 done
 
 if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
@@ -230,7 +267,11 @@ STOPPED=1
 
 step "fast-forward apps"
 for a in $APPS; do
-  asf "git -C apps/$a checkout -q -- . && git -C apps/$a merge -q --ff-only ${TARGET[$a]}" || fail "$a: fast-forward"
+  if [ "${MOVE[$a]:-}" = switch ]; then
+    asf "git -C apps/$a checkout -q -- . && git -C apps/$a checkout -q -B ${BRANCH_OF[$a]} ${TARGET[$a]}" || fail "$a: move to upstream's commit"
+  else
+    asf "git -C apps/$a checkout -q -- . && git -C apps/$a merge -q --ff-only ${TARGET[$a]}" || fail "$a: fast-forward"
+  fi
   printf '%-9s -> %s\n' "$a" "$(val "git -C apps/$a log -1 --format='%h %cd' --date=short")"
 done
 

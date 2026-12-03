@@ -114,6 +114,12 @@ fleet upgrade box-003 --now             # one box (id, alias or host), ignore th
 fleet upgrade --all --release 2025.12-r3   # roll to an older manifest (only if still a fast-forward)
 ```
 
+A copy (kind `copy` in `scripts/forks.tsv`: a fork that adds nothing to its upstream) is taken
+from its upstream. The first upgrade of a bench after a copy enters the list moves the app off
+its fork's merge commit, once `bench-upgrade.sh` has seen that the deployed files are those of an
+upstream commit before the target; a fork with a change of its own is never moved. On the hub the
+input manifest names upstream's commit for each copy, so the release captured afterwards does too.
+
 `upgrade` copies `bench-upgrade.sh` and the manifest to the box, runs the upgrade as a
 transient systemd unit (it survives a dropped SSH session), follows the log until
 `UPGRADE-OK` / `UPGRADE-FAILED`, then runs a check; the rollout stops at the first failure.

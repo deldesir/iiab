@@ -100,3 +100,16 @@ def test_a_fork_without_the_file_is_skipped_as_before(tmp_path, log):
     run = sync(tmp_path, "--tests")
     assert run.returncode == 0, run.stdout + run.stderr
     assert "no suite wired for demo" in run.stdout
+
+
+def test_a_copy_is_left_alone_by_the_sync(tmp_path, log):
+    make_estate(tmp_path, PASSING)
+    (tmp_path / "forks.tsv").write_text("demo\tcopy\ttest/fork\tmain\ttest/up\tmain\t-\tbranch\ttest\n")
+    env = dict(os.environ, GIT_USER_NAME="T", GIT_USER_EMAIL="t@example.test",
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.file://{tmp_path}/hub/.insteadOf",
+               GIT_CONFIG_VALUE_0="https://github.com/")
+    run = subprocess.run(["bash", str(SCRIPT), "--tests", "--cache", str(tmp_path / "cache"),
+                          "--forks", str(tmp_path / "forks.tsv")], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "== demo" not in run.stdout and not (tmp_path / "cache" / "demo").exists()
+    assert not log.exists()
