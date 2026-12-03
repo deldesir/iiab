@@ -134,6 +134,27 @@ def run():
     except Exception as e:
         print(f"Error creating Webshop Desktop Icon: {e}")
 
+    # A second factor for the site's accounts (erpnext_two_factor: "" = leave the site's own
+    # setting alone; "Email" or "OTP App" = switched on with that method, so the shop's
+    # administrator signs in with a one-time code where the shop has a reliable mailbox or phone).
+{% if erpnext_two_factor | default('') %}
+    try:
+        settings = frappe.get_single("System Settings")
+        want = {"enable_two_factor_auth": 1, "two_factor_method": "{{ erpnext_two_factor }}", "bypass_2fa_for_retricted_ip_users": 0}
+        changed = {k: v for k, v in want.items() if settings.get(k) != v}
+        if changed:
+            for k, v in changed.items():
+                settings.set(k, v)
+            settings.save(ignore_permissions=True)
+            print(f"✓ Second factor: {changed}")
+        else:
+            print("✓ Second factor already as asked ({{ erpnext_two_factor }})")
+    except Exception as e:
+        print(f"Error setting the second factor: {e}")
+{% else %}
+    print("· Second factor: left to the site's own setting (erpnext_two_factor unset)")
+{% endif %}
+
     # Save and commit database transaction
     frappe.db.commit()
     print("✓ Committed all IIAB database fixtures successfully.")

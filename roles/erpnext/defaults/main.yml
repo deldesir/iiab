@@ -49,6 +49,10 @@ erpnext_business_name: ""
 # Optional HTML for the About page introduction (empty = generic intro, only
 # written when the field is still blank).
 erpnext_about_intro_html: ""
+# A second factor for the site's accounts: "" leaves the site's own setting alone; "Email" or
+# "OTP App" switches it on with that method on every role run (the shop's administrator then
+# signs in with a one-time code). Set it where the shop has a reliable mailbox or phone.
+erpnext_two_factor: ""
 
 storefront_repo: ""                      # the customer's storefront repository; empty = no storefront sync
 storefront_dir: "/opt/iiab/storefront"
