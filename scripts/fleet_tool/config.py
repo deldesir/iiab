@@ -157,7 +157,7 @@ def require_targets(a) -> None:
 
 
 MUTATING = {"check", "dunning", "lease", "upgrade", "rollback", "suspend", "resume", "offboard", "onboard", "rename", "hostname",
-            "keys", "manifest", "self-update", "console", "deploy-agent", "agent-token", "reboot", "push", "vars"}
+            "keys", "manifest", "self-update", "console", "deploy-agent", "agent-token", "reboot", "push", "vars", "export", "apps"}
 
 
 _LOCKS: dict = {}   # lock handle per lock file, kept open for the process's life

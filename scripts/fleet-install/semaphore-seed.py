@@ -40,6 +40,32 @@ def read_inventory(path: Path = INVENTORY) -> dict:
     return inv
 
 
+def catalog_path() -> Path:
+    """Where the fleet tool reads the catalog on this hub, in the same order as the tool itself:
+    FLEET_CATALOG, else an installed copy under /etc/iiab, else the repository's file."""
+    if os.environ.get("FLEET_CATALOG"):
+        return Path(os.environ["FLEET_CATALOG"])
+    etc = Path("/etc/iiab/fleet-catalog.yml")
+    return etc if etc.exists() else Path(REPO_PATH) / "scripts" / "fleet-catalog.yml"
+
+
+def read_catalog(path: Path | None = None) -> dict:
+    """The service catalog the tool reads; empty when absent."""
+    path = path or catalog_path()
+    if not path.exists():
+        return {"services": {}}
+    cat = yaml.safe_load(path.read_text()) or {}
+    cat.setdefault("services", {})
+    return cat
+
+
+def service_choices(cat: dict) -> list:
+    """The services `fleet apps` can switch (the catalog rows that carry switches), as a list for
+    the console's form: id, title and maturity on each entry."""
+    rows = sorted((k, v) for k, v in cat.get("services", {}).items() if isinstance(v, dict) and v.get("switches"))
+    return [{"name": f"{k} · {v.get('title', k)} ({v.get('maturity', '?')})", "value": k} for k, v in rows]
+
+
 class Api:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
@@ -94,10 +120,12 @@ def sv(name, title, desc="", required=False, default="", choices=None):
     return d
 
 
-def templates(inv: dict) -> list:
-    """The templates, with the box questions as lists built from the inventory."""
+def templates(inv: dict, cat: dict | None = None) -> list:
+    """The templates, with the box questions as lists built from the inventory and the service
+    question as a list built from the catalog (the rows `fleet apps` can switch)."""
     boxes = box_choices(inv)
     hub = hub_choice(inv)
+    services = service_choices(cat or {"services": {}})
     with_hub = boxes if any(c["value"] == hub["value"] for c in boxes) else [hub] + boxes
     every = {"name": "every box, in canary order", "value": ""}
     all_remote = {"name": "every remote box, each inside its window", "value": "all"}
@@ -134,6 +162,10 @@ def templates(inv: dict) -> list:
         ("IIAB · run role", "runrole.sh", "Run an IIAB Ansible role on a box through the box's own runrole (reads that box's local_vars.yml)",
          [from_hub("Box"), sv("ROLE", "Role name (e.g. erpnext, rapidpro, ai-gateway)", required=True), sv("TAGS", "Tags (optional, comma-separated)"),
           sv("VARS", "Variables for this run (optional, JSON)", 'a mapping, e.g. {"ai_update_accept_migrations": true}; kept with the run\'s record')]),
+        ("Fleet · app on a box", "apps.sh", "Switch a catalog service on or off on a box: its switches into the box's local vars, its role run, the inventory's list updated; off keeps the data",
+         [one_box(), sv("SERVICE", "Service", "a catalog row fleet apps can switch", required=True, choices=services),
+          sv("ACTION", "Action", required=True, default="enable", choices=[{"name": "enable", "value": "enable"}, {"name": "disable (units stopped, data kept)", "value": "disable"}]),
+          sv("ANYWAY", "A service offered case by case, with the owner's word (yes/no)", default="no")]),
     ]
 
 
@@ -166,9 +198,10 @@ def main(argv=None) -> int:
     print("repo/inventory/environment:", repo["id"], inv["id"], env["id"])
 
     fleet = read_inventory()
-    print(f"box lists: {len(fleet['boxes'])} box(es) from {INVENTORY}")
+    cat = read_catalog()
+    print(f"box lists: {len(fleet['boxes'])} box(es) from {INVENTORY}; service list: {len(service_choices(cat))} switchable row(s) from {catalog_path()}")
     existing = {t["name"]: t for t in (api.call("GET", f"{P}/templates") or [])}
-    for name, script, desc, vars_ in templates(fleet):
+    for name, script, desc, vars_ in templates(fleet, cat):
         body = {"project_id": pid, "inventory_id": inv["id"], "repository_id": repo["id"], "environment_id": env["id"],
                 "name": name, "playbook": f"scripts/fleet-tasks/{script}", "app": "bash", "type": "", "arguments": "[]",
                 "description": desc, "survey_vars": vars_, "allow_override_args_in_task": False, "suppress_success_alerts": True}

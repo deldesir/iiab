@@ -443,6 +443,109 @@ def test_export_makes_the_customer_bundle_without_touching_the_box(scratch, fake
     assert cli.main(["export", "shop"]) == 1 and "no such site" in capsys.readouterr().out
 
 
+APPS_CATALOG = """services:
+  erp:
+    title: ERP core
+    kind: box
+    maturity: ready
+    probes:
+      - {path: /erp/api/method/ping, expect: 200}
+  notes:
+    title: Second brain
+    kind: box
+    maturity: on-request
+    switches: {siyuan_install: True, siyuan_enabled: True}
+    role: siyuan
+    footprint_mb: 400
+  gadget:
+    title: A gadget without a role of this repository
+    kind: box
+    maturity: ready
+    switches: {gadget_install: True, gadget_enabled: True}
+    role: ""
+    then: "on the box: run its own installer"
+  someday:
+    title: Identified only
+    kind: box
+    maturity: candidate
+    switches: {someday_install: True}
+    role: someday
+"""
+
+
+def _apps_lab(scratch, fake, monkeypatch, ram="2000"):
+    """A catalog with switchable rows, a check saying how much memory the shop's box has, and the
+    box answering the vars write and a role run as the real one would."""
+    from fleet_tool import state
+    Path(config.CATALOG).write_text(APPS_CATALOG)
+    state.write_check({"id": "box-002", "checked_at": "2026-12-03T00:00:00+00:00", "status": "OK", "findings": [], "ram_avail_mb": ram})
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    run = fake.hosts["shop.example.test"]["run"]
+    run["local_vars.yml"] = (0, "changed: siyuan_enabled, siyuan_install")
+    run["git fetch -q origin master"] = (0, "IIAB-OK abc1234")
+    run["systemd-run"] = (0, "")
+    run["wc -l <"] = (0, "2\ninactive")
+    run["sed -n '1,2p'"] = (0, "PLAY RECAP\nfailed=0 unreachable=0")
+    run["tail -n 25"] = (0, "ok=3 changed=1 unreachable=0 failed=0")
+    return run
+
+
+def test_apps_switches_a_catalog_row_through_the_box_own_vars_and_role(scratch, fake, capsys, monkeypatch):
+    _apps_lab(scratch, fake, monkeypatch)
+    assert cli.main(["apps", "shop"]) == 0                                                     # what the box carries, what the catalog offers
+    out = capsys.readouterr().out
+    assert "box-002 shop carries: erp" in out and "on  erp" in out and "off notes" in out and "fleet apps" in out and "release manifest" in out
+    with pytest.raises(SystemExit, match="offered case by case"):                              # on-request: the owner's word
+        cli.main(["apps", "shop", "enable", "notes"])
+    assert cli.main(["apps", "shop", "enable", "notes", "--anyway"]) == 0
+    out = capsys.readouterr().out
+    cmds = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-002"]
+    vars_cmd = next(c for c in cmds if "local_vars.yml" in c)
+    assert '"siyuan_install": true' in vars_cmd and '"siyuan_enabled": true' in vars_cmd and "bak-fleet-apps" in vars_cmd
+    assert any("./runrole siyuan " in c for c in cmds) and "RUNROLE-OK box-002 siyuan" in out
+    assert "notes on" in out and _box(config.load_inventory(), "box-002")["services"] == ["erp", "notes"]
+    assert "apps box-002 enable notes switches=siyuan_install=True,siyuan_enabled=True role=siyuan anyway=True" in (scratch / "state" / "actions.log").read_text()
+    fake.calls.clear()
+    assert cli.main(["apps", "shop", "disable", "notes"]) == 0                                 # off: only the enabled switch, the data stays
+    out = capsys.readouterr().out
+    vars_cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "local_vars.yml" in c[2])
+    assert '"siyuan_enabled": false' in vars_cmd and "siyuan_install" not in vars_cmd
+    assert "data kept" in out and _box(config.load_inventory(), "box-002")["services"] == ["erp"]
+    assert any("./runrole siyuan " in c[2] for c in fake.calls if c[0] == "run_on")
+
+
+def test_apps_refuses_what_the_catalog_rule_says_and_prints_the_step_when_no_role_runs(scratch, fake, capsys, monkeypatch):
+    run = _apps_lab(scratch, fake, monkeypatch)
+    with pytest.raises(SystemExit, match="not in the catalog"):
+        cli.main(["apps", "shop", "enable", "unknown"])
+    with pytest.raises(SystemExit, match="release manifest"):                                  # the business suite moves with a release
+        cli.main(["apps", "shop", "enable", "erp"])
+    with pytest.raises(SystemExit, match="candidate"):
+        cli.main(["apps", "shop", "enable", "someday", "--anyway"])
+    with pytest.raises(SystemExit, match="name the service"):
+        cli.main(["apps", "shop", "enable"])
+    assert not [c for c in fake.calls if c[0] == "run_on" and "local_vars.yml" in c[2]]      # nothing reached the box
+    run["local_vars.yml"] = (0, "changed: gadget_enabled, gadget_install")
+    assert cli.main(["apps", "shop", "enable", "gadget"]) == 0                                 # ready, no role of this repository: the step is printed
+    out = capsys.readouterr().out
+    assert "no role of this repository runs gadget: on the box: run its own installer" in out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "./runrole" in c[2]]
+    assert _box(config.load_inventory(), "box-002")["services"] == ["erp", "gadget"]
+    # the footprint: a fifth of the free memory stays free
+    _apps_lab(scratch, fake, monkeypatch, ram="450")
+    with pytest.raises(SystemExit, match="fifth of the free memory"):
+        cli.main(["apps", "shop", "enable", "notes", "--anyway"])
+    from fleet_tool import state
+    state.write_check({"id": "box-002", "checked_at": "2026-12-03T00:00:00+00:00", "status": "OK", "findings": []})
+    with pytest.raises(SystemExit, match="how much memory is free"):
+        cli.main(["apps", "shop", "enable", "notes", "--anyway"])
+    run["tail -n 25"] = (0, "ok=1 changed=0 unreachable=0 failed=1")                          # the role fails: the list is not changed
+    _apps_lab(scratch, fake, monkeypatch)
+    run["tail -n 25"] = (0, "ok=1 changed=0 unreachable=0 failed=1")
+    assert cli.main(["apps", "shop", "enable", "notes", "--anyway"]) == 1
+    assert "service list is unchanged" in capsys.readouterr().out and "notes" not in _box(config.load_inventory(), "box-002")["services"]
+
+
 def test_ssh_sessions_share_one_connection_per_box(scratch):
     opts = transport.ssh_options()
     assert "ControlMaster=auto" in opts and "ControlPersist=60" in opts and "BatchMode=yes" in opts
