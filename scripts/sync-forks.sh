@@ -18,8 +18,10 @@
 #      the merged tree (a merge without a conflict can drop a customisation when upstream splits or
 #      moves the file); lines that are gone stop that fork like a conflict does;
 #   4. with --tests, the fork's own suite runs on the merged tree before anything is pushed:
-#      go-fork-tests.sh for courier and mailroom, `go test ./...` for wuzapi. temba's suite
-#      needs its venv and runs from the live checkout (temba-fork-tests.sh), by hand;
+#      go-fork-tests.sh for courier and mailroom, `go test ./...` for wuzapi; any other fork that
+#      carries .github/fork/tests has that shell script run from the clone's root (the congregation
+#      app's self-host encryption policy, for one). temba's suite needs its venv and runs from the
+#      live checkout (temba-fork-tests.sh), by hand;
 #   5. nothing is pushed by default (DRY RUN). --pr pushes sync-<date> and opens a pull request
 #      (the mains are ruleset-protected: this is the normal path); --release pushes the branch.
 #
@@ -95,7 +97,13 @@ run_tests() {
     courier)  ONLY=courier  COURIER_DIR=$dir  bash "$HERE/go-fork-tests.sh" ;;
     mailroom) ONLY=mailroom MAILROOM_DIR=$dir bash "$HERE/go-fork-tests.sh" ;;
     wuzapi)   PATH=/usr/local/go/bin:$PATH GOFLAGS=-mod=mod go -C "$dir" test ./... ;;
-    *)        say "no suite wired for $name here (a bench or a browser is its test); skipped"; return 0 ;;
+    *)
+      if [[ -f "$dir/.github/fork/tests" ]]; then
+        say "the fork's own .github/fork/tests…"
+        env -C "$dir" sh .github/fork/tests
+      else
+        say "no suite wired for $name here (a bench or a browser is its test); skipped"
+      fi ;;
   esac
 }
 
