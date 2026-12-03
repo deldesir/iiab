@@ -89,6 +89,11 @@
   become: true
   when: uv_service_moved
 
+# The settings file follows the move: a line the template gained since the install, or a value
+# changed in local_vars, is in force after this update. The .local file is left as it is.
+- name: Write the environment file of {{ svc.name }}
+  ansible.builtin.include_tasks: env.yml
+
 - name: Install the units of {{ svc.name }}
   ansible.builtin.include_tasks: units.yml
 
@@ -103,4 +108,4 @@
 
 - name: Record whether anything changed for {{ svc.name }}
   ansible.builtin.set_fact:
-    uv_service_changed: "{{ uv_service_moved or uv_service_sync is changed or uv_service_pip is changed or uv_service_units is changed }}"
+    uv_service_changed: "{{ uv_service_moved or uv_service_sync is changed or uv_service_pip is changed or uv_service_env is changed or uv_service_units is changed }}"

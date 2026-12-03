@@ -1,6 +1,11 @@
 ---
 # Enable and restart, or disable and stop, the units and timers of one uv service. Included
-# by the calling role's enable-or-disable.yml on every run, as IIAB roles do.
+# by the calling role's enable-or-disable.yml on every run, as IIAB roles do. The settings
+# file is rendered first, so a later pass of the role puts a changed setting in force: the
+# restart below loads it.
+
+- name: Write the environment file of {{ svc.name }}
+  ansible.builtin.include_tasks: env.yml
 
 - name: Install the units of {{ svc.name }}
   ansible.builtin.include_tasks: units.yml

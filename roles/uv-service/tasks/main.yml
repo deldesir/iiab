@@ -193,32 +193,11 @@
     recurse: true
   become: true
 
-- name: Write the environment file of {{ svc.name }}
-  ansible.builtin.template:
-    src: "../../{{ svc.role }}/templates/{{ svc.env }}"
-    dest: "{{ svc_env_dest }}"
-    owner: "{{ svc.user }}"
-    group: "{{ svc.user }}"
-    mode: "{{ svc.env_mode }}"
-  become: true
-  register: uv_service_env
-  when: svc.env | length > 0
-
-# The environment file is rewritten at every install, so a secret that lives only there is
-# one provisioning away from being lost. The .local file beside it is created once and never
-# rewritten; the units load it last, so its values win.
-- name: Create the machine-local override file once (never rewritten) for {{ svc.name }}
-  ansible.builtin.copy:
-    dest: "{{ svc_env_dest }}.local"
-    force: false
-    content: |
-      # Machine-local secrets and overrides, never written by Ansible. The units load this
-      # file after {{ svc_env_dest | basename }}, so a value here wins.
-    owner: "{{ svc.user }}"
-    group: "{{ svc.user }}"
-    mode: "0600"
-  become: true
-  when: svc.env_local | bool
+# The environment file is rewritten at install, on update and on every later pass, so a secret
+# that lives only there is one pass away from being lost. The .local file beside it is created
+# once and never rewritten; the units load it last, so its values win.
+- name: Write the environment file and create the .local file once (env.yml, also run on update and on every later pass) of {{ svc.name }}
+  ansible.builtin.include_tasks: env.yml
 
 - name: Install the units (units.yml, also run on update and on every later pass) of {{ svc.name }}
   ansible.builtin.include_tasks: units.yml
