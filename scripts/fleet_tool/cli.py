@@ -35,6 +35,9 @@ accept id, alias or host; output shows "id alias".
                                           daycode: the emergency code of one day, read over the phone
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
   fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
+  fleet apps ID [enable|disable SERVICE] [--anyway]
+                                          the catalog's services on a box: what it carries, or one switched on or off
+                                          through the box's own switches and role; --anyway for a service offered case by case
   fleet self-update                       bring the hub's install checkout to master and install this tool from it
   fleet console update [--migrate]        bring the fleet site's app to main, clear its cache, restart its units
   fleet reboot ID|--all [--now]           reboot inside the window, wait, re-check
@@ -67,6 +70,7 @@ from .config import MUTATING, acquire_lock, load_inventory
 from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_hostname, cmd_vars
 from .identity import cmd_onboard, cmd_rename
 from .lifecycle import cmd_dunning, cmd_export, cmd_offboard, cmd_resume, cmd_suspend
+from .apps import cmd_apps
 from .assistant import cmd_assistant
 from .keys import cmd_authorize_key_replaced, cmd_keys
 from .lease import cmd_lease
@@ -82,7 +86,7 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent,
             "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
-            "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys}
+            "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys, "apps": cmd_apps}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -139,6 +143,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("resume", help="lift the pause: status active"); p.add_argument("id")
     p = sub.add_parser("export", help="the customer's data on request: a dated bundle of the site with files, pulled to the hub; the box is unchanged"); p.add_argument("id")
     p = sub.add_parser("offboard", help="final backup with files, status offboarded with the wipe date recorded (the wipe stays manual; the digest names the box until it is removed)"); p.add_argument("id")
+    p = sub.add_parser("apps", help="the catalog's services on a box: what it carries, or enable|disable one through the box's own switches and role; the inventory's service list is the record")
+    p.add_argument("id"); p.add_argument("action", nargs="?", choices=["enable", "disable"]); p.add_argument("service", nargs="?", help="a catalog service id whose row carries switches")
+    p.add_argument("--anyway", action="store_true", help="a service offered case by case (on-request, trial), with the owner's word")
     sub.add_parser("push", help="mirror inventory, catalog, checks and releases into the fleet site")
     p = sub.add_parser("agent-token", help="the fleet-agent configuration stanza for an offline box"); p.add_argument("id")
     p = sub.add_parser("deploy-agent", help="install fleet-agent and its units on a box over ssh"); p.add_argument("id")

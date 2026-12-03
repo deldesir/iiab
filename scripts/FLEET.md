@@ -129,8 +129,24 @@ fleet lease …           # the signed lease every box applies itself: see Lease
 fleet rollback <id> [--dry-run] [--confirm STAMP] [--no-restore] [--release ID] [--same-code] [--old-backup]   # undo the last upgrade (code + data); refuses when unsure
 fleet export <id>        # the customer's data on request: a dated bundle of the site with files pulled to the hub (<stamp>-export + README.txt); the box is unchanged
 fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; status offboarded, the wipe date recorded (30 days); wipe stays manual
+fleet apps <id>          # what the box carries and what the catalog offers, by maturity and by how each is switched
+fleet apps <id> enable|disable <service> [--anyway]   # a catalog row with switches: into the box's local vars, its role run, the box's list updated
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
+
+`apps` is the catalog as the one list of what a box can run (the blueprint's D-034). A row
+that carries `switches` (a role's install and enabled variables, with `role` to run and an
+optional `footprint_mb`) is turned on by writing the switches into the box's
+`/etc/iiab/local_vars.yml` (a line replaced in place or appended, a copy kept beside it) and
+running the box's own role; `disable` turns the `_enabled` switches off and runs the role, so
+the units stop and the data stays. A row without switches is the business suite's, installed by
+the release manifest: it moves with a release and `fleet upgrade`, not here. An enable refuses a
+`candidate`, asks `--anyway` for an `on-request` or `trial` row (the owner's word), and refuses
+a service whose footprint would leave less than a fifth of the box's free memory, read from the
+last check. The inventory's `services` list is the record, pushed to the fleet site, and the
+nightly check probes the service from the next night. A row with no `role` (the console) prints
+the step its `then` names instead of running one. The console task "Fleet · app on a box"
+offers the same with the box and the service as lists.
 
 `export` is the terms' promise of the customer's data on request, made in minutes: the same
 bundle as the offboarding backup, under the same folder, without any change to the box or its

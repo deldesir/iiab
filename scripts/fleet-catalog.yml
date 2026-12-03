@@ -66,6 +66,10 @@ services:
     kind: box
     maturity: on-request
     units: [siyuan]
+    # switched from the hub (fleet apps): the role's switches into the box's local vars, then the role
+    switches: {siyuan_install: True, siyuan_enabled: True}
+    role: siyuan
+    footprint_mb: 400
   whatsapp-assistant:
     title: WhatsApp AI assistant (cognitive pipeline)
     kind: hub
@@ -165,9 +169,15 @@ services:
     title: The distribution's administration console on the box (/admin, the VPN address only)
     kind: box
     maturity: on-request
+    # switched from the hub (fleet apps): the switches into the box's local vars; no role of this
+    # repository installs it, so the step below is printed and run by hand (then the ninth stage fences it)
+    switches: {admin_console_install: True, admin_console_enabled: True}
+    role: ""
+    then: "on the box: /opt/iiab/iiab-admin-console/install, then `fleet runrole ID 9-local-addons` to fence it to the VPN"
+    footprint_mb: 512   # the console and the database its feedback pages need
     notes: >-
       off in every box preset (admin_console_install/enabled False); switched on for one box on request
-      (`iiab-config set admin_console_install True`, same for _enabled, then the console's own installer),
+      (`fleet apps ID enable admin-console --anyway`, then the console's own installer as the row's `then` says),
       reached from the VPN only: its nginx file carries no such rule, and the next pass of the
       distribution's play fences the console's own locations to loopback and the VPN (roles/9-local-addons;
       FLEET.md, "The distribution's administration console, on request"). It changes a box outside the
