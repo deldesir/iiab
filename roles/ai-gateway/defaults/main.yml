@@ -93,8 +93,11 @@ ai_gateway_app: "app.api.app:create_app"
 # the other provider's key is also set, the engine falls back to it mid-turn
 # (rate limit, credit, auth, overload, timeout); "none" disables that.
 #
-# Custom-endpoint path: no keys and ai_gateway_hermes_provider="" — the engine
-# then falls back to the OpenAI-compatible client at ai_gateway_openai_api_base.
+# Custom-endpoint path: no keys, ai_gateway_hermes_provider="" and an endpoint named in
+# ai_gateway_openai_api_base — the engine then uses the OpenAI-compatible client there.
+# No keys and no endpoint: a box without a model (a shop's box, D-013). The dialog and the
+# verbs run without one; the settings file names no endpoint and the health page says the
+# model is absent.
 ai_gateway_hermes_provider: "{{ 'anthropic' if (ai_gateway_anthropic_api_key | default('')) else ('gemini' if (ai_gateway_gemini_api_key | default('')) else '') }}"
 # Keys are set in /etc/iiab/local_vars.yml (secret; defined in exactly one place).
 # The role refuses to run while the chosen provider's key is empty.
@@ -106,8 +109,8 @@ ai_gateway_llm_fallback_model: ""
 ai_gateway_hermes_effort: ""           # low | medium | high | xhigh | max; empty = Hermes' default
 # One model per persona, e.g. {talkprep: claude-fable-5-1}; every other persona runs ai_gateway_llm_model.
 ai_gateway_llm_model_by_persona: {}
-ai_gateway_openai_api_base: "http://localhost:4000"    # any OpenAI-compatible endpoint (fallback path only)
-ai_gateway_openai_api_key: "change-me"
+ai_gateway_openai_api_base: ""         # an OpenAI-compatible endpoint, when a box runs its model there (no native key); "" = none
+ai_gateway_openai_api_key: ""          # that endpoint's key
 ai_gateway_llm_model: "gemini-3.5-flash"
 ai_gateway_llm_model_summarize: "gemini-3.5-flash"
 ai_gateway_llm_temperature: "0.3"
