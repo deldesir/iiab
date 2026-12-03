@@ -161,3 +161,15 @@ services:
       - { path: /erp/pms, expect: 200, critical: false }   # the PMS shell (a guest is bounced to the login page)
     metrics: [night_audit]   # the check warns when the property's business date lags (night audit not run)
     notes: a POS Next till with "Charge credit sales to the guest's room" on its POS Profile puts a bill signed to the room on the guest's folio, settled at checkout; preset vars/local_vars_fleet_box_hotel.yml
+  admin-console:
+    title: The distribution's administration console on the box (/admin, the VPN address only)
+    kind: box
+    maturity: on-request
+    notes: >-
+      off in every box preset (admin_console_install/enabled False); switched on for one box on request
+      (`iiab-config set admin_console_install True`, same for _enabled, then the run-role task), to be
+      reached from the VPN only: its nginx file carries no such rule, so the rule is added by hand after
+      the install (FLEET.md, "The distribution's administration console, on request") until its
+      installer carries it. It changes a box outside the inventory, so the nightly check must read what
+      it changed before the row is offered as ready. Who gets it: the shop's own IT person on a machine
+      the hub cannot reach, or a customer who asks and accepts those conditions; nobody by default.

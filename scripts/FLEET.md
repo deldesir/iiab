@@ -298,6 +298,43 @@ apply` adds listed keys that are missing and removes none.
    its Subscription; add its VPS and domain as Fleet Subscription rows.
 4. Inside its window: `fleet hostname <id>`.
 
+### When the customer brings their own domain
+
+The host is a field of the box, not its identity, so the box is added as above with their
+domain as `--host`. Before step 0: they create (or point) the domain's `A` record at the box's
+address, the TLS address of step 0 is under their domain, and the day of the switch is agreed
+for a quiet hour. The domain stays registered to them and renewed by them: the nightly check
+reads its registrar expiry (WARN under thirty days) and that line in the digest is theirs to act
+on; the terms say so. No Fleet Subscription row for a domain. A domain they later move or let
+lapse is a line edit here and a conversation there, never a loss of data.
+
+### When the customer brings their own machine
+
+A rented machine of their own, or any machine with the supported Ubuntu and root over ssh
+reachable from the hub: the one-line installer of step 0 runs on it as on a machine ordered for
+them, and steps 1 to 4 are the same. What differs is in the terms and in the inventory: the
+machine's uptime, size and renewal are theirs (no Fleet Subscription row for a VPS; the check's
+disk and memory findings are theirs to act on), the hub's root key is on the list like on every
+box (`root_keys`), and the box's `connectivity` says how the hub reaches it (`public` for an
+address on the internet, `tailnet` for a machine reachable through the VPN only, `offline` for
+one that reports when it can). A machine at the shop behind its router is the site box of the
+blueprint's pilot, not yet an offer; it joins the VPN at install and is managed through it.
+
+### The distribution's administration console, on request
+
+Off in every preset (the catalog's `admin-console` row says why). For one box, on request and
+with its conditions accepted: `iiab-config set admin_console_install True` and
+`admin_console_enabled True` on the box, then the console's own installer
+(`/opt/iiab/iiab-admin-console/install`, the step the distribution's installer runs when the
+switch is on; it is not a role of this repository); it answers under `/admin`. Two hand steps
+follow, until the pieces exist: its nginx file does not
+restrict who may reach it, so the rule the observer carries is added to it by hand (`allow
+127.0.0.1; allow <the VPN's range>; deny all;` in each of its `location` blocks, then `nginx -t`
+and a reload), and the nightly check does not yet read what a person changes in the console, so
+a box with the console on is compared with its inventory record by hand after each use. A box
+is not offered the console before both steps are done for it. To take it back: the two switches
+to `False` and the role again.
+
 ## Demo box
 
 `scripts/fleet-install/demo-box.yml` is a cloud-init file: `multipass launch 24.04 -c 2 -m 4G
