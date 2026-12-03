@@ -335,14 +335,13 @@ Off in every preset (the catalog's `admin-console` row says why). For one box, o
 with its conditions accepted: `iiab-config set admin_console_install True` and
 `admin_console_enabled True` on the box, then the console's own installer
 (`/opt/iiab/iiab-admin-console/install`, the step the distribution's installer runs when the
-switch is on; it is not a role of this repository); it answers under `/admin`. Two hand steps
-follow, until the pieces exist: its nginx file does not
-restrict who may reach it, so the rule the observer carries is added to it by hand (`allow
-127.0.0.1; allow <the VPN's range>; deny all;` in each of its `location` blocks, then `nginx -t`
-and a reload), and the nightly check does not yet read what a person changes in the console, so
-a box with the console on is compared with its inventory record by hand after each use. A box
-is not offered the console before both steps are done for it. To take it back: the two switches
-to `False` and the role again.
+switch is on; it is not a role of this repository); it answers under `/admin`. Its nginx file
+does not restrict who may reach it; the next pass of the distribution's play (its ninth stage,
+`9-local-addons`) fences the console's own locations to loopback and the VPN and leaves the
+rest of the file alone, so a pass follows the installer before the console is shown to anyone.
+One hand step remains, until the piece exists: the nightly check does not yet read what a person
+changes in the console, so a box with the console on is compared with its inventory record by
+hand after each use. To take it back: the two switches to `False` and the installer again.
 
 ## Demo box
 

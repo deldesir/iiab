@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -52,3 +53,40 @@ def test_a_service_settings_file_is_rendered_at_install_on_update_and_on_every_l
     enable = yaml.safe_load((tasks / "enable.yml").read_text())
     restart = next(t for t in enable if t.get("ansible.builtin.systemd", {}).get("state") == "restarted")
     assert enable.index(restart) > [t.get("ansible.builtin.include_tasks") for t in enable].index("env.yml")
+
+
+def test_the_admin_console_is_fenced_to_loopback_and_the_vpn_on_its_own_locations_only():
+    tasks = yaml.safe_load((ROLES / "9-local-addons" / "tasks" / "main.yml").read_text())
+    fence = next(t for t in tasks if "ansible.builtin.replace" in t)
+    rx = re.compile(fence["ansible.builtin.replace"]["regexp"], re.M)
+    rep = fence["ansible.builtin.replace"]["replace"]
+    sample = ("location /admin {\n   alias /opt/admin/console;\n}\nlocation ~ ^/admin/(.*)\\.php$ {\n    alias x;\n}\n"
+              "location /iiab-cmd-service {\n  proxy_pass http://127.0.0.1:9000;\n}\nlocation /js-menu/menu-files/images/ {\n    autoindex on;\n}\n")
+    fenced, n = rx.subn(rep, sample)
+    assert n == 3                                                                                 # the console's three locations
+    assert "location /js-menu/menu-files/images/ {\n    autoindex on;" in fenced                  # the menu's images stay open
+    assert fenced.count("allow 127.0.0.1;") == 3 and fenced.count("deny all;") == 3 and "100.64.0.0/10" in fenced
+    assert rx.subn(rep, fenced)[1] == 0                                                            # idempotent: a fenced location is left alone
+    # only once the console's installer has written the file, and nginx is checked and reloaded on a change
+    assert "admin_console_nginx.stat.exists" in fence["when"] and "admin_console_install" in fence["when"]
+    after = tasks[tasks.index(fence) + 1:]
+    assert any(t.get("ansible.builtin.command") == "nginx -t" and t.get("when") == "admin_console_fenced is changed" for t in after)
+    assert any(t.get("ansible.builtin.service", {}).get("state") == "reloaded" and t.get("when") == "admin_console_fenced is changed" for t in after)
+
+
+def test_the_second_factor_is_a_role_setting_applied_by_the_fixtures_script():
+    import py_compile
+    import tempfile
+    jinja2 = pytest.importorskip("jinja2")
+    defaults = yaml.safe_load((ROLES / "erpnext" / "defaults" / "main.yml").read_text())
+    assert defaults["erpnext_two_factor"] == ""                                                    # off unless a box says otherwise
+    src = (ROLES / "erpnext" / "templates" / "db_fixtures.py.j2").read_text()
+    for method in ("", "Email", "OTP App"):
+        out = jinja2.Environment(trim_blocks=True).from_string(src).render(erpnext_two_factor=method, erpnext_user_name="frappe", erpnext_site_name="site.local")
+        p = Path(tempfile.mkdtemp()) / "db_fixtures.py"
+        p.write_text(out)
+        py_compile.compile(str(p), doraise=True)
+        if method:
+            assert f'"two_factor_method": "{method}"' in out and '"enable_two_factor_auth": 1' in out and "settings.save(" in out
+        else:
+            assert "enable_two_factor_auth" not in out and "left to the site" in out                # the site's own setting is not touched

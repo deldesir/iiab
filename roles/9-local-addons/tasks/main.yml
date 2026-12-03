@@ -72,6 +72,39 @@
     msg: "Admin Console install cannot proceed, as MySQL / MariaDB is not installed."
   when: admin_console_install and mysql_installed is undefined
 
+# The admin console's own installer writes its nginx file without any access rule, so the
+# console answers on every network the box's web server does. A box of this fleet reaches it
+# over the VPN only: the console's own locations in that file (/admin, its scripts, its command
+# service) are given the loopback and VPN ranges and deny the rest; the other locations the file
+# carries (the menu's images, served to the shop's own network) are left open. The file exists
+# only after the console's installer has run (after this stage on a first install), so the rule
+# lands on the next pass and stays on every later one; a location that already carries the rule
+# is left as it is.
+- name: Does the admin console's nginx file exist yet
+  ansible.builtin.stat:
+    path: /etc/nginx/conf.d/admin-console.conf
+  register: admin_console_nginx
+  when: admin_console_install
+
+- name: Admit the admin console from loopback and the VPN only
+  ansible.builtin.replace:
+    path: /etc/nginx/conf.d/admin-console.conf
+    regexp: '^(location (~ \^?)?/(admin|iiab-cmd-service)[^{]*\{)(?!\s*allow 127\.0\.0\.1;)'
+    replace: '\1   allow 127.0.0.1;   allow ::1;   allow 100.64.0.0/10;   allow fd7a:115c:a1e0::/48;   deny all;'
+  register: admin_console_fenced
+  when: admin_console_install and admin_console_nginx.stat.exists
+
+- name: Check nginx's configuration after fencing the admin console
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  when: admin_console_fenced is changed
+
+- name: Reload nginx after fencing the admin console
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+  when: admin_console_fenced is changed
+
 
 # 2023-11-05: Moved from Stage 8, as it acts on mysql_installed (that might be set just above!)
 - name: MUNIN
