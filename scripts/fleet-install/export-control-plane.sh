@@ -19,7 +19,7 @@ mkdir -p "$T/etc/iiab" "$T/var/lib" "$T/site" "$T/app" "$T/semaphore" "$T/nginx"
 for f in fleet.yml fleet.conf fleet-catalog.yml second-brain-offsite.conf fleet-backup.conf fleet-backup.passphrase fleet-lease.key fleet-lease.pub; do
   [ -e /etc/iiab/$f ] && cp -a /etc/iiab/$f "$T/etc/iiab/"
 done
-for d in fleet-releases fleet-vars fleet-backup.passphrase.d; do
+for d in fleet-releases fleet-vars fleet-backup.passphrase.d fleet-lease-codes; do
   [ -d /etc/iiab/$d ] && cp -a /etc/iiab/$d "$T/etc/iiab/"
 done
 rsync -a --exclude venv --exclude '*.log' --exclude agent-test /var/lib/fleet/ "$T/var/lib/fleet/"

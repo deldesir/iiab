@@ -203,14 +203,30 @@ offline one; the grace after expiry is the box's `grace_days` (thirty offline).
 
 ```
 fleet lease keygen                 # once, on the hub (backed up with the control plane)
-fleet lease deploy <id>            # the agent, the public key and the daily timer onto a box
+fleet lease deploy <id>            # the agent, the public key, the box's day-code secret and the daily timer onto a box
 fleet lease issue <id> [--days N] [--grace N] [--ladder on|off] [--anyway]
 fleet lease renew --all            # every lease inside its notice or beyond, keeping its ladder and grace
 fleet lease renew <id> [--days N]  # one box now, whatever its state
 fleet lease status                 # every box: issued, expires, grace, ladder, state today
 fleet lease show <id>              # the lease and its paste line (an offline box takes it by hand)
+fleet lease daycode <id> [--date D]    # the emergency code of one day, to read over the phone
 fleet lease revoke <id> --reason "…"   # the ladder's last step at once
 ```
+
+Two doors on the box itself, for a box the hub cannot reach (offline, or out of reach for a
+while), both as root on the box (`fleet-agent lease` has them; the browser intake is not built):
+
+```
+fleet-agent lease --apply '<paste line>'   # a lease handed over by hand (fleet lease show, or a QR of its line):
+                                          # verified against the public key and this box's id before anything is written
+fleet-agent lease --unlock 1234 5678       # the day code: verified offline against /etc/iiab/fleet-lease.code, for the day
+                                          # it was made (and the day after); the ladder lifts until the next daily run
+```
+
+The day code is eight digits from the box's own secret, the box id and the date; the hub holds
+every box's secret beside the signing key (`/etc/iiab/fleet-lease-codes/`, exported with the
+control plane) and `deploy` carries it to the box. A code is not a renewal: the ladder is back
+the next morning unless a lease arrives.
 
 What the shop sees, where the ladder is on (a customer's box; our own carry `ladder: off`,
 status only), everything through one nginx include the agent rewrites
@@ -221,7 +237,7 @@ status only), everything through one nginx include the agent rewrites
 | valid | more than fourteen days left | nothing | nothing |
 | notice | the last fourteen days | a bar at the foot of every page, French and English: renewal due by this date, the provider's contact; closable for the day | nothing: the shop's customers are not party to the subscription |
 | restricted | expired, inside the grace | the desk answers a paused page naming the date, the grace and the contact; the login page and the till keep working, with the bar | the paused page |
-| readonly | past the grace | read-only (the bench's maintenance mode): whoever is signed in keeps reading, with the bar; nothing can be saved, nobody else can sign in | keeps showing; nothing can be ordered |
+| readonly | past the grace | read-only, by nginx: the writes are refused with a message (the desk's save, the client and REST interfaces' writes, the till's own methods, the storefront's order); reading, reports, exports and sign-in keep working, with the bar. The bench's maintenance mode is no longer used; a box an older agent left in it is brought to this form | keeps showing; nothing can be ordered |
 
 The contact in the bar comes from the `provider` block at the top of the inventory
 (`provider: {name: …, contact: …}`), signed into every lease issued after it is set, so a
