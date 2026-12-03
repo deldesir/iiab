@@ -145,4 +145,4 @@ email_bridge_enabled: False
 
 # The clinic adds Marley Health to the fleet's Frappe apps (the role's default list).
 erpnext_profile_apps:
-  - { name: "https://github.com/deldesir/marley.git", branch: "develop", app_name: "healthcare" }
+  - { name: "https://github.com/earthians/marley.git", branch: "develop", app_name: "healthcare" }

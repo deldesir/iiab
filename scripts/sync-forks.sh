@@ -58,10 +58,11 @@ done
 
 # The table: name kind fork branch upstream upstream_branch pin sync notes (tab-separated).
 declare -A KIND FORK BRANCH UPSTREAM UPBRANCH SYNC HELD
-ORDER=(); LATE=()
+ORDER=(); LATE=(); COPIES=()
 while IFS=$'\t' read -r name kind fork branch upstream up_branch _pin sync _notes; do
   [[ -z "$name" || "$name" == \#* ]] && continue
-  [[ "$kind" == own* || "$kind" == copy ]] && continue   # a copy adds nothing: the benches take upstream's commit
+  [[ "$kind" == own* ]] && continue
+  [[ "$kind" == copy ]] && { COPIES+=("$name"); continue; }   # a copy adds nothing: the benches take upstream's commit
   if [[ ${#SELECTED[@]} -eq 0 ]] && held_since=$(awk -F'\t' -v n="$name" '!/^#/ && $1 == n {print $2; exit}' "$HELD_FILE" 2>/dev/null) && [[ -n "$held_since" ]]; then
     HELD[$name]=$held_since; continue   # held on purpose (scripts/forks-held.tsv): left alone unless named
   fi
@@ -70,7 +71,10 @@ while IFS=$'\t' read -r name kind fork branch upstream up_branch _pin sync _note
 done < "$FORKS_FILE"
 ORDER+=("${LATE[@]}")
 if [[ ${#SELECTED[@]} -gt 0 ]]; then
-  for n in "${SELECTED[@]}"; do [[ -v "KIND[$n]" ]] || { echo "Unknown fork: $n (known: ${!KIND[*]})" >&2; exit 2; }; done
+  for n in "${SELECTED[@]}"; do
+    if [[ " ${COPIES[*]} " == *" $n "* ]]; then echo "$n is a copy (scripts/forks.tsv): the benches take it from upstream; nothing to merge" >&2; exit 2; fi
+    [[ -v "KIND[$n]" ]] || { echo "Unknown fork: $n (known: ${!KIND[*]})" >&2; exit 2; }
+  done
   ORDER=("${SELECTED[@]}")
 fi
 

@@ -10,6 +10,7 @@ import os
 import pwd
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -765,7 +766,7 @@ def test_a_copy_already_on_upstream_fast_forwards_as_any_app(lab):
 def test_a_fork_with_a_change_of_its_own_is_never_moved_to_upstream(lab):
     app, _, merge, u3 = add_copy(lab, own_change=True)
     out = upgrade_with(lab, frappe=lab.B, lending=u3)
-    assert verdict(out).startswith("UPGRADE-FAILED") and "lending: target commit is not a fast-forward" in verdict(out), out
+    assert verdict(out).startswith("UPGRADE-FAILED") and "lending: follows its upstream" in verdict(out), out
     assert lab.git("rev-parse", "HEAD", cwd=app) == merge
     assert lab.head() == lab.A                               # refused before anything moved
     assert "systemctl stop" not in lab.calls()
@@ -785,3 +786,139 @@ def test_a_preflight_on_a_copy_changes_nothing(lab):
     assert verdict(out).startswith("PREFLIGHT-OK"), out
     assert lab.git("rev-parse", "HEAD", cwd=app) == merge and lab.head() == lab.A
     assert lab.git("remote", cwd=app) == "origin"
+
+
+# ---- a copy: the cases an independent reading of the first version found
+
+DAY = 86400
+
+
+def _git(lab, cwd, *args, when=None):
+    env = dict(lab.env)
+    if when is not None:
+        env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"@{int(when)} +0000"
+    return subprocess.run(["git", "-c", "user.name=lab", "-c", "user.email=lab@example.test", *args], cwd=cwd, env=env,
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(lab, repo, msg, when=None, **files):
+    for rel, text in files.items():
+        (repo / rel).write_text(text)
+    _git(lab, repo, "add", "-A")
+    _git(lab, repo, "commit", "-q", "--allow-empty", "-m", msg, when=when)
+    return _git(lab, repo, "rev-parse", "HEAD")
+
+
+def _upstream_and_fork(lab, owner, name):
+    up = lab.root / "remotes" / owner / name
+    up.mkdir(parents=True)
+    _git(lab, up, "init", "-q", "-b", "develop")
+    fork = lab.root / "remotes" / "deldesir" / name
+    return up, fork
+
+
+def _deploy(lab, src, name, sha, depth1=False, dirname=None):
+    """As bench get-app clones: the remote named upstream; depth 1 when asked."""
+    app = lab.bench / "apps" / (dirname or name)
+    if depth1:
+        _git(lab, lab.root, "clone", "-q", "--depth", "1", "--branch", "develop", "--origin", "upstream", f"file://{src}", str(app))
+    else:
+        _git(lab, lab.root, "clone", "-q", "--origin", "upstream", str(src), str(app))
+        _git(lab, app, "checkout", "-q", "-B", "develop", sha)
+    with (lab.bench / "sites" / "apps.txt").open("a") as f:
+        f.write(f"{dirname or name}\n")
+    return app
+
+
+def _fork_merges_u2(lab, owner="frappe", name="lending", when=None):
+    """U1 upstream; the fork starts and merges U2; returns (up, fork, merge)."""
+    w = when or {}
+    up, fork = _upstream_and_fork(lab, owner, name)
+    _commit(lab, up, "U1", when=w.get("u1"), version="1")
+    _git(lab, lab.root, "clone", "-q", str(up), str(fork))
+    _commit(lab, fork, "the fork's start", when=w.get("start"))
+    _commit(lab, up, "U2", when=w.get("u2"), version="2")
+    _git(lab, fork, "pull", "-q", "--no-rebase", "--no-ff", "origin", "develop")
+    if w.get("merge"):
+        _git(lab, fork, "commit", "-q", "--amend", "--no-edit", "--date", f"@{int(w['merge'])}", when=w["merge"])
+    return up, fork, _git(lab, fork, "rev-parse", "HEAD")
+
+
+def test_a_fork_that_reverted_an_upstream_commit_is_not_moved(lab):
+    up, fork, _ = _fork_merges_u2(lab)
+    u2 = _git(lab, up, "rev-parse", "HEAD")
+    _git(lab, fork, "revert", "--no-edit", u2)                 # the fork's own change: U2 taken back out
+    revert = _git(lab, fork, "rev-parse", "HEAD")
+    u3 = _commit(lab, up, "U3", version="3")
+    app = _deploy(lab, fork, "lending", revert)
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "lending: follows its upstream" in verdict(out), out
+    assert _git(lab, app, "rev-parse", "HEAD") == revert
+    assert "systemctl stop" not in lab.calls()
+
+
+def test_an_app_whose_folder_is_not_its_repository_name_is_taken_from_upstream(lab):
+    """marley installs as healthcare: the table is keyed by the folder, the address by the repository."""
+    up, fork, merge = _fork_merges_u2(lab, owner="earthians", name="marley")
+    u3 = _commit(lab, up, "U3", version="3")
+    app = _deploy(lab, fork, "marley", merge, dirname="healthcare")
+    out = upgrade_with(lab, frappe=lab.B, healthcare=u3)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert "healthcare: taken from its upstream" in out and "/earthians/marley" in out
+    assert _git(lab, app, "rev-parse", "HEAD") == u3
+
+
+def test_a_shallow_copy_moves_through_the_year_back_fetch_and_comes_back_by_the_rollback(lab):
+    now = time.time()
+    up, fork, merge = _fork_merges_u2(lab, when={"u1": now - 90 * DAY, "start": now - 80 * DAY,
+                                                 "u2": now - 30 * DAY, "merge": now - 5 * DAY})
+    u3 = _commit(lab, up, "U3", when=now - DAY, version="3")
+    app = _deploy(lab, fork, "lending", merge, depth1=True)
+    assert _git(lab, app, "rev-parse", "--is-shallow-repository") == "true"
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\nlending={u3}\n")
+    pre = lab._run("bench-upgrade.sh", MANIFEST=str(lab.root / "manifest"), PREFLIGHT_ONLY="1")
+    assert verdict(pre).startswith("PREFLIGHT-OK") and "move to the upstream commit" in verdict(pre), pre
+    assert _git(lab, app, "rev-parse", "HEAD") == merge
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert _git(lab, app, "rev-parse", "HEAD") == u3
+    back = lab.rollback()
+    assert verdict(back).startswith("ROLLBACK-OK"), back
+    assert _git(lab, app, "rev-parse", "HEAD") == merge
+
+
+def test_a_shallow_copy_whose_merge_base_is_out_of_reach_is_refused_before_the_stop(lab):
+    now = time.time()
+    up, fork, merge = _fork_merges_u2(lab, when={"u1": now - 900 * DAY, "start": now - 800 * DAY,
+                                                 "u2": now - 500 * DAY, "merge": now - 5 * DAY})
+    u3 = _commit(lab, up, "U3", when=now - DAY, version="3")
+    app = _deploy(lab, fork, "lending", merge, depth1=True)
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "lending: follows its upstream" in verdict(out), out
+    assert "no merge base with the target in reach" in out
+    assert _git(lab, app, "rev-parse", "HEAD") == merge
+    assert "systemctl stop" not in lab.calls()
+
+
+def test_a_detached_copy_is_not_moved_and_its_branch_is_left_alone(lab):
+    up, fork, merge = _fork_merges_u2(lab)
+    u3 = _commit(lab, up, "U3", version="3")
+    app = _deploy(lab, fork, "lending", merge)
+    own = _commit(lab, app, "a hotfix of the box's own on develop", hotfix="y")
+    _git(lab, app, "checkout", "-q", "--detach", merge)
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "detached HEAD" in verdict(out), out
+    assert _git(lab, app, "rev-parse", "develop") == own
+    assert _git(lab, app, "rev-parse", "HEAD") == merge
+
+
+def test_a_release_naming_a_fork_commit_is_fetched_from_the_fork(lab):
+    """A release captured before the copies came from upstream names the fork's merge; a box without it fetches it from the fork."""
+    up, fork, old = _fork_merges_u2(lab)
+    app = _deploy(lab, fork, "lending", old)
+    _commit(lab, up, "U3", version="3")
+    _git(lab, fork, "pull", "-q", "--no-rebase", "--no-ff", "origin", "develop")
+    newer = _git(lab, fork, "rev-parse", "HEAD")
+    out = upgrade_with(lab, frappe=lab.B, lending=newer)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert _git(lab, app, "rev-parse", "HEAD") == newer

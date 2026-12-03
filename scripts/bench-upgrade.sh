@@ -40,7 +40,7 @@ FORK_OWNER=${FORK_OWNER:-deldesir}
 # moves off the fork's merge commit only when its files are those of an upstream commit.
 declare -A APP_OWNER=( [payments]=frappe [whatsapp]=frappe [telephony]=frappe
   [lending]=frappe [print_designer]=frappe [insights]=frappe [lms]=frappe [helpdesk]=frappe
-  [education]=frappe [marley]=earthians )
+  [education]=frappe [healthcare]=earthians )   # keyed by the bench's folder: marley installs as healthcare
 # Extra paths (ERE) whose local changes were checked by hand and may be discarded on
 # THIS box, e.g. a hotfix that has since landed in the fork. Empty = none.
 ALLOW_DISCARD=${ALLOW_DISCARD:-}
@@ -176,22 +176,27 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   echo "rollback state recorded in $rec (backup held beside it)"
 fi
 
-# The deployed commit's files are exactly those of a commit in the target's history: a copy's
-# fork merged upstream and added nothing, so moving to upstream's commit loses nothing. A shallow
-# clone is deepened once, a year back, before the answer is no; no stops the run.
-same_files_upstream() {   # app target source branch
-  local a=$1 target=$2 src=$3 br=$4 tree since
-  tree=$(val "git -C apps/$a rev-parse HEAD^{tree}")
-  [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
-  [ "$(asf "git -C apps/$a log --format=%T $target" | grep -cx "$tree")" -gt 0 ] && return 0
-  [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ] || return 1
-  since=$(date -u -d "@$(( $(val "git -C apps/$a log -1 --format=%ct HEAD") - 31536000 ))" +%FT%TZ)
-  asf "git -C apps/$a fetch -q --shallow-since=$since $src $br" || return 1
-  [ "$(asf "git -C apps/$a log --format=%T $target" | grep -cx "$tree")" -gt 0 ]
+# A copy deployed from its fork sits on the fork's sync merge, which upstream's history does not
+# hold. It moves to upstream's commit only when it adds nothing to what it shares with the target:
+# its files are exactly those of the merge base of the deployed commit and the target. A revert or
+# any other change of the fork's or the box's own makes them differ. A shallow clone first fetches
+# the fork's and upstream's histories a year back; a merge base still not found is a no, and no
+# stops the run.
+adds_nothing() {   # app target upstream-source branch fork-source
+  local a=$1 target=$2 src=$3 br=$4 fork=$5 base since
+  base=$(val "git -C apps/$a merge-base HEAD $target")
+  if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ]; then
+    since=$(date -u -d "@$(( $(val "git -C apps/$a log -1 --format=%ct HEAD") - 31536000 ))" +%FT%TZ)
+    [ -z "$fork" ] || asf "git -C apps/$a fetch -q --shallow-since=$since $fork $br" || echo "$a: the fork's history could not be fetched"
+    asf "git -C apps/$a fetch -q --shallow-since=$since $src $br" || echo "$a: upstream's history could not be fetched"
+    base=$(val "git -C apps/$a merge-base HEAD $target")
+  fi
+  [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "$a: no merge base with the target in reach"; return 1; }
+  asf "git -C apps/$a diff --quiet $base HEAD --"
 }
 
 step "fetch fork heads"
-declare -A TARGET BRANCH_OF MOVE
+declare -A TARGET BRANCH_OF MOVE FORK_URL DETACHED
 for a in $APPS; do
   owner=${APP_OWNER[$a]:-$FORK_OWNER}
   remote=$(asf "git -C apps/$a remote -v" | awk -v o="[/:]$owner/" '$2 ~ o && /fetch/ {print $1; exit}')
@@ -200,12 +205,15 @@ for a in $APPS; do
     # address (no remote is added, so a preflight changes nothing)
     fork_url=$(asf "git -C apps/$a remote -v" | awk -v o="[/:]$FORK_OWNER/" '$2 ~ o && /fetch/ {print $2; exit}')
     if [ -n "$fork_url" ]; then
+      FORK_URL[$a]=$fork_url
       remote=$(sed -E "s#([/:])$FORK_OWNER/#\\1$owner/#" <<<"$fork_url")
-      echo "$a: taken from its upstream, $remote"
+      echo "$a: taken from its upstream, $(sed -E 's#//[^/@]*@#//#' <<<"$remote")"
     fi
   fi
   [ -n "$remote" ] || fail "$a: no remote pointing at $owner"
-  branch=$(val "git -C apps/$a rev-parse --abbrev-ref HEAD"); [ -n "$branch" ] && [ "$branch" != HEAD ] || branch=develop
+  branch=$(val "git -C apps/$a rev-parse --abbrev-ref HEAD")
+  [ "$branch" = HEAD ] && DETACHED[$a]=1
+  [ -n "$branch" ] && [ "$branch" != HEAD ] || branch=develop
   BRANCH_OF[$a]=$branch
   if [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ]; then
     # depth-1 clone (bench get-app): deepen to just before the deployed commit so the
@@ -234,7 +242,10 @@ for a in $APPS; do
     fi
     [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || fail "$a: malformed commit in manifest $MANIFEST"
     # the pinned commit is normally already in the fetched develop history; fetch it by hash otherwise
-    asf "git -C apps/$a cat-file -e $pin^{commit}" 2>/dev/null || asf "git -C apps/$a fetch -q $remote $pin" || fail "$a: manifest commit ${pin:0:10} is not on $remote"
+    # (a release captured before a copy was taken from upstream names the fork's commit: the fork is asked too)
+    asf "git -C apps/$a cat-file -e $pin^{commit}" 2>/dev/null || asf "git -C apps/$a fetch -q $remote $pin" \
+      || { [ -n "${FORK_URL[$a]:-}" ] && asf "git -C apps/$a fetch -q ${FORK_URL[$a]} $pin"; } \
+      || fail "$a: manifest commit ${pin:0:10} is not on $remote${FORK_URL[$a]:+ nor on the fork}"
     TARGET[$a]=$pin
     printf '%-9s release %s = %s\n' "$a" "$(awk -F= '$1=="release"{print $2}' "$MANIFEST")" "${pin:0:10}"
   else
@@ -245,17 +256,21 @@ for a in $APPS; do
   [ -z "$dirty" ] || fail "$a has local changes that are not disposable:
 $dirty"
   if ! asf "git -C apps/$a merge-base --is-ancestor HEAD ${TARGET[$a]}"; then
-    if [ -n "${APP_OWNER[$a]:-}" ] && same_files_upstream "$a" "${TARGET[$a]}" "$remote" "$branch"; then
-      MOVE[$a]=switch
-      echo "$a: the deployed commit adds nothing to an upstream commit before the target; it moves to upstream's commit"
-    else
+    if [ -z "${APP_OWNER[$a]:-}" ]; then
       fail "$a: target commit is not a fast-forward of the deployed commit (the box is ahead of the release or diverged; going back is bench-rollback.sh)"
+    elif [ -n "${DETACHED[$a]:-}" ]; then
+      fail "$a: follows its upstream, but the clone is on a detached HEAD; a move off the deployed commit is made by hand"
+    elif adds_nothing "$a" "${TARGET[$a]}" "$remote" "$branch" "${FORK_URL[$a]:-}"; then
+      MOVE[$a]=switch
+      echo "$a: the deployed commit adds nothing to what it shares with the target; it moves to upstream's commit"
+    else
+      fail "$a: follows its upstream, and the deployed commit is not one the target contains nor one that adds nothing to it (a change of the fork or of this box, or a merge base out of reach); it is not moved"
     fi
   fi
 done
 
 if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
-  echo "PREFLIGHT-OK: every app fast-forwards cleanly; nothing was changed"
+  echo "PREFLIGHT-OK: every app fast-forwards cleanly${MOVE[*]:+, and the copies that add nothing move to the upstream commit}; nothing was changed"
   exit 0
 fi
 

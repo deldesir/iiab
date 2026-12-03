@@ -115,10 +115,20 @@ fleet upgrade --all --release 2025.12-r3   # roll to an older manifest (only if 
 ```
 
 A copy (kind `copy` in `scripts/forks.tsv`: a fork that adds nothing to its upstream) is taken
-from its upstream. The first upgrade of a bench after a copy enters the list moves the app off
-its fork's merge commit, once `bench-upgrade.sh` has seen that the deployed files are those of an
-upstream commit before the target; a fork with a change of its own is never moved. On the hub the
-input manifest names upstream's commit for each copy, so the release captured afterwards does too.
+from its upstream. `bench-upgrade.sh` moves a bench's copy off its fork's merge commit only when
+the deployed files are exactly those of its merge base with the target; a change of the fork's or
+the box's own (a revert included), a detached HEAD or a merge base out of reach stops the run
+before anything is touched. `fleet upgrade` always passes the current release, and a release
+captured before a copy came from upstream names the fork's commit, so nothing moves through it:
+the round's first move is the hub's run with an input manifest written by hand that names
+upstream's head commit for each copy the hub carries (lending, print_designer, insights, helpdesk,
+lms), and the release captured afterwards names those commits. The profile copies (education on
+the school profile, healthcare from marley on the clinic profile) are not on the hub, so a hub
+release leaves them at their deployed commits. A push-mode box runs its own copy of the script:
+`fleet deploy-agent` on it before the first release that names upstream's commits is set current.
+A bench that existed before keeps its fork as the clone's origin, and the erpnext role's install
+or `--reinstall` resets an app to that origin's branch: point the clone's origin at the upstream
+before a reinstall there.
 
 `upgrade` copies `bench-upgrade.sh` and the manifest to the box, runs the upgrade as a
 transient systemd unit (it survives a dropped SSH session), follows the log until

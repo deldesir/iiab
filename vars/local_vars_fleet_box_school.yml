@@ -145,5 +145,5 @@ email_bridge_enabled: False
 
 # The school adds Education and Learning to the fleet's Frappe apps (the role's default list).
 erpnext_profile_apps:
-  - { name: "https://github.com/deldesir/education.git", branch: "develop", app_name: "education" }
-  - { name: "https://github.com/deldesir/lms.git", branch: "develop", app_name: "lms" }
+  - { name: "https://github.com/frappe/education.git", branch: "develop", app_name: "education" }
+  - { name: "https://github.com/frappe/lms.git", branch: "develop", app_name: "lms" }
