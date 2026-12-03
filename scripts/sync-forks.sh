@@ -17,6 +17,9 @@
 #   3b. after a clean merge, fork-survival.py checks that every line the fork had added is still in
 #      the merged tree (a merge without a conflict can drop a customisation when upstream splits or
 #      moves the file); lines that are gone stop that fork like a conflict does;
+#   3c. for the forks served under a prefix (kinds frappe, python and js), subpath-scan.py counts the
+#      root-absolute addresses upstream added that are still in the merged tree: a number to read
+#      each round, which stops nothing;
 #   4. with --tests, the fork's own suite runs on the merged tree before anything is pushed:
 #      go-fork-tests.sh for courier and mailroom, `go test ./...` for wuzapi; any other fork that
 #      carries .github/fork/tests has that shell script run from the clone's root (the congregation
@@ -206,6 +209,19 @@ sync_one() {
     RESULT[$name]="${R}merged, but fork lines are GONE ($target)${Z}: read the list above, repair in $dir"
     OVERALL_RC=1
     return
+  fi
+
+  # The sub-path's watch list: addresses from the site's root that upstream added and the merged tree
+  # still spells. Read, not enforced: the browser check on a bench says whether one of them matters.
+  if [[ "$kind" == frappe || "$kind" == python || "$kind" == js ]]; then
+    local bare
+    if bare=$(python3 -I "$HERE/subpath-scan.py" "$dir" "origin/$branch" "$target_ref" HEAD --count 2>/dev/null) && [[ "$bare" =~ ^[0-9]+$ ]]; then
+      if [[ $bare -gt 0 ]]; then
+        say "${Y}root-absolute addresses upstream added: $bare (the list: subpath-scan.py $dir origin/$branch $target_ref HEAD)${Z}"
+      else
+        say "root-absolute addresses upstream added: 0"
+      fi
+    fi
   fi
 
   local tests="not run"
