@@ -27,6 +27,14 @@ Entries: `main` installs the tree; `enable` enables and restarts (or disables an
 listed units and timers; `update` moves an installed tree and its libraries to the wanted
 version and re-syncs (the ai-update path; the calling role restarts on `uv_service_changed`).
 
+The environment file (`env`, rendered from the calling role's template) and the units are
+written by all three entries: at install, on update and on every later pass of the calling
+role. A setting changed in local_vars, or a line the template gained since a box's install, is
+therefore in force after the next pass or update, without a reinstall; the previous file is
+kept beside the new one when the content changed (`.env.<stamp>~`). The `.local` file beside
+it (`env_local`) is created once and never rewritten; the units load it last, so a value set
+there by hand wins over the rendered one. Secrets set on one box only belong there.
+
 A unit in `units` is a template file name, rendered as itself, or a mapping `{src, name, job}`:
 the template `src` rendered as the unit `name` with the mapping `job` in reach as `unit_job`.
 The gateway's scheduled jobs use the second form: one pair of templates for every job, the

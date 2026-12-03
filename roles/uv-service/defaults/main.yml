@@ -29,7 +29,7 @@ uv_service_defaults:
                          # requirements: the interpreter the venv is created with (a path or a version); "" lets uv choose
   deps: lock             # lock (uv sync --frozen) | requirements (uv pip install -r requirements.txt) | none
   packages: []           # requirements: extra packages installed into the venv
-  env: ""                # the environment file's template under roles/<role>/templates, "" = none
+  env: ""                # the environment file's template under roles/<role>/templates, "" = none; rendered at install, on update and on every later pass (the previous file kept beside it)
   env_dest: ""           # where it is written; "" = <dir>/.env
   env_mode: "0600"
   env_local: false       # also create <env_dest>.local once (machine-local overrides, never rewritten)

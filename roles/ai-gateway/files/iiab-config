@@ -545,6 +545,13 @@ def cmd_check(a):
         for k in over:
             if k in want and over[k] != want[k]:
                 print(f"{role}: {k} is overridden in .env.local (that copy wins); make local_vars agree or keep it on purpose")
+        # Lines of the file that the template no longer produces: a variable the role retired, still
+        # read by the service from a file rendered before the change. A pass of the role or an
+        # apply rewrites the file without them.
+        stale = [k for k in have if k not in want]
+        if stale:
+            problems += len(stale)
+            print(f"{role}: {len(stale)} variable(s) in .env that the template no longer writes: {', '.join(stale)}; iiab-config apply {role}")
         if role == "ai-gateway":
             provider = parse_env(svc["env"]).get("HERMES_PROVIDER") or over.get("HERMES_PROVIDER") or ""
             provider = over.get("HERMES_PROVIDER", provider)
