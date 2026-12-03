@@ -611,26 +611,36 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     text = agent.LEASE_NGINX.read_text()
     assert st["state"] == "restricted" and st["enforced"] == "restricted" and "return 503" in text and "fleet-lease-bar" in text and not ran
     assert "Service en pause" in text and "Service paused" in text and 'href="/erp/pos"' in text and "16 déc. 2026" in text   # renew by the grace's end
-    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 1)   # bench fails (say, missing): the pause stays, retried tomorrow
-    assert agent.lease(c, dt.date(2026, 12, 20)) == 0
-    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "readonly" and st["enforced"] == "restricted" and "return 503" in agent.LEASE_NGINX.read_text()
-    assert len(ran) == 2 and "set-maintenance-mode on" in ran[0] and "set-maintenance-mode off" in ran[1] and "not set" in st["applied"]   # tried, failed, taken back
-    ran.clear()
-    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
-    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: maintenance mode; the pause goes, the bar stays
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: read-only through nginx, no bench call; the pause goes, the bar stays
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
     text = agent.LEASE_NGINX.read_text()
-    assert st["state"] == "readonly" and st["enforced"] == "readonly" and "return 503" not in text and "Service suspendu" in text
-    assert len(ran) == 1 and "set-maintenance-mode on" in ran[0] and "bash -lc" in ran[0]
+    assert st["state"] == "readonly" and st["enforced"] == "readonly" and not ran
+    assert "Service en pause" not in text and "lecture seule" in text and "read-only" in text and "exporter reste possible" in text
+    assert "default_type application/json;" in text and 'set $fleet_lease_write "$request_method $request_uri";' in text
+    refused = next(line for line in text.splitlines() if "fleet_lease_write ~" in line)
+    assert "return 503" in refused and "_server_messages" in refused and "Lecture seule / Read-only" in refused and refused.count("'") % 2 == 0
+    for line in text.splitlines():                                    # every nginx string closes on the line it opened
+        assert line.count("'") % 2 == 0, line
+    # what the read-only stage refuses and what it lets through, by the same expression nginx reads
+    blocked = re.compile(agent.WRITE_PATHS)
+    for req in ("POST /erp/api/method/frappe.desk.form.save.savedocs", "POST /erp/api/method/frappe.client.insert", "POST /erp/api/method/frappe.client.submit",
+                "POST /erp/api/resource/Sales%20Invoice", "PUT /erp/api/resource/Sales%20Invoice/ACC-SINV-0001", "DELETE /erp/api/v2/document/Item/x",
+                "POST /erp/api/method/posnext.posnext.page.posnext.point_of_sale.create_invoice", "POST /erp/api/method/erpnext.selling.page.point_of_sale.point_of_sale.submit_invoice",
+                "POST /erp/api/method/webshop.webshop.shopping_cart.cart.place_order", "POST /erp/api/method/frappe.model.workflow.apply_workflow"):
+        assert blocked.match(req), req
+    for req in ("GET /erp/app/sales-invoice", "GET /erp/api/resource/Sales%20Invoice", "GET /erp/api/method/frappe.desk.form.load.getdoc?doctype=Item",
+                "POST /erp/api/method/login", "POST /erp/api/method/logout", "POST /erp/api/method/frappe.desk.reportview.get", "POST /erp/api/method/frappe.desk.query_report.run",
+                "POST /erp/api/method/frappe.desk.reportview.export_query", "POST /erp/api/method/frappe.desk.search.search_link", "POST /erp/api/method/frappe.client.get_list",
+                "GET /erp/pos", "GET /erp/shop", "POST /erp/api/method/frappe.desk.form.load.getdoctype"):
+        assert not blocked.match(req), req
     assert agent.lease(c, dt.date(2026, 12, 18)) == 0                  # the clock went back: recorded, nothing bypassed
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
     assert st["clock"] == "back" and st["enforced"] == "readonly"
     doc = lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})
     agent.LEASE.write_text(json.dumps(doc))
-    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # renewed: only what the agent set is undone
+    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # renewed: the include empties; nothing else was ever set
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1] and agent.LEASE_NGINX.read_text() == ""
+    assert st["state"] == "valid" and st["enforced"] == "" and not ran and agent.LEASE_NGINX.read_text() == ""
     other = lease.sign({"v": 1, "box": "box-003", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})
     agent.LEASE.write_text(json.dumps(other))
     assert agent.lease(c, dt.date(2026, 12, 22)) == 0                  # another box's lease: invalid, and the ladder is not run on it
@@ -1215,13 +1225,14 @@ def test_the_agent_survives_an_unreadable_record_and_still_lifts_what_it_set(lea
     monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
-    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: maintenance mode
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: read-only, no bench call
     sp = tmp_path / "state" / "lease-state.json"
-    assert json.loads(sp.read_text())["enforced"] == "readonly" and "set-maintenance-mode on" in ran[-1]
+    assert json.loads(sp.read_text())["enforced"] == "readonly" and not ran
     sp.write_text("")                                                   # a full disk, a power cut
     (tmp_path / "state" / "lease-clock").write_text("not a date\n")
+    _lab_bench(tmp_path, maintenance=1)                                 # and the box is one an older agent left in maintenance mode at this stage
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})))
-    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # the shop renewed: the run goes on and lifts the maintenance mode
+    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # the shop renewed: the run goes on, lifts the old maintenance mode and empties the include
     st = json.loads(sp.read_text())
     assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1] and agent.LEASE_NGINX.read_text() == ""
     assert (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-12-21"
@@ -1588,3 +1599,83 @@ def test_console_update_pulls_the_app_clears_the_cache_restarts_and_waits_for_th
     assert any(" migrate" in " ".join(c) for c in [c[1] for c in fake.calls if c[0] == "run_local"])
     fake.hosts[host]["http"][f"{url}/api/method/ping"] = "502"
     assert cli.main(["console", "update"]) == 1                                              # the site did not come back: said so, not hidden
+
+
+# ---- the offline box's doors: the day code and the lease handed over by hand -----------------
+
+def test_the_day_code_agrees_between_hub_and_agent_and_unlocks_one_day_only(lease_key, fake, tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    lease = lease_key
+    inv = config.load_inventory()
+    box = _box(inv, "box-002")
+    fake.hosts["shop.example.test"]["run"]["fleet-lease.timer"] = (0, "lease: valid")
+    assert cli.main(["lease", "deploy", "shop"]) == 0                 # the secret is made once, kept with the key, carried to the box 0600
+    secret_file = lease.codes_dir() / "box-002.code"
+    assert secret_file.exists() and oct(secret_file.stat().st_mode)[-3:] == "600" and oct(secret_file.parent.stat().st_mode)[-3:] == "700"
+    sent = [c for c in fake.calls if c[0] == "scp_to" and c[1] == "box-002" and c[3] == lease.BOX_CODE]
+    assert len(sent) == 1 and sent[0][4] == "0600"
+    secret = secret_file.read_bytes().strip()
+    assert cli.main(["lease", "deploy", "shop"]) == 0 and secret_file.read_bytes().strip() == secret   # a second deploy keeps the same secret
+    today = lease.today_for(box)
+    assert cli.main(["lease", "daycode", "shop"]) == 0
+    out = capsys.readouterr().out
+    code = lease.daycode(secret, "box-002", today)
+    assert len(code) == 8 and code.isdigit() and f"{code[:4]} {code[4:]}" in out and f"fleet-agent lease --unlock {code}" in out
+    assert lease.daycode(secret, "box-002", today) != lease.daycode(secret, "box-003", today) != lease.daycode(secret, "box-003", today + dt.timedelta(days=1))
+    assert cli.main(["lease", "daycode", "shop", "--date", "2026-12-25"]) == 0 and lease.daycode(secret, "box-002", dt.date(2026, 12, 25))[:4] in capsys.readouterr().out
+    # the box: the same code from the same secret; accepted for the day and the day before; the ladder lifts for the day
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "LEASE_CODE", tmp_path / "fleet-lease.code")
+    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.LEASE_CODE.write_bytes(secret + b"\n")
+    assert agent.daycode(secret, "box-002", today) == code
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: read-only enforced
+    sp = tmp_path / "state" / "lease-state.json"
+    assert json.loads(sp.read_text())["enforced"] == "readonly" and "fleet_lease_write" in agent.LEASE_NGINX.read_text()
+    class Now(dt.datetime):                                           # the agent's own clock reads 2026-12-20
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 12, 20, 10, 0, tzinfo=tz)
+    monkeypatch.setattr(agent.dt, "datetime", Now)
+    assert agent.unlock(c, "0000 0000") == 1 and "refused" in capsys.readouterr().out       # a wrong code: nothing changes
+    assert json.loads(sp.read_text())["enforced"] == "readonly"
+    assert agent.unlock(c, agent.daycode(secret, "box-002", dt.date(2026, 12, 18))) == 1    # two days old: refused
+    good = agent.daycode(secret, "box-002", dt.date(2026, 12, 20))
+    assert agent.unlock(c, f"{good[:4]} {good[4:]}") == 0                                 # today's code, as read over the phone
+    st = json.loads(sp.read_text())
+    assert st["enforced"] == "" and st["unlocked"] == "2026-12-20" and agent.LEASE_NGINX.read_text() == "" and "UNLOCKED TODAY" in capsys.readouterr().out
+    assert agent.lease(c, dt.date(2026, 12, 20)) == 0 and json.loads(sp.read_text())["enforced"] == ""   # the daily run the same day: still lifted
+    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                                       # tomorrow: enforced again, the code is spent
+    assert json.loads(sp.read_text())["enforced"] == "readonly" and "unlocked" not in json.loads(sp.read_text())
+    assert agent.unlock(c, agent.daycode(secret, "box-002", dt.date(2026, 12, 19))) == 0    # yesterday's code (a call across midnight) is still good
+    agent.LEASE_CODE.unlink()
+    assert agent.unlock(c, good) == 2 and "no day-code secret" in capsys.readouterr().out
+
+
+def test_a_lease_handed_over_by_hand_is_verified_before_it_is_written(lease_key, fake, tmp_path, monkeypatch, capsys):
+    lease = lease_key
+    assert cli.main(["lease", "issue", "shop"]) == 0
+    line = lease.handover_line(lease.stored("box-002"))
+    real_key = lease.LEASE_KEY
+    capsys.readouterr()
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    assert agent.apply_line(c, "not a lease") == 2 and not agent.LEASE.exists()
+    other_key = tmp_path / "other.key"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(other_key)], check=True, capture_output=True)
+    monkeypatch.setattr(lease, "LEASE_KEY", other_key)                  # a lease signed by someone else's key
+    forged = lease.handover_line(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-01", "expires": "2999-01-01", "grace_days": 15, "ladder": False}))
+    assert agent.apply_line(c, forged) == 1 and not agent.LEASE.exists() and "refused" in capsys.readouterr().out
+    monkeypatch.setattr(lease, "LEASE_KEY", real_key)
+    assert agent.apply_line(c, line) == 0                               # the real one: written, verified, the ladder applied at once
+    doc = json.loads(agent.LEASE.read_text())
+    assert doc["lease"]["box"] == "box-002" and agent.verify(doc, lease.pub_path())
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert st["state"] == "valid" and "installed" in capsys.readouterr().out
+    hotel = lease.handover_line(lease.sign({"v": 1, "box": "box-003", "issued": "2026-12-01", "expires": "2027-03-01", "grace_days": 7, "ladder": True}))
+    assert agent.apply_line(c, hotel) == 1                              # another box's lease, well signed: refused here
+    assert json.loads(agent.LEASE.read_text())["lease"]["box"] == "box-002"
+    assert "fleet-agent lease --apply" in agent.__doc__ and "fleet-agent lease --unlock" in agent.__doc__

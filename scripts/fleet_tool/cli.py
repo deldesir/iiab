@@ -30,7 +30,9 @@ accept id, alias or host; output shows "id alias".
   fleet agent-token ID                    the stanza for /etc/iiab/fleet-agent.conf on an
                                           offline (push-mode) box
   fleet deploy-agent ID                   install fleet-agent + units on that box (ssh)
-  fleet lease issue|revoke|show|deploy ID the signed lease a box applies itself (fleet lease status: all)
+  fleet lease issue|revoke|show|deploy|daycode ID
+                                          the signed lease a box applies itself (fleet lease status: all);
+                                          daycode: the emergency code of one day, read over the phone
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
   fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
   fleet self-update                       bring the hub's install checkout to master and install this tool from it
@@ -111,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", nargs="?"); p.add_argument("number", nargs="?")
     p.add_argument("--role", default="owner"); p.add_argument("--lang", default=""); p.add_argument("--default", action="store_true")
     p.add_argument("--writer", action="store_true"); p.add_argument("--no-push", action="store_true")
-    p = sub.add_parser("lease", help="the signed lease every box applies itself: keygen, issue, renew, revoke, show, status, deploy")
+    p = sub.add_parser("lease", help="the signed lease every box applies itself: keygen, issue, renew, revoke, show, status, deploy, daycode")
     ps = p.add_subparsers(dest="action", required=True, metavar="ACTION")
     ps.add_parser("keygen", help="create the hub's signing key once")
     ps.add_parser("status", help="every box's issued lease and its state today")
@@ -124,7 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--anyway", action="store_true", help="renew although the last check shows unpaid or offsite CRIT findings")
     c = ps.add_parser("revoke", help="the ladder's last step at once: an already-expired lease, past its grace"); c.add_argument("id"); c.add_argument("--reason", default="")
     c = ps.add_parser("show", help="the lease issued to a box and its paste line"); c.add_argument("id")
-    c = ps.add_parser("deploy", help="install the agent, the public key and the daily lease timer on a reachable box"); c.add_argument("id")
+    c = ps.add_parser("daycode", help="the emergency code of a box for one day, to read over the phone (on the box: fleet-agent lease --unlock CODE)"); c.add_argument("id")
+    c.add_argument("--date", help="the day the code is for (default: today in the box's time zone)")
+    c = ps.add_parser("deploy", help="install the agent, the public key, the box's day-code secret and the daily lease timer on a reachable box"); c.add_argument("id")
     p = sub.add_parser("upgrade", help="upgrade boxes in canary order, each followed and checked; stops at the first failure")
     p.add_argument("ids", nargs="*"); p.add_argument("--all", action="store_true")
     p.add_argument("--release", help="a manifest to pin every app to (default: the current release)")

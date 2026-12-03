@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -23,11 +26,39 @@ from .transport import run_local, run_on, scp_to
 LEASE_KEY = Path(os.environ.get("FLEET_LEASE_KEY", "/etc/iiab/fleet-lease.key"))
 LOCAL_ETC = Path(os.environ.get("FLEET_LEASE_LOCAL_ETC", "/etc/iiab"))     # where a lease lands on the hub itself
 BOX_LEASE, BOX_PUB = "/etc/iiab/fleet-lease.json", "/etc/iiab/fleet-lease.pub"
+BOX_CODE = "/etc/iiab/fleet-lease.code"   # the box's day-code secret, read by its agent for `fleet-agent lease --unlock`
 AGENT = "/usr/local/sbin/fleet-agent"
 NOTICE_DAYS = 14
 DAYS = {"offline": (90, 30)}           # connectivity -> (lease days, grace days); anything else: the fleet's term and the box's grace_days
 TERM = 30                              # the fleet's term when the inventory sets no `lease_days`
 GATE = {"unpaid", "offsite"}           # CRIT findings in the last check that refuse a renewal (without --anyway)
+
+
+def codes_dir() -> Path:
+    """The boxes' day-code secrets, beside the signing key (exported with the control plane)."""
+    return LEASE_KEY.parent / "fleet-lease-codes"
+
+
+def code_secret(box_id: str) -> bytes:
+    """One box's day-code secret, made once (root-only) and kept with the signing key; the hub's
+    `fleet lease deploy` carries it to the box."""
+    p = codes_dir() / f"{box_id}.code"
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(secrets.token_hex(32) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    return p.read_bytes().strip()
+
+
+def daycode(secret: bytes, box: str, day: dt.date) -> str:
+    """The emergency code of one box for one day: eight digits from an HMAC of the box id and
+    the date over the box's own secret. The same function as the agent's (scripts/fleet-agent):
+    the tests hold them together."""
+    digest = hmac.new(secret, f"{box}:{day.isoformat()}".encode(), hashlib.sha256).digest()
+    n = int.from_bytes(digest[:8], "big") % 10**8
+    return f"{n:08d}"
 
 
 def pub_path() -> Path:
@@ -335,9 +366,20 @@ def cmd_lease(a, inv):
         print(said)
         print(f"Undo: fleet lease issue {box['id']} --anyway")
         return 0
+    if a.action == "daycode":
+        # The emergency code read over the phone: the box checks it offline against the secret
+        # `deploy` gave it, for the day it was made (and the day after, for a call that crosses
+        # midnight). On the box: fleet-agent lease --unlock CODE. The ladder lifts until the next
+        # day's run; it is not a renewal.
+        day = dt.date.fromisoformat(a.date) if a.date else today_for(box)
+        code = daycode(code_secret(box["id"]), box["id"], day)
+        log_action(f"lease daycode {box['id']} day={day}")
+        print(f"day code for {label(box)}, {day}: {code[:4]} {code[4:]}")
+        print(f"On the box: fleet-agent lease --unlock {code}   (valid that day; the ladder lifts until the next daily run; renew the lease for good)")
+        return 0
     if a.action == "deploy":
         if box["mode"] == "push":
-            sys.exit("fleet: offline box: install the agent on site (fleet deploy-agent over the LAN) and hand the lease over")
+            sys.exit(f"fleet: offline box: install the agent on site (fleet deploy-agent over the LAN), carry {codes_dir() / (box['id'] + '.code')} to {BOX_CODE} (0600), and hand the lease over")
         if not pub_path().exists():
             sys.exit("fleet: no key yet: fleet lease keygen")
         units = config.SCRIPTS / "fleet-units"
@@ -345,6 +387,8 @@ def cmd_lease(a, inv):
         scp_to(box, config.SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
         if not (box.get("local") and str(pub_path()) == BOX_PUB):   # the hub itself: the key already sits where the agent reads it
             scp_to(box, pub_path(), BOX_PUB, "0644")
+        code_secret(box["id"])                                       # made once, kept with the signing key
+        scp_to(box, codes_dir() / f"{box['id']}.code", BOX_CODE, "0600")
         for u in ("fleet-lease.service", "fleet-lease.timer"):
             scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
         rc, out = run_on(box, "mkdir -p /var/lib/fleet && systemctl daemon-reload && systemctl enable --now fleet-lease.timer && /usr/local/sbin/fleet-agent lease", timeout=120)
