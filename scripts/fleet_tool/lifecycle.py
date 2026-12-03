@@ -158,34 +158,95 @@ def cmd_dunning(a, inv):
     return 0
 
 
+WIPE_DAYS = 30          # after offboarding: the site is dropped from the box once this many days have run
+COPY_KEPT_DAYS = 365    # the hub's copy of the final backup is kept this long, then deleted
+
+RESTORE_NOTE = ("Contents: the newest *-database.sql.gz, *-files.tar, *-private-files.tar and the site_config backup.\n"
+                "Restore on any Frappe bench with the same app set:\n"
+                "  bench new-site <site> ; bench --site <site> restore <db>.sql.gz --with-public-files <files.tar> --with-private-files <private.tar>\n")
+
+
+def site_bundle(box: dict, dest, what: str) -> tuple[int, str]:
+    """A dated bundle of the box's site, pulled to the hub: a fresh backup with files on the box,
+    then its backup folder copied under `dest`. The same bundle serves a customer's export and the
+    offboarding; `what` names it in the messages."""
+    dest.mkdir(parents=True, exist_ok=True)
+    print(f"== {box['id']}: {what} with files")
+    rc, out = run_on(box, bench(box, f"--site {box['site']} backup --with-files"), timeout=1800)
+    if rc != 0:
+        return rc, out
+    bdir = f"{box['bench']}/sites/{box['site']}/private/backups/"
+    src = bdir if box.get("local") else f"{box['ssh_user']}@{box['reach']['ssh']}:{bdir}"
+    rc, err = rsync(src, str(dest))
+    if rc:
+        sys.exit(f"fleet: rsync of the {what} failed: {err[-200:]}")
+    return 0, ""
+
+
+def cmd_export(a, inv):
+    """A customer's data, on request, without touching the box: the terms promise the bundle
+    within days of the request; this makes it in minutes."""
+    box = select_boxes(inv, [a.id], False)[0]
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = OFFBOARD_DIR / box["id"] / f"{stamp}-export"
+    rc, out = site_bundle(box, dest, "export")
+    if rc != 0:
+        print(out)
+        return 1
+    (dest / "README.txt").write_text(
+        f"Export for {box['business']} ({box['host']}) taken {stamp}, at the customer's request.\n"
+        + RESTORE_NOTE
+        + "Hand this folder to the customer on the medium the terms name; the box and its subscription are unchanged.\n")
+    log_action(f"export {box['id']} bundle={dest}")
+    print(f"export at {dest}\n{box['id']} unchanged: the bundle is the customer's copy, not a step of any lifecycle.")
+    return 0
+
+
 def cmd_offboard(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
     if box["owner"] == "self":
         sys.exit("fleet: refusing to offboard one of our own boxes")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = OFFBOARD_DIR / box["id"] / stamp
-    dest.mkdir(parents=True, exist_ok=True)
-    print(f"== {box['id']}: final backup with files")
-    rc, out = run_on(box, bench(box, f"--site {box['site']} backup --with-files"), timeout=1800)
+    rc, out = site_bundle(box, dest, "final backup")
     if rc != 0:
         print(out)
         return 1
-    bdir = f"{box['bench']}/sites/{box['site']}/private/backups/"
-    src = bdir if box.get("local") else f"{box['ssh_user']}@{box['reach']['ssh']}:{bdir}"
-    rc, err = rsync(src, str(dest))
-    if rc:
-        sys.exit(f"fleet: rsync of the final backup failed: {err[-200:]}")
+    today = dt.date.today()
+    wipe_due, copy_kept_until = today + dt.timedelta(days=WIPE_DAYS), today + dt.timedelta(days=COPY_KEPT_DAYS)
     (dest / "HANDOVER.txt").write_text(
         f"Offboarding backup for {box['business']} ({box['host']}) taken {stamp}.\n"
-        "Contents: the newest *-database.sql.gz, *-files.tar, *-private-files.tar and the site_config backup.\n"
-        "Restore on any Frappe bench with the same app set:\n"
-        "  bench new-site <site> ; bench --site <site> restore <db>.sql.gz --with-public-files <files.tar> --with-private-files <private.tar>\n"
-        "Hand this folder to the customer on the medium agreed in the contract.\n")
+        + RESTORE_NOTE
+        + "Hand this folder to the customer on the medium agreed in the contract.\n"
+        f"Retention: the site is dropped from the box on {wipe_due} ({WIPE_DAYS} days after offboarding); this copy is kept until {copy_kept_until}, then deleted.\n")
     set_status(inv, box, "offboarded")
-    log_action(f"offboard {box['id']} backup={dest}")
-    print(f"backup at {dest}\n{box['id']} marked offboarded in the inventory.")
-    print("Wipe is a manual step after the customer confirms receipt in writing:\n"
+    set_field(inv, box, "offboarded_at", today.isoformat())
+    set_field(inv, box, "wipe_due", wipe_due.isoformat())
+    log_action(f"offboard {box['id']} backup={dest} wipe_due={wipe_due}")
+    print(f"backup at {dest}\n{box['id']} marked offboarded in the inventory; wipe due {wipe_due}, the hub's copy kept until {copy_kept_until}.")
+    print(f"Wipe is a manual step, on or after {wipe_due}, once the customer has confirmed receipt in writing:\n"
           f"  ssh {box['ssh_user']}@{box['reach']['ssh']} \"sudo -u frappe -H bash -lc 'cd {box['bench']} && bench drop-site {box['site']} --force'\"\n"
-          "  then remove the box from /etc/iiab/fleet.yml and /etc/iiab/fleet-backup.conf, and its monitors.")
+          "  then remove the box from /etc/iiab/fleet.yml and /etc/iiab/fleet-backup.conf, and its monitors.\n"
+          "  The digest names this box every night until it is removed.")
     push(inv, quiet=True)
     return 0
+
+
+def retention_lines(inv: dict, today: dt.date | None = None) -> list[str]:
+    """What the digest says about offboarded boxes still in the inventory: the wipe due, or
+    overdue, until the box is removed. Nothing for a fleet with no such box."""
+    today = today or dt.date.today()
+    rows = []
+    for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
+        if b.get("status") != "offboarded":
+            continue
+        due = b.get("wipe_due")
+        if not due:
+            rows.append(f"{label(b)} offboarded, wipe date not recorded: drop the site when the customer has confirmed receipt, then remove the box")
+            continue
+        d = dt.date.fromisoformat(due)
+        if today < d:
+            rows.append(f"{label(b)} offboarded, wipe due {due} ({(d - today).days} d)")
+        else:
+            rows.append(f"{label(b)} offboarded, WIPE DUE since {due}: drop the site, then remove the box")
+    return [f"Retention: {'; '.join(rows)}"] if rows else []

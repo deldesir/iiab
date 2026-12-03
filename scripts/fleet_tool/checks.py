@@ -425,6 +425,7 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
     lease_notes what the nightly renewal did; both printed before the boxes. A lease inside its
     notice or expired is also counted in the first line, the mail's subject."""
     from .lease import digest_lines
+    from .lifecycle import retention_lines     # here, not at the top: lifecycle imports this module
     tz = ZoneInfo(inv["defaults"].get("timezone") or "UTC")
     now = dt.datetime.now(tz).strftime("%a %d %b %H:%M")
     counts = {s: sum(1 for c in checks.values() if c.get("status") == s) for s in ("OK", "WARN", "STALE", "CRIT")}
@@ -434,6 +435,7 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
              + (f"; {n_due} lease{'s' if n_due > 1 else ''} to renew" if n_due else ""),
              f"Release: {inv.get('current_release') or 'none'}"]
     lines += leases
+    lines += retention_lines(inv, dt.datetime.now(tz).date())     # offboarded boxes still here: the wipe due, until they are removed
     lines += [f"    · {n}" for n in (lease_notes or [])]
     lines += [f"    · WARN: {n}" for n in (hub_notes or [])]
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):

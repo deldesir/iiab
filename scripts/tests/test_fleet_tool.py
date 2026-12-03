@@ -400,6 +400,7 @@ def test_dunning_moves_a_box_through_grace_suspension_and_back(scratch, fake):
 
 
 def test_offboard_takes_the_final_backup_and_marks_the_box(scratch, fake, capsys):
+    import datetime as dt
     fake.hosts["shop.example.test"]["run"]["backup --with-files"] = (0, "")
     assert cli.main(["offboard", "shop"]) == 0
     out = capsys.readouterr().out
@@ -407,10 +408,39 @@ def test_offboard_takes_the_final_backup_and_marks_the_box(scratch, fake, capsys
     copies = [c for c in fake.calls if c[0] == "rsync"]
     assert copies[0][1] == "root@shop.example.test:/home/frappe/frappe-bench/sites/site.local/private/backups/"
     dest = next((scratch / "offboard" / "box-002").iterdir())
-    assert "A customer shop" in (dest / "HANDOVER.txt").read_text()
-    assert _box(config.load_inventory(), "box-002")["status"] == "offboarded"
+    handover = (dest / "HANDOVER.txt").read_text()
+    assert "A customer shop" in handover and "Retention:" in handover
+    box = _box(config.load_inventory(), "box-002")
+    today = dt.date.today()
+    assert box["status"] == "offboarded" and box["offboarded_at"] == today.isoformat()
+    assert box["wipe_due"] == (today + dt.timedelta(days=30)).isoformat() and box["wipe_due"] in out and "kept until" in out
+    # the digest names the box until it is removed: the wipe due, then overdue
+    inv = config.load_inventory()
+    assert f"Retention: box-002 shop offboarded, wipe due {box['wipe_due']} (30 d)" in checks.build_digest(inv, {})
+    from fleet_tool import lifecycle
+    late = lifecycle.retention_lines(inv, today + dt.timedelta(days=31))
+    assert late == [f"Retention: box-002 shop offboarded, WIPE DUE since {box['wipe_due']}: drop the site, then remove the box"]
+    assert lifecycle.retention_lines(config.load_inventory(), today) != [] and "box-003" not in late[0]
     with pytest.raises(SystemExit, match="refusing to offboard"):
         cli.main(["offboard", "hubby"])
+
+
+def test_export_makes_the_customer_bundle_without_touching_the_box(scratch, fake, capsys):
+    fake.hosts["shop.example.test"]["run"]["backup --with-files"] = (0, "")
+    assert cli.main(["export", "shop"]) == 0
+    out = capsys.readouterr().out
+    dest = next((scratch / "offboard" / "box-002").iterdir())
+    assert dest.name.endswith("-export") and str(dest) in out and "unchanged" in out
+    readme = (dest / "README.txt").read_text()
+    assert "at the customer's request" in readme and "bench --site <site> restore" in readme and "unchanged" in readme
+    assert not (dest / "HANDOVER.txt").exists()
+    box = _box(config.load_inventory(), "box-002")
+    assert box["status"] == "active" and "wipe_due" not in box and "offboarded_at" not in box
+    assert [c for c in fake.calls if c[0] == "rsync"][0][1].endswith("/sites/site.local/private/backups/")
+    assert "export box-002" in (scratch / "state" / "actions.log").read_text()
+    assert checks.build_digest(config.load_inventory(), {}).count("Retention:") == 0      # nothing to retain: nobody left
+    fake.hosts["shop.example.test"]["run"]["backup --with-files"] = (1, "bench: no such site")
+    assert cli.main(["export", "shop"]) == 1 and "no such site" in capsys.readouterr().out
 
 
 def test_ssh_sessions_share_one_connection_per_box(scratch):
