@@ -13,11 +13,22 @@
       def get_memory_dir\(\) -> Path:
           """[^"\n]*"""
           return get_hermes_home\(\) / "memories"
-    replace: |
+    replace: &tenant_isolation |
       import contextvars
+      import re
 
       # IIAB: tenant isolation for multi-user WhatsApp deployments
       current_tenant_urn: contextvars.ContextVar[str] = contextvars.ContextVar("current_tenant_urn", default="")
+
+      def tenant_dir_name(urn: str) -> str:
+          """IIAB: sender-safe directory name. A phone number keeps its digits; any other address is
+          reduced to letters, digits and @._+- with no leading dot and no '..', so that no sender's
+          address can name a directory outside the memories tree."""
+          tail = urn.split(":")[-1].lstrip("+")
+          safe = re.sub(r"[^A-Za-z0-9@._+-]", "_", tail).strip(".")
+          while ".." in safe:
+              safe = safe.replace("..", "_")
+          return f"user_{safe or 'unknown'}"
 
       def get_memory_dir() -> Path:
           """Return the profile-scoped memories directory.
@@ -25,9 +36,31 @@
           base = get_hermes_home() / "memories"
           urn = current_tenant_urn.get()
           if urn:
-              user_digits = urn.split(":")[-1].lstrip("+")
-              return base / f"user_{user_digits}"
+              return base / tenant_dir_name(urn)
           return base
+  become: true
+
+# Patch 1, second form: a tree patched before 2026-12-03 carries the first version of the function,
+# which built the directory name from the sender's address as it came. The same block replaces it.
+- name: "Hermes patch: tenant memory isolation, sender-safe directory name on an already patched tree"
+  ansible.builtin.replace:
+    path: "{{ ai_gateway_hermes_dir }}/tools/memory_tool.py"
+    regexp: |
+      import contextvars
+
+      # IIAB: tenant isolation for multi-user WhatsApp deployments
+      current_tenant_urn: contextvars\.ContextVar\[str\] = contextvars\.ContextVar\("current_tenant_urn", default=""\)
+
+      def get_memory_dir\(\) -> Path:
+          """Return the profile-scoped memories directory\.
+          If current_tenant_urn is set, isolates memories per-user\."""
+          base = get_hermes_home\(\) / "memories"
+          urn = current_tenant_urn\.get\(\)
+          if urn:
+              user_digits = urn\.split\(":"\)\[-1\]\.lstrip\("\+"\)
+              return base / f"user_\{user_digits\}"
+          return base
+    replace: *tenant_isolation
   become: true
 
 # Patch 2: 4KB USER.md storage cap
@@ -62,6 +95,8 @@
     set -e
     grep -q 'current_tenant_urn' {{ ai_gateway_hermes_dir }}/tools/memory_tool.py \
       || { echo "MISSING: tenant memory isolation (tools/memory_tool.py)"; exit 1; }
+    grep -q 'IIAB: sender-safe directory name' {{ ai_gateway_hermes_dir }}/tools/memory_tool.py \
+      || { echo "MISSING: sender-safe directory name (tools/memory_tool.py)"; exit 1; }
     grep -rq 'IIAB: storage cap' {{ ai_gateway_hermes_dir }}/tools/memory_tool.py {{ ai_gateway_hermes_dir }}/tools/memory_tool_store.py 2>/dev/null \
       || { echo "MISSING: USER.md storage cap"; exit 1; }
     grep -q '__weakref__' {{ ai_gateway_hermes_dir }}/agent/process_bootstrap.py \
