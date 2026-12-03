@@ -15,5 +15,6 @@
     - pipeline-health-check
     - supply-check
     - deps-refresh
+    - dependabot-merge
     - iiab-config
   become: true

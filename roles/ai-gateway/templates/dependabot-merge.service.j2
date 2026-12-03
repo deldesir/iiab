@@ -1,0 +1,15 @@
+[Unit]
+Description=Dependabot merge (the account's own repositories: each open Dependabot pull request checked locally, then merged)
+OnFailure=notify-failure@%n.service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dependabot-merge
+TimeoutStartSec=90min
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
