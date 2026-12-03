@@ -89,3 +89,31 @@ def test_a_value_the_vars_changed_is_named_with_the_apply_to_run(tool, capsys):
     env.write_text(rendered.replace("GATEWAY_PROFILE=retail", "GATEWAY_PROFILE=full"))
     code, out = _check(tool, capsys)
     assert code == 1 and "GATEWAY_PROFILE in .env is not what the vars say (full vs retail); iiab-config apply ai-gateway" in out
+
+
+def _rendered_vars(tool, extra=""):
+    local = Path(tool.LOCAL_VARS)
+    local.write_text(LOCAL_VARS + extra)
+    return tool.parse_env_text(tool.render_env("ai-gateway"))
+
+
+def test_a_box_without_a_key_names_no_provider_and_no_endpoint(tool):
+    env = _rendered_vars(tool)
+    assert env["GATEWAY_PROFILE"] == "retail"
+    for retired in ("HERMES_PROVIDER", "OPENAI_API_BASE", "OPENAI_API_KEY", "LITELLM_BASE_URL",
+                    "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        assert retired not in env, retired
+    assert "localhost:4000" not in tool.render_env("ai-gateway")
+
+
+def test_a_key_in_local_vars_adds_the_model_and_its_provider(tool):
+    env = _rendered_vars(tool, 'ai_gateway_anthropic_api_key: "sk-test"\n')
+    assert env["HERMES_PROVIDER"] == "anthropic" and env["ANTHROPIC_API_KEY"] == "sk-test"
+    assert "OPENAI_API_BASE" not in env
+
+
+def test_an_endpoint_named_on_purpose_is_rendered_with_its_key(tool):
+    env = _rendered_vars(tool, 'ai_gateway_openai_api_base: "http://models.example.test:8000"\nai_gateway_openai_api_key: "k"\n')
+    assert env["OPENAI_API_BASE"] == "http://models.example.test:8000" and env["OPENAI_API_KEY"] == "k"
+    assert env["LITELLM_BASE_URL"] == "http://models.example.test:8000/v1"
+    assert "HERMES_PROVIDER" not in env
