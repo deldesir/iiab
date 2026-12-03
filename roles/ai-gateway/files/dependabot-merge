@@ -1,0 +1,128 @@
+#!/bin/bash
+# dependabot-merge — merge Dependabot's open pull requests on the account's own repositories once a local
+# check has passed on each.
+#
+#   dependabot-merge [--dry-run] [--work DIR] [repo ...]      default repositories: the own rows of the box's list
+#
+# Dependabot opens the pull requests; nothing here reads their checks (the token cannot read check runs on a
+# private repository, and a repository's own workflow may fail for a reason of its own). Each pull request is
+# cloned at its head and checked the way the repository's CI would: a uv project is synced frozen and its
+# suite run; an npm project is installed without scripts and built. A pull request whose check passes is
+# merged as a MERGE COMMIT, one at a time, lowest number first; each one is read again just before its turn,
+# since Dependabot rebases the others after a merge. A check that fails on the head is run on the base too:
+# the same failure on both is the repository's own and does not hold the bump; a failure the bump brings
+# leaves the pull request open and is reported. A bump that touches only .github/ has nothing to run here and
+# is merged when the pull request reads mergeable and clean. Drafts are left alone.
+#
+# --dry-run checks and reports, merges nothing. Exits 0 when gh is not logged in (the same unit runs on boxes
+# without it). Exit 1 = an error of the tool's own (clone, merge call), never a failing check.
+set -uo pipefail
+
+OWNER=${DEPENDABOT_MERGE_OWNER:-deldesir}
+WORK=${DEPENDABOT_MERGE_WORK:-/var/lib/dependabot-merge}
+LIST=${DEPENDABOT_MERGE_LIST:-/etc/iiab/forks.local.tsv}
+CLONE_BASE=${DEPENDABOT_MERGE_CLONE_BASE:-https://github.com/$OWNER}   # a directory of bare repositories in tests
+SETTLE=${DEPENDABOT_MERGE_SETTLE:-20}                                   # seconds after a merge, for the rebase of the next
+GH=${GH_BIN:-gh}
+UV=${UV_BIN:-/usr/local/bin/uv}
+DRY=0; REPOS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --work)    WORK=$2; shift ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -*)        echo "unknown option: $1" >&2; exit 2 ;;
+    *)         REPOS+=("$1") ;;
+  esac
+  shift
+done
+if [[ ${#REPOS[@]} -eq 0 && -r $LIST ]]; then
+  mapfile -t REPOS < <(awk -F'\t' '!/^#/ && NF > 1 { for (i = 2; i <= NF; i++) if ($i == "own" || $i == "own-aux") { print $1; break } }' "$LIST")
+fi
+# how each uv suite is synced (the repository's own CI does the same)
+declare -A SYNC_ARGS=([gateway]="--all-extras" [talkmaster]="--all-extras" [jwlinker]="--all-extras" [rivebot]="--all-extras")
+export HOME=${HOME:-/root}
+
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+if ! "$GH" auth status >/dev/null 2>&1; then say "gh is not logged in here: nothing to do"; exit 0; fi
+[[ ${#REPOS[@]} -gt 0 ]] || { say "no repository named and none of kind own in $LIST: nothing to do"; exit 0; }
+mkdir -p "$WORK"
+
+# The line a failure is compared by: the last line that is not the package manager's own chatter, without
+# the duration a test runner appends.
+failure_line() {
+  local line; line=$(grep -vE '_logs/|^npm (ERR!|notice|warn)' "$1" | tail -1 | sed -E 's/ in [0-9.]+s$//')
+  printf '%s' "${line:-(no output)}"
+}
+
+check() {  # $1=directory, $2=repository -> "PASS <what>" | "FAIL <line>" | "NONE"
+  local d=$1 r=$2 log=$1/.check.log
+  if [[ -f $d/uv.lock ]]; then
+    # shellcheck disable=SC2086
+    "$UV" sync --frozen ${SYNC_ARGS[$r]:-} --directory "$d" >"$log" 2>&1 || { echo "FAIL sync: $(failure_line "$log")"; return; }
+    if [[ -d $d/tests ]] || compgen -G "$d/test_*.py" >/dev/null; then
+      if "$UV" run --frozen --no-sync --directory "$d" pytest -q -p no:cacheprovider >"$log" 2>&1; then echo "PASS $(failure_line "$log")"; else echo "FAIL $(failure_line "$log")"; fi
+    else
+      echo "PASS synced (no test suite)"
+    fi
+  elif [[ -f $d/package-lock.json ]]; then
+    (cd "$d" && npm ci --ignore-scripts --no-audit --no-fund) >"$log" 2>&1 || { echo "FAIL npm ci: $(failure_line "$log")"; return; }
+    if python3 -I -c 'import json,sys; sys.exit(0 if "build" in json.load(open(sys.argv[1])).get("scripts", {}) else 1)' "$d/package.json"; then
+      if (cd "$d" && npm run build) >"$log" 2>&1; then echo "PASS built"; else echo "FAIL build: $(failure_line "$log")"; fi
+    else
+      echo "PASS installed (no build script)"
+    fi
+  else
+    echo "NONE"
+  fi
+}
+
+RC=0
+for repo in "${REPOS[@]}"; do
+  say "== $repo"
+  if ! prs=$("$GH" pr list -R "$OWNER/$repo" --author app/dependabot --state open --limit 50 \
+        --json number,headRefName,baseRefName,isDraft \
+        --jq 'sort_by(.number) | .[] | "\(.number)\t\(.headRefName)\t\(.baseRefName)\t\(.isDraft)"' 2>"$WORK/$repo.list.err"); then
+    say "$repo: pull requests unreadable: $(tail -1 "$WORK/$repo.list.err")"; RC=1; continue
+  fi
+  [[ -n $prs ]] || { say "$repo: no Dependabot pull request open"; continue; }
+  while IFS=$'\t' read -r n head base draft; do
+    [[ -n $n ]] || continue
+    [[ $draft == false ]] || { say "$repo#$n: draft, left"; continue; }
+    if ! view=$("$GH" api "repos/$OWNER/$repo/pulls/$n" --jq '"\(.state)\t\(.mergeable)\t\(.mergeable_state)\t\(.head.sha)"' 2>/dev/null); then
+      say "$repo#$n: unreadable, left"; RC=1; continue
+    fi
+    IFS=$'\t' read -r state mergeable mstate sha <<<"$view"
+    [[ $state == open ]] || { say "$repo#$n: $state, left"; continue; }
+    [[ $mergeable == true ]] || { say "$repo#$n: not mergeable ($mstate), left for the next run"; continue; }
+    dir=$WORK/$repo-$n; rm -rf "$dir"
+    if ! git clone -q "$CLONE_BASE/$repo.git" "$dir" 2>"$WORK/$repo-$n.clone.err"; then say "$repo#$n: clone failed: $(tail -1 "$WORK/$repo-$n.clone.err")"; RC=1; continue; fi
+    if ! { git -C "$dir" fetch -q origin "$head" && git -C "$dir" checkout -q FETCH_HEAD; } 2>/dev/null; then say "$repo#$n: head $head not fetched, left"; RC=1; continue; fi
+    [[ $(git -C "$dir" rev-parse HEAD) == "$sha" ]] || { say "$repo#$n: the head moved while reading, left for the next run"; continue; }
+    files=$(git -C "$dir" diff --name-only "origin/$base...HEAD")
+    if [[ -n $files ]] && ! grep -qvE '^\.github/' <<<"$files"; then
+      [[ $mstate == clean ]] || { say "$repo#$n: workflow bump, state $mstate, left"; continue; }
+      verdict="PASS workflow bump, nothing to run here"
+    else
+      verdict=$(check "$dir" "$repo")
+      case $verdict in
+        NONE) say "$repo#$n: no lock to check here, left"; continue ;;
+        FAIL*)
+          git -C "$dir" checkout -q "origin/$base" 2>/dev/null
+          basev=$(check "$dir" "$repo")
+          if [[ $basev == FAIL* && ${basev#FAIL } == "${verdict#FAIL }" ]]; then
+            verdict="PASS the same failure on $base before and after: ${verdict#FAIL }"
+          else
+            say "$repo#$n: check ${verdict}; on $base: ${basev}. Left open"; continue
+          fi ;;
+      esac
+    fi
+    if [[ $DRY -eq 1 ]]; then say "$repo#$n: would merge ($verdict)"; continue; fi
+    if "$GH" api -X PUT "repos/$OWNER/$repo/pulls/$n/merge" -f merge_method=merge >"$dir/merge.log" 2>&1; then
+      say "$repo#$n: merged ($verdict)"; sleep "$SETTLE"
+    else
+      say "$repo#$n: merge refused: $(tail -1 "$dir/merge.log")"; RC=1
+    fi
+  done <<<"$prs"
+done
+exit $RC
