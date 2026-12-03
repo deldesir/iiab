@@ -51,8 +51,11 @@
 
 # Hermes and MemPalace keep their state inside the gateway's data/ directory (IIAB's data-vs-code
 # separation; the units point HERMES_HOME and MEMPALACE_PALACE_PATH there).
-# The shop's line (retail profile): the bridge posts every event of one WhatsApp number to the
-# gateway's adapter. The bridge user is made once through the bridge's admin API, idempotently.
+# The shop's line (retail profile): one WhatsApp number on the bridge, made once through the
+# bridge's admin API, idempotently. Its webhook is not set here: the line goes through the flow
+# engine, whose claim of the channel (in its web interface, by the person holding the shop's
+# phone) registers the webhook with the channel service. ai_gateway_bridge_webhook names one at
+# install on purpose (the gateway's adapter, /v1/bridge/wuzapi, on a box without a flow engine).
 - name: The bridge users (retail profile)
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ wuzapi_port | default(8095) }}/admin/users"
@@ -64,7 +67,7 @@
   when: ai_gateway_profile == 'retail' and (wuzapi_enabled | default(false) | bool)
   no_log: true
 
-- name: The shop's line on the bridge (retail profile) - one user, its token, its webhook to the adapter
+- name: The shop's line on the bridge (retail profile) - one user, its token; the webhook left to the flow engine's claim unless named
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ wuzapi_port | default(8095) }}/admin/users"
     method: POST
@@ -74,7 +77,7 @@
     body:
       name: "{{ ai_gateway_retail_line_name }}"
       token: "{{ ai_gateway_wuzapi_token }}"
-      webhook: "http://127.0.0.1:{{ ai_gateway_port }}/v1/bridge/wuzapi"
+      webhook: "{{ ai_gateway_bridge_webhook }}"      # "" = set by the flow engine's claim of the channel
       events: "Message"                              # the bridge takes a comma-separated string, not a list
       hmacKey: "{{ ai_gateway_bridge_hmac_key | default('') }}"   # the adapter checks the signature when the key is set
     status_code: [200, 201]

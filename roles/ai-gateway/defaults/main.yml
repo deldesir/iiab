@@ -172,12 +172,15 @@ ai_gateway_postgres_uri: "postgresql+asyncpg://{{ rapidpro_db_user | default('te
 ai_gateway_default_persona: "konex-support"
 
 # The profile: "full" is the operator's pipeline box (RapidPro, the cockpit jobs, Postgres);
-# "retail" is a shop's box (D-013): the bridge speaks to the gateway directly, the shop dialog
-# and verbs answer the shop's bound numbers, the model is optional, no cockpit jobs, SQLite.
+# "retail" is a shop's box (D-013): the shop dialog and verbs answer the shop's bound numbers,
+# the model is optional, no cockpit jobs, SQLite. The shop's line goes through the box's own
+# flow engine (D-026): the bridge user is made at install, its webhook set by the flow engine's
+# claim of the channel (D-032).
 ai_gateway_profile: full
 ai_gateway_bridge_persona: shop
 ai_gateway_bridge_hmac_key: ""                 # the bridge signs its posts with it when set; loopback only otherwise
 ai_gateway_retail_line_name: "shop"            # the bridge user (one WhatsApp number) the shop's line runs on
+ai_gateway_bridge_webhook: ""                  # a webhook set on that user at install; "" = left to the flow engine's claim. The gateway's adapter is http://127.0.0.1:<port>/v1/bridge/wuzapi, for a box without a flow engine
 ai_gateway_internal_key: "{{ rivebot_gateway_internal_key | default('') }}"   # the tools API key the router uses
 
 # Hermes runs in the gateway's process: these go into the service unit's environment.
