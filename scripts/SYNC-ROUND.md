@@ -55,6 +55,13 @@ releases (§9).
    `rapidpro_mailroom_release` in roles/rapidpro/defaults in the same iiab PR:**
    the pins are what a fresh install and the next ai-update after a source pull
    put on disk.
+   In the same step, cut the two public release mirrors a retail box installs the
+   gateway and the router from (`ai_gateway_repo` and `rivebot_repo` in
+   `vars/local_vars_fleet_box_retail.yml`): `scripts/release.sh <ref> <mirror clone>
+   [push url]` in each of the two source repositories, once the release is approved,
+   the same rule as the Go releases. A retail box's `ai-update` moves its gateway and
+   its router to the mirrors' heads; a round that skips this cut moves the flow engine
+   on that box and leaves both at the previous release.
 4. temba — **every git command as the service user** (`sudo -u iiab-admin`).
    Root-run git leaves root-owned files; the later `chown` strips the
    `www-data` group from `run/` and gunicorn answers 502.
