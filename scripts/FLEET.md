@@ -127,9 +127,18 @@ fleet resume <id>
 fleet dunning [--apply]  # overdue invoices from the fleet site: grace, then suspension past grace
 fleet lease …           # the signed lease every box applies itself: see Leases below
 fleet rollback <id> [--dry-run] [--confirm STAMP] [--no-restore] [--release ID] [--same-code] [--old-backup]   # undo the last upgrade (code + data); refuses when unsure
-fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; wipe stays manual
+fleet export <id>        # the customer's data on request: a dated bundle of the site with files pulled to the hub (<stamp>-export + README.txt); the box is unchanged
+fleet offboard <id>      # final backup with files pulled to the hub + HANDOVER.txt; status offboarded, the wipe date recorded (30 days); wipe stays manual
 fleet push               # mirror inventory, checks and releases into the fleet site
 ```
+
+`export` is the terms' promise of the customer's data on request, made in minutes: the same
+bundle as the offboarding backup, under the same folder, without any change to the box or its
+status. `offboard` records the day and the wipe date (`offboarded_at`, `wipe_due`, thirty days
+later) in the box's inventory record; the nightly digest carries a `Retention:` line naming
+every offboarded box still in the inventory, with the wipe due or overdue, until the site is
+dropped and the box removed. The hub's copy of a final backup is kept a year, then deleted by
+hand; the handover file says both dates.
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets

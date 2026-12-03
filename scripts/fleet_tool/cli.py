@@ -15,7 +15,7 @@ accept id, alias or host; output shows "id alias".
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
   fleet upgrade [ID...|--all] [--release ID] [--preflight] [--now] [--allow-discard ERE]
-  fleet suspend ID [--reason TEXT] | resume ID | offboard ID
+  fleet suspend ID [--reason TEXT] | resume ID | export ID | offboard ID
   fleet dunning [--apply]                 boxes with overdue invoices in the fleet site; --apply
                                           suspends those past their grace (nightly when the
                                           inventory says auto_suspend: true)
@@ -66,7 +66,7 @@ from .checks import cmd_check, cmd_digest, cmd_list, cmd_status, cmd_tailnet
 from .config import MUTATING, acquire_lock, load_inventory
 from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_hostname, cmd_vars
 from .identity import cmd_onboard, cmd_rename
-from .lifecycle import cmd_dunning, cmd_offboard, cmd_resume, cmd_suspend
+from .lifecycle import cmd_dunning, cmd_export, cmd_offboard, cmd_resume, cmd_suspend
 from .assistant import cmd_assistant
 from .keys import cmd_authorize_key_replaced, cmd_keys
 from .lease import cmd_lease
@@ -78,7 +78,7 @@ from .upgrade import cmd_backup_pull, cmd_console_update, cmd_reboot, cmd_rollba
 _HELD: list = []   # lock handles kept open for the process's life
 
 COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "check": cmd_check, "digest": cmd_digest, "manifest": cmd_manifest,
-            "upgrade": cmd_upgrade, "suspend": cmd_suspend, "resume": cmd_resume, "offboard": cmd_offboard, "push": cmd_push,
+            "upgrade": cmd_upgrade, "suspend": cmd_suspend, "resume": cmd_resume, "export": cmd_export, "offboard": cmd_offboard, "push": cmd_push,
             "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent,
             "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
@@ -137,7 +137,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-discard", metavar="ERE", help="apps whose local modifications may be discarded")
     p = sub.add_parser("suspend", help="pause a customer's box: read-only (nothing can be saved, nobody new signs in), status suspended"); p.add_argument("id"); p.add_argument("--reason", default="")
     p = sub.add_parser("resume", help="lift the pause: status active"); p.add_argument("id")
-    p = sub.add_parser("offboard", help="final backup with files, status offboarded (the wipe stays manual)"); p.add_argument("id")
+    p = sub.add_parser("export", help="the customer's data on request: a dated bundle of the site with files, pulled to the hub; the box is unchanged"); p.add_argument("id")
+    p = sub.add_parser("offboard", help="final backup with files, status offboarded with the wipe date recorded (the wipe stays manual; the digest names the box until it is removed)"); p.add_argument("id")
     sub.add_parser("push", help="mirror inventory, catalog, checks and releases into the fleet site")
     p = sub.add_parser("agent-token", help="the fleet-agent configuration stanza for an offline box"); p.add_argument("id")
     p = sub.add_parser("deploy-agent", help="install fleet-agent and its units on a box over ssh"); p.add_argument("id")
