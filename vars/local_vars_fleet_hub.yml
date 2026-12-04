@@ -148,5 +148,5 @@ email_bridge_enabled: False
 # Helpdesk requires the telephony app; it must be installed first.
 erpnext_profile_apps:
   - { name: "telephony", branch: "develop", app_name: "telephony" }
-  - { name: "https://github.com/frappe/helpdesk.git", branch: "develop", app_name: "helpdesk" }
-  - { name: "https://github.com/frappe/lms.git", branch: "develop", app_name: "lms" }
+  - { name: "https://github.com/deldesir/helpdesk.git", branch: "develop", app_name: "helpdesk" }
+  - { name: "https://github.com/deldesir/lms.git", branch: "develop", app_name: "lms" }

@@ -922,3 +922,15 @@ def test_a_release_naming_a_fork_commit_is_fetched_from_the_fork(lab):
     out = upgrade_with(lab, frappe=lab.B, lending=newer)
     assert verdict(out).startswith("UPGRADE-OK"), out
     assert _git(lab, app, "rev-parse", "HEAD") == newer
+
+
+def test_a_copy_installed_ahead_of_the_release_is_told_so_and_not_moved(lab):
+    up, _ = _upstream_and_fork(lab, "frappe", "lending")
+    _commit(lab, up, "U1", version="1")
+    u2 = _commit(lab, up, "U2", version="2")
+    u3 = _commit(lab, up, "U3", version="3")
+    app = _deploy(lab, up, "lending", u3)                        # installed from upstream's newer head
+    out = upgrade_with(lab, frappe=lab.B, lending=u2)
+    assert verdict(out).startswith("UPGRADE-FAILED") and "ahead of the release" in verdict(out), out
+    assert _git(lab, app, "rev-parse", "HEAD") == u3
+    assert "systemctl stop" not in lab.calls()

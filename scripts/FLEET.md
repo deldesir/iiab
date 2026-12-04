@@ -119,16 +119,23 @@ from its upstream. `bench-upgrade.sh` moves a bench's copy off its fork's merge 
 the deployed files are exactly those of its merge base with the target; a change of the fork's or
 the box's own (a revert included), a detached HEAD or a merge base out of reach stops the run
 before anything is touched. `fleet upgrade` always passes the current release, and a release
-captured before a copy came from upstream names the fork's commit, so nothing moves through it:
-the round's first move is the hub's run with an input manifest written by hand that names
-upstream's head commit for each copy the hub carries (lending, print_designer, insights, helpdesk,
-lms), and the release captured afterwards names those commits. The profile copies (education on
-the school profile, healthcare from marley on the clinic profile) are not on the hub, so a hub
-release leaves them at their deployed commits. A push-mode box runs its own copy of the script:
-`fleet deploy-agent` on it before the first release that names upstream's commits is set current.
-A bench that existed before keeps its fork as the clone's origin, and the erpnext role's install
-or `--reinstall` resets an app to that origin's branch: point the clone's origin at the upstream
-before a reinstall there.
+captured before a copy came from upstream names the fork's commit, so nothing moves through it.
+The round's first move is the hub's own run: by hand without `MANIFEST` (SYNC-ROUND.md, step 4),
+which takes the fork heads for the forks and upstream's heads for the copies the hub carries
+(lending, print_designer, insights, helpdesk, lms); or with an input manifest that names every
+app (an app left out of a manifest keeps its deployed commit). The release captured afterwards
+names upstream's commits for those copies. The profile copies (education on the school profile,
+healthcare from marley on the clinic profile) are not on the hub, so a hub release leaves them at
+their deployed commits. A push-mode box runs its own copy of the script: `fleet deploy-agent` on it
+before the first release that names upstream's commits is set current.
+
+The erpnext role installs the copies from their forks, which no longer move: a new box starts
+behind every later release and its first upgrade moves it forward. The role's install or
+`--reinstall` resets each app to its clone's remote branch (the remote is named `upstream` by
+bench, `origin` when one exists), which for a copy is the fork: once a bench has moved to
+upstream, add the upstream as a second remote and set the branch to follow it before a reinstall
+there. Pointing the only remote at the upstream before the bench has moved takes away the fork
+address the move needs on a shallow clone.
 
 `upgrade` copies `bench-upgrade.sh` and the manifest to the box, runs the upgrade as a
 transient systemd unit (it survives a dropped SSH session), follows the log until
