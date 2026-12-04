@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .checks import _set_backup_box, check_box
-from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, label, load_catalog, log_action, require_targets,
+from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, label, load_catalog, log_action, require_bench, require_targets,
                      select_boxes, write_private)
 from .releases import manifest_path, read_manifest
 from .site import push
@@ -84,6 +84,8 @@ def cmd_upgrade(a, inv):
     catalog = load_catalog()
     require_targets(a)
     boxes = select_boxes(inv, a.ids, a.all)
+    for b in boxes:
+        require_bench(b, "a release of the distribution is not a bench manifest (not built yet)")
     rid = a.release or inv.get("current_release") or None
     if rid:
         read_manifest(rid)
@@ -123,6 +125,7 @@ def cmd_upgrade(a, inv):
 def cmd_rollback(a, inv):
     """Undo the box's last upgrade (bench-rollback.sh on the box, followed like an upgrade)."""
     box = select_boxes(inv, [a.id], False)[0]
+    require_bench(box, "a release of the distribution is not a bench manifest (not built yet)")
     if a.confirm and not re.fullmatch(r"\d{8}T\d{6}|[A-Za-z0-9_.-]{1,40}", a.confirm):        # before anything is sent to the box
         sys.exit("fleet: --confirm takes the stamp the plan printed, like 20261130T035852")
     if a.release and not a.no_restore and not a.dry_run:

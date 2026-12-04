@@ -222,22 +222,39 @@ def parse_probe(out: str) -> dict:
 
 
 def collect(c: dict) -> dict:
-    bench, site = c.get("BENCH", "/home/frappe/frappe-bench"), c.get("SITE", "site.local")
+    """The box's own metrics, for the report. PLATFORM says what this box carries: `frappe` (the
+    bench, its app heads, its targets and its local Frappe probes) or `iiab`, the distribution
+    without a bench, where there is no apps.txt to read, no bench target to hold active, and the
+    box's own home page is what is probed. UNITS are the units the hub asked for (its catalog)."""
+    platform = (c.get("PLATFORM") or "frappe").strip().lower()
+    on_bench = platform == "frappe"
+    bench = c.get("BENCH", "/home/frappe/frappe-bench") if on_bench else ""
+    site = c.get("SITE", "site.local") if on_bench else ""
     tz = ZoneInfo(c.get("TIMEZONE") or "UTC")
     since = dt.datetime.now(tz).strftime("%Y-%m-%d 00:00:00")
     heads = {}
-    for a in sh(f"cat {bench}/sites/apps.txt").split():
-        heads[a] = sh(f"sudo -u frappe git -C {bench}/apps/{a} rev-parse HEAD") or "?"
-    env = {**os.environ, "B": bench, "S": site, "SINCE": since, "TARGETS": " ".join(TARGETS), "UNITS": ""}
+    if on_bench:
+        for a in sh(f"cat {bench}/sites/apps.txt").split():
+            heads[a] = sh(f"sudo -u frappe git -C {bench}/apps/{a} rev-parse HEAD") or "?"
+    units = [u for u in (c.get("UNITS") or "").split() if u]
+    env = {**os.environ, "B": bench, "S": site, "SINCE": since,
+           "TARGETS": " ".join(TARGETS) if on_bench else "", "UNITS": " ".join(units)}
     try:
         out = subprocess.run(["bash", str(PROBE)], capture_output=True, text=True, timeout=120, env=env).stdout
     except subprocess.TimeoutExpired:
         out = ""
-    raw = {"heads": heads, **parse_probe(out), "http": {}, "probes": [], "agent": "fleet-agent/2"}
-    for path, critical, svc in (("/api/method/ping", True, "erp"), ("/", False, "storefront")):
-        code = sh(f"curl -s -o /dev/null -m 20 -w '%{{http_code}}' -H 'Host: {site}' http://127.0.0.1:8000{path}") or "000"
-        raw["http"][path] = code
-        raw["probes"].append({"url": f"local{path}", "code": code, "expect": "200", "critical": critical, "service": svc})
+    raw = {"heads": heads, **parse_probe(out), "http": {}, "probes": [], "agent": "fleet-agent/2",
+           "platform": platform, "target_names": list(TARGETS) if on_bench else []}
+    raw["monitor_units"] = dict(zip(units, [u for u in (raw.get("units") or "").split(",") if u])) if units else {}
+    if on_bench:
+        for path, critical, svc in (("/api/method/ping", True, "erp"), ("/", False, "storefront")):
+            code = sh(f"curl -s -o /dev/null -m 20 -w '%{{http_code}}' -H 'Host: {site}' http://127.0.0.1:8000{path}") or "000"
+            raw["http"][path] = code
+            raw["probes"].append({"url": f"local{path}", "code": code, "expect": "200", "critical": critical, "service": svc})
+    else:
+        code = sh("curl -s -o /dev/null -m 20 -w '%{http_code}' http://127.0.0.1/") or "000"
+        raw["http"]["/"] = code
+        raw["probes"].append({"url": "local/", "code": code, "expect": "200", "critical": True, "service": "box"})
     return raw
 
 

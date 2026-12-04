@@ -9,7 +9,7 @@ and contacts live in the hub's private inventory, never in this repository.
 
 | Piece | Where | What |
 |---|---|---|
-| Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
+| Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), platform (frappe / iiab), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
 | Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
@@ -33,6 +33,17 @@ and contacts live in the hub's private inventory, never in this repository.
   the tailnet address, no TLS/domain checks), `offline` (never polled: `fleet deploy-agent
   <id>` installs `fleet-agent`, which reports hourly to the fleet site, feeds the box's
   push monitor and self-upgrades to the current manifest inside its window).
+- **Platform** per box: `frappe` (a Frappe bench — the shops, the tills, the hub) or `iiab`
+  (the distribution alone, with no bench: a school's library, a clinic's files). It is said in the
+  record and never guessed; a record that says nothing means `frappe`. The check measures either
+  box the same way: reachability is the probe answering, and the bench's app heads are read only
+  where there is a bench (on a Frappe box a bench that does not answer is its own CRIT finding,
+  not a box nothing is known about). The units held to active come from the services the box
+  carries, not from the bench's three targets; the probe leaves the bench's questions unasked
+  where there is none and reads instead the distribution's release (`IIAB_RELEASE` in
+  `/etc/iiab/iiab.env`) and the free space of a content partition of its own. Commands that only
+  mean something on a bench (`upgrade`, `rollback`, `suspend`, `resume`, `export`, `offboard`)
+  refuse such a box and say what will serve it instead.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
 - **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
@@ -367,6 +378,20 @@ box (`root_keys`), and the box's `connectivity` says how the hub reaches it (`pu
 address on the internet, `tailnet` for a machine reachable through the VPN only, `offline` for
 one that reports when it can). A machine at the shop behind its router is the site box of the
 blueprint's pilot, not yet an offer; it joins the VPN at install and is managed through it.
+
+### A box that carries the distribution without a bench
+
+`fleet onboard … --platform iiab`, and the record carries it from then on (`fleet list`, the
+push payload, the Managed Box, every check). What serves such a box the day it joins: the
+nightly check (disk, memory, failed units, the units of the services it carries, its own HTTP
+probes, the certificate and the domain, the reboot and kernel lines, the root keys, its lease
+reading, the distribution's release and its content partition), its digest line, its monitors,
+`fleet runrole`, `fleet reboot`, `fleet keys`, `fleet vars`, `fleet hostname`, and its record on
+the fleet site. What is not built yet, and refuses rather than pretending: a backup shape of its
+own (the check says so in one INFO line instead of a false CRIT), the pause and the export, and
+a release that means the distribution rather than a bench manifest. An offline box of this kind
+reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
+agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 
 ### The distribution's administration console, on request
 

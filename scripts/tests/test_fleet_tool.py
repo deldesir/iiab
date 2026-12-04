@@ -201,6 +201,157 @@ def test_the_agent_reads_the_probe_as_the_hub_does(tmp_path):
     assert raw["probes"][0]["service"] == "erp"
 
 
+# ---- a box that carries the distribution without a bench ----------------------------------------
+
+def test_a_box_says_what_it_carries(scratch, bench_less):
+    inv = config.load_inventory()
+    school, shop = _box(inv, "box-004"), _box(inv, "box-002")
+    assert school["platform"] == "iiab" and shop["platform"] == "frappe"
+    assert school["bench"] == "" and school["site"] == ""              # the bench's defaults are not this box's truth
+    assert shop["bench"] == "/home/frappe/frappe-bench" and shop["site"] == "site.local"
+    assert config.is_frappe(shop) and not config.is_frappe(school)
+    assert config.targets_of(shop) == config.TARGETS and config.targets_of(school) == []
+    assert config.monitored_units(school, config.load_catalog()) == ["kiwix-serve"]
+
+
+def test_a_platform_nobody_knows_is_refused(scratch):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    alias: shop\n", "    alias: shop\n    platform: debian\n"))
+    with pytest.raises(SystemExit, match="platform 'debian' is not one of"):
+        config.load_inventory()
+
+
+def test_list_shows_what_each_box_carries(scratch, bench_less, capsys):
+    assert cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "platform" in out.splitlines()[0]
+    assert re.search(r"box-004\s+school\s+school.example.test\s+A school\s+customer\s+customer\s+iiab", out)
+    assert re.search(r"box-002\s+shop\s+shop.example.test\s+A customer shop\s+till\s+customer\s+frappe", out)
+
+
+def test_the_check_of_a_box_without_a_bench_reads_everything_but_the_bench(scratch, fake, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    school = _box(inv, "box-004")
+    raw = checks.collect_pull(school, cat)
+    cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "targets=" in c[2])
+    assert cmd.startswith("B=''; S=''; SINCE=") and "TARGETS=''" in cmd and "UNITS=kiwix-serve\n" in cmd
+    assert not [c for c in fake.calls if c[0] == "run_on" and "apps.txt" in c[2]]      # no bench was asked for
+    assert "heads" not in raw and raw["platform"] == "iiab" and raw["target_names"] == []
+    assert raw["disk_free_gb"] == "120" and raw["iiab_release"] == "8.3" and raw["content_free_gb"] == "80"
+    assert raw["monitor_units"] == {"kiwix-serve": "active"} and raw["tls_days_left"] == 90
+    assert raw["probes"][0]["url"] == "https://school.example.test/kiwix/" and raw["probes"][0]["code"] == "200"
+    r = checks.evaluate(school, raw, inv, cat)
+    assert r["status"] == "OK", r["problems"]
+    assert r["platform"] == "iiab" and r["iiab_release"] == "8.3"
+    assert not [x for x in r["findings"] if x["level"] in ("CRIT", "WARN", "STALE")], r["findings"]
+    assert [x["message"] for x in r["findings"] if x["code"] == "backup"] == ["no backup copy on the hub: a box without a bench has no backup shape yet"]
+
+
+def test_the_content_partition_is_judged_only_where_it_is_one_of_its_own(scratch, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    school = _box(inv, "box-004")
+    base = {"platform": "iiab", "target_names": [], "disk_free_gb": "120", "content_mount": "/library", "content_free_gb": "40"}
+    assert not [x for x in checks.evaluate(school, base, inv, cat)["findings"] if x["code"] == "content"]
+    r = checks.evaluate(school, dict(base, content_free_gb="6"), inv, cat)
+    assert r["status"] == "WARN" and any(x["code"] == "content" for x in r["findings"])
+    r = checks.evaluate(school, dict(base, content_free_gb="1"), inv, cat)
+    assert r["status"] == "CRIT" and any(x["code"] == "content" and x["level"] == "CRIT" for x in r["findings"])
+    r = checks.evaluate(school, dict(base, content_mount="/", content_free_gb="1"), inv, cat)
+    assert not [x for x in r["findings"] if x["code"] == "content"]    # the root disk finding says that already
+
+
+def test_reachability_is_its_own_step_and_a_silent_bench_is_a_finding_of_its_own(scratch, fake):
+    from conftest import GOOD_PROBE
+    inv, cat = config.load_inventory(), config.load_catalog()
+    shop = _box(inv, "box-002")
+    fake.hosts["shop.example.test"]["run"] = {"targets=": GOOD_PROBE, "rev-parse HEAD": (1, "")}
+    raw = checks.collect_pull(shop, cat)
+    assert not raw.get("unreachable") and raw["bench_unreadable"]
+    assert raw["disk_free_gb"] == "40" and raw["tls_days_left"] == 60          # the box was measured all the same
+    r = checks.evaluate(shop, raw, inv, cat)
+    assert r["status"] == "CRIT" and any(x["code"] == "bench" for x in r["findings"])
+    assert not any(x["code"] == "unreachable" for x in r["findings"])
+    fake.hosts["shop.example.test"]["run"] = {"": (255, "ssh: connect to host shop.example.test port 22: No route to host")}
+    raw = checks.collect_pull(shop, cat)
+    assert raw["unreachable"] and "No route to host" in raw["unreachable_why"]
+    assert "unreachable: ssh: connect" in checks.evaluate(shop, raw, inv, cat)["problems"][0]
+
+
+def test_a_bench_less_box_joins_the_digest_and_the_shops_lines_do_not_change(scratch, fake, bench_less, capsys):
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    out = capsys.readouterr().out
+    digest = (scratch / "state" / "latest-digest.txt").read_text()
+    assert "4 ok of 4" in digest
+    assert re.search(r"- OK\s+box-002 shop \(A customer shop\): disk 40G, bak \S+, err 3", digest)
+    assert "- OK   box-004 school (A school): disk 120G, bak ?, release 8.3, content 80G" in digest
+    assert "release 8.3" not in out.split("box-004")[0]                        # the shops keep the bench's numbers
+    assert "content 80G" in out.split("box-004")[1]
+
+
+def test_a_command_that_needs_a_bench_refuses_a_box_without_one(scratch, fake, bench_less):
+    for argv in (["suspend", "box-004"], ["resume", "box-004"], ["upgrade", "box-004"], ["rollback", "box-004"], ["export", "box-004"], ["offboard", "box-004"]):
+        with pytest.raises(SystemExit, match="carries the distribution without a bench"):
+            cli.main(argv)
+    assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]     # nothing was sent to the box
+
+
+def test_the_mirror_sends_what_each_box_carries(scratch, fake, bench_less, monkeypatch):
+    import requests
+    sent: dict = {}
+
+    class Session:
+        def __init__(self):
+            self.headers: dict = {}
+
+        def post(self, url, json=None, timeout=None):
+            sent.update({"url": url}, **(json or {}))
+
+            class Answer:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"message": {"boxes": len(json.get("boxes") or [])}}
+            return Answer()
+
+    monkeypatch.setattr(requests, "Session", Session)
+    (scratch / "fleet.conf").write_text("FLEET_SITE_URL=https://fleet.example.test\nFLEET_SITE_NAME=fleet.local\nFLEET_API_KEY=k\nFLEET_API_SECRET=s\n")
+    assert cli.main(["push"]) == 0
+    assert {b["box_id"]: b["platform"] for b in sent["boxes"]} == {"box-001": "frappe", "box-002": "frappe", "box-003": "frappe", "box-004": "iiab"}
+
+
+def test_the_agent_reports_a_box_without_a_bench(scratch):
+    agent = _agent()
+    raw = agent.collect({"PLATFORM": "iiab", "UNITS": "no-such.service"})
+    assert raw["heads"] == {} and raw["platform"] == "iiab" and raw["target_names"] == []
+    assert raw["probes"][0] == {"url": "local/", "code": raw["http"]["/"], "expect": "200", "critical": True, "service": "box"}
+    assert raw["errorlog_rows_today"] == "?" and raw["maintenance_mode"] == ""
+    assert "no-such.service" in raw["monitor_units"] and set(checks.PROBE_KEYS) <= set(raw)
+
+
+def test_the_agent_configuration_says_what_the_box_carries(scratch, bench_less, monkeypatch, capsys):
+    import fleet_tool.deploy as deploy
+    monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")      # deploy keeps its own copy of the name
+    (scratch / "fleet.conf").write_text("FLEET_PUBLIC_URL=https://hub.example.test\nFLEET_AGENT_SECRET=" + "a" * 64 + "\n")
+    assert cli.main(["agent-token", "box-004"]) == 0
+    conf = config.parse_conf(capsys.readouterr().out)
+    assert conf["PLATFORM"] == "iiab" and conf["UNITS"] == "kiwix-serve" and conf["BENCH"] == "" and conf["SITE"] == ""
+
+
+def test_the_probe_leaves_the_bench_questions_unasked_without_a_bench(tmp_path):
+    (tmp_path / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\n")
+    (tmp_path / "content").mkdir()
+    env = {**os.environ, "B": "", "S": "", "SINCE": "2026-01-01 00:00:00", "TARGETS": "", "UNITS": "no-such.service",
+           "IIAB_ENV": str(tmp_path / "iiab.env"), "CONTENT": str(tmp_path / "content")}
+    out = subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout
+    raw = checks.parse_probe(out, ["no-such.service"])
+    assert set(checks.PROBE_KEYS) <= set(raw)
+    assert raw["iiab_release"] == "8.3" and raw["content_free_gb"].isdigit() and raw["content_mount"]
+    assert raw["targets"] == "" and raw["errorlog_rows_today"] == "?" and raw["open_shifts"] == "?" and raw["box_backup_age_h"] == "?"
+    assert raw["disk_free_gb"].isdigit() and raw["uptime_s"].isdigit()         # the box itself is still measured
+    assert "no-such.service" in raw["monitor_units"]
+
+
 def test_check_box_end_to_end_and_the_history(scratch, fake):
     inv = config.load_inventory()
     cat = config.load_catalog()

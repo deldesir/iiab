@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, log_action, read_conf, require_targets, select_boxes, write_private
+from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -23,7 +23,9 @@ def agent_conf_text(box: dict) -> str:
     kuma = f"{conf['KUMA_URL'].rstrip('/')}/api/push/{push_token_for(box['id'], conf['KUMA_PUSH_TOKEN'])}" if conf.get("KUMA_URL") and conf.get("KUMA_PUSH_TOKEN") else ""
     return (f"# fleet-agent configuration for {box['id']} (0600). Reports go to the fleet site on the hub.\n"
             f"FLEET_BOX_ID={box['id']}\nFLEET_HUB_URL={hub}\nFLEET_AGENT_TOKEN={agent_token_for(box['id'])}\n"
-            f"KUMA_PUSH_URL={kuma}\nSITE={box['site']}\nBENCH={box['bench']}\nMAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
+            f"KUMA_PUSH_URL={kuma}\nPLATFORM={box.get('platform', 'frappe')}\nSITE={box['site']}\nBENCH={box['bench']}\n"
+            f"UNITS={' '.join(monitored_units(box, load_catalog()))}\n"
+            f"MAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
             f"FREEZE_WINDOWS={freeze_windows_text(box)}\n")
 
 

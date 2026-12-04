@@ -46,6 +46,9 @@ ROLLBACK_SCRIPT = Path(os.environ.get("FLEET_ROLLBACK_SCRIPT") or SCRIPTS / "ben
 TARGETS = ["frappe-bench-frappe-schedule", "frappe-bench-web.target", "frappe-bench-workers.target"]
 
 
+PLATFORMS = ("frappe", "iiab")   # a box with a Frappe bench, or the distribution without one
+
+
 KEEP_CHECKS = 90
 
 
@@ -118,6 +121,13 @@ def load_inventory() -> dict:
         b.setdefault("connectivity", "public")
         b.setdefault("services", [])
         b.setdefault("alias", b["id"])
+        b.setdefault("platform", "frappe")      # what the box carries; said once, never guessed
+        if b["platform"] not in PLATFORMS:
+            sys.exit(f"fleet: {b['id']}: platform {b['platform']!r} is not one of " + ", ".join(PLATFORMS))
+        if b["platform"] != "frappe":
+            for k in ("bench", "site"):         # the bench defaults are a Frappe box's truth, not this one's
+                if b.get(k) in (None, inv["defaults"].get(k)):
+                    b[k] = ""
         reach = dict(b.get("reach") or {})
         reach.setdefault("ssh", b["host"])
         reach.setdefault("http", f"https://{b['host']}" if b["connectivity"] == "public" else f"http://{reach['ssh']}")
@@ -201,6 +211,38 @@ def select_boxes(inv: dict, ids: list[str], all_: bool) -> list[dict]:
 def label(b: dict) -> str:
     """How a box is named in output: 'box-003 corner-shop' (id, then alias when it differs)."""
     return f"{b['id']} {b['alias']}" if b.get("alias") and b["alias"] != b["id"] else b["id"]
+
+
+def is_frappe(box: dict) -> bool:
+    """Whether the box carries a Frappe bench (the shops, the tills, the hub). A box that carries
+    the distribution alone has none: no apps.txt, no site, no bench command."""
+    return (box.get("platform") or "frappe") == "frappe"
+
+
+def targets_of(box: dict) -> list[str]:
+    """The systemd targets a box must keep active: the bench's three on a Frappe box, and on a box
+    without a bench none at all — there, the units of the services it carries are the measure."""
+    return list(TARGETS) if is_frappe(box) else []
+
+
+def monitored_units(box: dict, catalog: dict) -> list[str]:
+    """The units a box's check holds to active: the extra ones named in its record, plus the units
+    of the services it carries. Hub-kind services run on the hub and the observer, so only those
+    two are judged on them. This is the list that replaces a constant: a box is measured by what
+    it carries, bench or no bench."""
+    units = list(box.get("monitor_units") or [])
+    for sid in box.get("services") or []:
+        svc = (catalog.get("services") or {}).get(sid) or {}
+        if svc.get("kind") == "box" or (svc.get("kind") == "hub" and box.get("role") in ("hub", "observer")):
+            units += svc.get("units") or []
+    return sorted(set(units))
+
+
+def require_bench(box: dict, what: str) -> None:
+    """Refuse a command that only means something on a bench, instead of running it on an empty
+    path. `what` says what happens on such a box instead."""
+    if not is_frappe(box):
+        sys.exit(f"fleet: {label(box)} carries the distribution without a bench: {what}")
 
 
 _COLORS = {"green": "32", "yellow": "33", "red": "31", "magenta": "35", "bold": "1", "dim": "2"}

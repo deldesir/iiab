@@ -44,7 +44,7 @@ accept id, alias or host; output shows "id alias".
   fleet backup-pull [--dest DIR]          mirror the observer's backup copies onto this hub
   fleet vars pull|diff|show [ID...|--all] private copies of each box's local_vars.yml on the hub
   fleet onboard --host H --business B --alias A [--role customer|till|hub|observer] [--owner customer|self]
-                                          [--profile P] [--plan P] [--connectivity C] [--services a,b]
+                                          [--platform frappe|iiab] [--profile P] [--plan P] [--connectivity C] [--services a,b]
                                           [--billing E] [--technical E] [--id box-NNN]   register a box
   fleet rename ID [NEW_ID] [--alias A]    rename everywhere: inventory, history, vars copy, fleet
                                           site record, monitors (+ push token)
@@ -171,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("onboard", help="register a box: id, alias, host, business, role, owner; monitors and vars copy follow")
     p.add_argument("--host", required=True); p.add_argument("--business", required=True); p.add_argument("--alias", required=True)
     p.add_argument("--role", default="customer", choices=["customer", "till", "hub", "observer"]); p.add_argument("--owner", default="customer", choices=["customer", "self"])
+    p.add_argument("--platform", default="frappe", choices=["frappe", "iiab"], help="frappe: a bench (the shops, the hub); iiab: the distribution without a bench")
     p.add_argument("--profile", default="retail"); p.add_argument("--plan"); p.add_argument("--connectivity", choices=["public", "tailnet", "offline"])
     p.add_argument("--services", help="catalog service ids, comma-separated"); p.add_argument("--billing"); p.add_argument("--technical"); p.add_argument("--timezone"); p.add_argument("--window")
     p.add_argument("--rank", type=int, help="canary rank (default: last)"); p.add_argument("--id", help="box-NNN (default: the next free number)")

@@ -56,6 +56,8 @@ def cmd_onboard(a, inv):
            "canary_rank": rank, "contacts": {"billing": a.billing or "", "technical": a.technical or ""}}
     if a.connectivity:
         box["connectivity"] = a.connectivity
+    if getattr(a, "platform", "frappe") != "frappe":
+        box["platform"] = a.platform
     if a.services:
         box["services"] = [x.strip() for x in a.services.split(",") if x.strip()]
     if a.timezone:
