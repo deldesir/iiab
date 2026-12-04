@@ -411,7 +411,8 @@ def test_offboard_takes_the_final_backup_and_marks_the_box(scratch, fake, capsys
     handover = (dest / "HANDOVER.txt").read_text()
     assert "A customer shop" in handover and "Retention:" in handover
     box = _box(config.load_inventory(), "box-002")
-    today = dt.date.today()
+    from fleet_tool import lifecycle
+    today = lifecycle.fleet_today(config.load_inventory())
     assert box["status"] == "offboarded" and box["offboarded_at"] == today.isoformat()
     assert box["wipe_due"] == (today + dt.timedelta(days=30)).isoformat() and box["wipe_due"] in out and "kept until" in out
     # the digest names the box until it is removed: the wipe due, then overdue
@@ -1812,3 +1813,23 @@ def test_a_lease_handed_over_by_hand_is_verified_before_it_is_written(lease_key,
     assert agent.apply_line(c, hotel) == 1                              # another box's lease, well signed: refused here
     assert json.loads(agent.LEASE.read_text())["lease"]["box"] == "box-002"
     assert "fleet-agent lease --apply" in agent.__doc__ and "fleet-agent lease --unlock" in agent.__doc__
+
+
+def test_offboard_and_the_digest_count_days_in_the_fleets_zone(scratch, fake, capsys, monkeypatch):
+    """At 01:00 UTC on 4 December it is still 3 December in the fleet's zone: the wipe date and the digest's count agree."""
+    import datetime as dt
+    real = dt.datetime
+
+    class Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            moment = real(2026, 12, 4, 1, 0, tzinfo=dt.timezone.utc)
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    monkeypatch.setattr(dt, "datetime", Frozen)
+    fake.hosts["shop.example.test"]["run"]["backup --with-files"] = (0, "")
+    assert cli.main(["offboard", "shop"]) == 0
+    capsys.readouterr()
+    box = _box(config.load_inventory(), "box-002")
+    assert box["offboarded_at"] == "2026-12-03" and box["wipe_due"] == "2027-01-02"
+    assert "Retention: box-002 shop offboarded, wipe due 2027-01-02 (30 d)" in checks.build_digest(config.load_inventory(), {})
