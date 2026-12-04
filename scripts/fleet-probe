@@ -15,6 +15,7 @@ B=${B-/home/frappe/frappe-bench}; S=${S:-site.local}
 SINCE=${SINCE:-$(date +%F) 00:00:00}
 TARGETS=${TARGETS-frappe-bench-frappe-schedule frappe-bench-web.target frappe-bench-workers.target}
 IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}; LOCAL_VARS=${LOCAL_VARS:-/etc/iiab/local_vars.yml}
+BOX_BACKUPS=${BOX_BACKUPS:-/library/backups/box}   # where fleet-agent backup keeps a box's dated copies when it has no bench
 CONTENT=${CONTENT:-$(awk -F: '/^content_base:/{gsub(/["[:space:]]/,"",$2); print $2; exit}' "$LOCAL_VARS" 2>/dev/null)}
 CONTENT=${CONTENT:-/library}
 # The box itself first: reachability is the probe answering, so the cheap readings come before any
@@ -53,5 +54,6 @@ echo "hotel_business_date=$(timeout 20 mysql -N -e "select max(business_date) fr
 echo "box_backup_age_h=$(f=$(ls -t "$B/sites/$S/private/backups/"*-database*.sql.gz 2>/dev/null | head -1); [ -n "$f" ] && echo $(( ($(date +%s) - $(stat -c %Y "$f")) / 3600 )) || echo '?')"
 echo "maintenance_mode=$(python3 -c "import json;print(json.load(open('$B/sites/$S/site_config.json')).get('maintenance_mode',0))" 2>/dev/null)"
 else
-echo "errorlog_rows_today=?"; echo "open_shifts=?"; echo "hotel_business_date="; echo "box_backup_age_h=?"; echo "maintenance_mode="
+echo "errorlog_rows_today=?"; echo "open_shifts=?"; echo "hotel_business_date="; echo "maintenance_mode="
+echo "box_backup_age_h=$(f=$(ls -t "$BOX_BACKUPS"/*/box-data-*.tar.gz 2>/dev/null | head -1); [ -n "$f" ] && echo $(( ($(date +%s) - $(stat -c %Y "$f")) / 3600 )) || echo '?')"
 fi

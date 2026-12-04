@@ -29,6 +29,9 @@ Config: /etc/iiab/fleet-agent.conf (FLEET_BOX_ID, FLEET_HUB_URL, FLEET_AGENT_TOK
 SITE, BENCH, MAINTENANCE_WINDOW, FREEZE_WINDOWS, TIMEZONE). Stdlib only. Runs as root. Never prints the token.
 The metrics come from fleet-probe, installed beside this script: the same file the hub sends over
 ssh to the boxes it can reach, so a report and a pull check measure the same things the same way.
+
+fleet-agent backup   — on a box without a bench: the nightly copy of the DATA paths and DBS databases
+                       its configuration names, under /library/backups/box/<date>/, kept seven days
 """
 import base64
 import datetime as dt
@@ -390,6 +393,68 @@ def bench_cmd(c: dict, args: str) -> str:
     return f"sudo -u \"$(stat -c %U {bench})\" -H bash -lc 'cd {bench} && bench --site {c.get('SITE') or 'site.local'} {args}'"
 
 
+BOX_BACKUPS = Path(os.environ.get("FLEET_BOX_BACKUPS", "/library/backups/box"))
+KEEP_COPIES_DAYS = 7
+
+
+def backup(c: dict, today: dt.date | None = None) -> int:
+    """The nightly copy of what this box's people made, on a box without a bench: the DATA paths and
+    the DBS databases its configuration names (from the catalog rows of the services it carries),
+    under BOX_BACKUPS/<date>/ — box-data-<stamp>.tar.gz and one <db>.sql.gz per database — kept
+    seven days. A path that does not exist is noted and skipped: a service switched off leaves no
+    data, and that is not a failed backup. The copy is this box's only one until the observer's
+    fleet-backup-mail pulls it (a `box=<host>` entry there); the hub's check says which it is."""
+    paths = [x for x in (c.get("DATA") or "").split() if x]
+    dbs = [x for x in (c.get("DBS") or "").split() if x]
+    if not paths and not dbs:
+        print("nothing to copy: this box's services name no data paths and no databases")
+        return 0
+    today = today or dt.date.today()
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = BOX_BACKUPS / today.isoformat()
+    out.mkdir(parents=True, exist_ok=True)
+    os.chmod(BOX_BACKUPS, 0o700)
+    os.chmod(out, 0o700)
+    have = [x for x in paths if os.path.exists(x)]
+    for x in paths:
+        if x not in have:
+            print(f"not there, skipped: {x}")
+    rc = 0
+    if have:
+        tarball = out / f"box-data-{stamp}.tar.gz"
+        r = subprocess.run(["tar", "-czpf", str(tarball) + ".new", "-C", "/", *[x.lstrip("/") for x in have]], capture_output=True, text=True, timeout=3600)
+        if r.returncode in (0, 1):                     # 1: a file changed while it was read; the archive is whole
+            os.replace(str(tarball) + ".new", tarball)
+            print(f"data copied: {tarball} ({tarball.stat().st_size} bytes, {len(have)} path{'s' if len(have) != 1 else ''})")
+        else:
+            Path(str(tarball) + ".new").unlink(missing_ok=True)
+            print(f"tar failed (rc={r.returncode}): {r.stderr.strip()[-200:]}")
+            rc = 1
+    for db in dbs:
+        if not re.fullmatch(r"[A-Za-z0-9_]+", db):
+            print(f"not a database name, skipped: {db!r}")
+            continue
+        dump = out / f"{db}.sql.gz"
+        r = subprocess.run(["bash", "-c", f"set -o pipefail; timeout 600 mysqldump --single-transaction {db} | gzip > {dump}.new"], capture_output=True, text=True, timeout=700)
+        if r.returncode == 0:
+            os.replace(str(dump) + ".new", dump)
+            print(f"database dumped: {dump}")
+        else:
+            Path(str(dump) + ".new").unlink(missing_ok=True)
+            print(f"mysqldump {db} failed (rc={r.returncode}): {r.stderr.strip()[-200:]}")
+            rc = 1
+    # the copies before the last seven days go; today's never does
+    for d in sorted(BOX_BACKUPS.glob("20??-??-??")):
+        try:
+            when = dt.date.fromisoformat(d.name)
+        except ValueError:
+            continue
+        if (today - when).days > KEEP_COPIES_DAYS:
+            subprocess.run(["rm", "-rf", str(d)], check=False)
+            print(f"old copy removed: {d.name}")
+    return rc
+
+
 def maintenance_flag(c: dict) -> bool:
     """Whether the site's maintenance flag is on now, read from its config file (no bench call)."""
     bench = c.get("BENCH") or "/home/frappe/frappe-bench"
@@ -598,7 +663,7 @@ def apply_line(c: dict, line: str) -> int:
 
 def main() -> int:
     argv = sys.argv[1:]
-    if not argv or argv[0] not in ("report", "upgrade", "lease"):
+    if not argv or argv[0] not in ("report", "upgrade", "lease", "backup"):
         print(__doc__)
         return 2
     c = {}
@@ -615,6 +680,8 @@ def main() -> int:
             print(__doc__)
             return 2
         return lease(c)
+    if argv[0] == "backup":
+        return backup(c)
     return report(c) if argv[0] == "report" else upgrade(c)
 
 

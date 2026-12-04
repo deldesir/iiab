@@ -405,9 +405,18 @@ nightly check (disk, memory, failed units, the units of the services it carries,
 probes, the certificate and the domain, the reboot and kernel lines, the root keys, its lease
 reading, the distribution's release and its content partition), its digest line, its monitors,
 `fleet runrole`, `fleet reboot`, `fleet keys`, `fleet vars`, `fleet hostname`, and its record on
-the fleet site. What is not built yet, and refuses rather than pretending: a backup shape of its
-own (the check says so in one INFO line instead of a false CRIT), the pause and the export, and
-a release that means the distribution rather than a bench manifest. An offline box of this kind
+the fleet site. Its backup is the agent's: `fleet lease deploy` (or `deploy-agent`) installs
+`fleet-agent-backup.timer`, which copies nightly, under `/library/backups/box/<date>/`, the `data`
+paths and the `db` databases the catalog rows of its services name — what its people made, never
+the content it serves — and keeps seven days; the observer's `fleet-backup-mail` pulls that copy as
+a `box=<host>` entry in its `BOXES`, bundles and mails it like a shop's, and the hub's `backup-pull`
+mirrors it, so the check reads the copy off the box as it reads a shop's. Until a copy is off the
+box, the check says so: INFO before the first copy, WARN while the only copy is on the box, CRIT when
+even that one is old. Restore: stop the services the rows name, `tar -xzpf box-data-*.tar.gz -C /`,
+`zcat <db>.sql.gz | mysql <db>` for each dump, start the services, `fleet check <id>` — the
+`RESTORE.txt` in every mailed bundle says the same. What is not built yet, and refuses rather than
+pretending: the pause and the export, and a release that means the distribution rather than a
+bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 

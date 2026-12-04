@@ -244,7 +244,7 @@ def test_the_check_of_a_box_without_a_bench_reads_everything_but_the_bench(scrat
     assert r["status"] == "OK", r["problems"]
     assert r["platform"] == "iiab" and r["iiab_release"] == "8.3"
     assert not [x for x in r["findings"] if x["level"] in ("CRIT", "WARN", "STALE")], r["findings"]
-    assert [x["message"] for x in r["findings"] if x["code"] == "backup"] == ["no backup copy on the hub: a box without a bench has no backup shape yet"]
+    assert [x["message"] for x in r["findings"] if x["code"] == "backup"] == ["no backup yet: fleet lease deploy (or deploy-agent) installs the nightly copy of its data; the first runs at 01:30"]
 
 
 def test_the_content_partition_is_judged_only_where_it_is_one_of_its_own(scratch, bench_less):
@@ -580,6 +580,112 @@ def test_an_agent_that_predates_its_platform_is_said(scratch, bench_less):
     assert not any(x["code"] == "target" for x in r["findings"])                       # and the bench's targets are not judged on it
     new_report = dict(old_report, platform="iiab", target_names=[])
     assert not any(x["code"] == "agent" for x in checks.evaluate(school, new_report, inv, cat)["findings"])
+
+
+# ---- the backup a box without a bench can have ----------------------------------------------------
+
+def test_the_agent_copies_the_data_its_rows_name_and_keeps_a_week(tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    data = tmp_path / "library" / "kolibri"
+    data.mkdir(parents=True)
+    (data / "db.sqlite3").write_bytes(b"the learners' progress")
+    (data / "options.ini").write_text("[Deployment]\n")
+    old = tmp_path / "backups" / "2026-11-20"
+    old.mkdir(parents=True); (old / "box-data-x.tar.gz").write_bytes(b"old")
+    conf = {"DATA": f"{data}/db.sqlite3 {data}/options.ini /no/such/path", "DBS": ""}
+    assert agent.backup(conf, today=dt.date(2026, 12, 4)) == 0
+    out = capsys.readouterr().out
+    assert "data copied:" in out and "not there, skipped: /no/such/path" in out and "old copy removed: 2026-11-20" in out
+    assert not old.exists()
+    copies = list((tmp_path / "backups" / "2026-12-04").glob("box-data-*.tar.gz"))
+    assert len(copies) == 1 and oct((tmp_path / "backups").stat().st_mode)[-3:] == "700"
+    # the restore drill: the copy put back somewhere else is what was there, byte for byte
+    restore = tmp_path / "restore"; restore.mkdir()
+    subprocess.run(["tar", "-xzpf", str(copies[0]), "-C", str(restore)], check=True)
+    back = restore / str(data).lstrip("/")
+    assert (back / "db.sqlite3").read_bytes() == b"the learners' progress" and (back / "options.ini").read_text() == "[Deployment]\n"
+    assert agent.backup({"DATA": "", "DBS": ""}) == 0 and "nothing to copy" in capsys.readouterr().out
+
+
+def test_a_database_name_that_is_not_one_is_never_run(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: pytest.fail("a shell was run for a name that is not a database"))
+    assert agent.backup({"DATA": "", "DBS": "nextcloud;rm"}) == 0                     # one token that is not a name: never handed to a shell
+    assert "not a database name, skipped" in capsys.readouterr().out
+
+
+def test_the_probe_reads_the_age_of_the_boxs_own_copy(tmp_path):
+    copies = tmp_path / "backups" / "2026-12-04"; copies.mkdir(parents=True)
+    (copies / "box-data-20261204_013000.tar.gz").write_bytes(b"x")
+    env = {**os.environ, "B": "", "S": "", "TARGETS": "", "UNITS": "", "IIAB_ENV": "/nonexistent", "LOCAL_VARS": "/nonexistent",
+           "CONTENT": str(tmp_path), "BOX_BACKUPS": str(tmp_path / "backups")}
+    raw = checks.parse_probe(subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout, [])
+    assert raw["box_backup_age_h"] == "0"
+    env["BOX_BACKUPS"] = str(tmp_path / "none")
+    raw = checks.parse_probe(subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout, [])
+    assert raw["box_backup_age_h"] == "?"
+
+
+def test_the_backup_finding_of_a_box_without_a_bench_reads_what_exists(scratch, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    school = _box(inv, "box-004")
+    said = lambda raw: [(x["level"], x["message"]) for x in checks.evaluate(school, dict({"platform": "iiab", "target_names": []}, **raw), inv, cat)["findings"] if x["code"] == "backup"]  # noqa: E731
+    assert said({"box_backup_age_h": "?"}) == [("INFO", "no backup yet: fleet lease deploy (or deploy-agent) installs the nightly copy of its data; the first runs at 01:30")]
+    assert said({"box_backup_age_h": "5"}) == [("WARN", "box backup 5 h old on the box only: add box=school.example.test to BOXES in fleet-backup-mail's configuration for a copy off it")]
+    assert said({"box_backup_age_h": "80"}) == [("CRIT", "box backup 80 h old, and no copy off the box")]
+    assert said({"box_backup_age_h": "5", "hub_backup_age_h": 6.0}) == []                      # a copy off the box, fresh: as a shop's
+    assert said({"box_backup_age_h": "5", "hub_backup_age_h": 80.0})[0][0] == "CRIT"           # a copy off the box, stale: as a shop's
+
+
+def test_the_hubs_copy_of_a_box_without_a_bench_has_an_age(scratch):
+    import datetime as dt
+    d = scratch / "backups" / "school.example.test" / dt.date.today().isoformat()
+    d.mkdir(parents=True)
+    (d / "box-data-20261204_013000.tar.gz").write_bytes(b"x")
+    age = checks.hub_backup_age_hours("school.example.test")
+    assert age is not None and age < 1
+
+
+def test_the_agents_configuration_names_what_to_copy(scratch, bench_less, monkeypatch, capsys):
+    import fleet_tool.deploy as deploy
+    monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
+    (scratch / "fleet.conf").write_text("FLEET_AGENT_SECRET=" + "a" * 64 + "\n")              # no public address: a box the hub reaches needs none
+    (scratch / "catalog.yml").write_text((scratch / "catalog.yml").read_text().replace("    units: [kiwix-serve]\n", "    units: [kiwix-serve]\n    data: [/library/zims/library.xml, /library/kolibri]\n    db: [iiab_wiki]\n"))
+    assert cli.main(["agent-token", "box-004"]) == 0
+    conf = config.parse_conf(capsys.readouterr().out)
+    assert conf["DATA"] == "/library/kolibri /library/zims/library.xml" and conf["DBS"] == "iiab_wiki" and conf["FLEET_HUB_URL"] == ""
+    with pytest.raises(SystemExit, match="FLEET_PUBLIC_URL is not set"):
+        cli.main(["agent-token", "box-003"]) if False else deploy.agent_conf_text(dict(_box(config.load_inventory(), "box-003"), mode="push"))
+
+
+def test_lease_deploy_on_a_box_without_a_bench_installs_its_nightly_copy(lease_key, fake, bench_less, scratch, monkeypatch, capsys):
+    import fleet_tool.deploy as deploy
+    monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
+    (scratch / "fleet.conf").write_text("FLEET_AGENT_SECRET=" + "a" * 64 + "\n")
+    fake.hosts["school.example.test"]["run"]["systemctl daemon-reload"] = (0, "lease: unleased")
+    assert cli.main(["lease", "deploy", "box-004"]) == 0
+    copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
+    assert "/etc/iiab/fleet-agent.conf" in copied and "/etc/systemd/system/fleet-agent-backup.timer" in copied and "/etc/systemd/system/fleet-lease.timer" in copied
+    enabled = next(c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "enable --now" in c[2])
+    assert "fleet-lease.timer fleet-agent-backup.timer" in enabled
+    fake.calls.clear()
+    fake.hosts["shop.example.test"]["run"]["systemctl daemon-reload"] = (0, "lease: unleased")
+    assert cli.main(["lease", "deploy", "box-002"]) == 0
+    assert "/etc/systemd/system/fleet-agent-backup.timer" not in [c[3] for c in fake.calls if c[0] == "scp_to"]   # a shop's backup is the bench's
+
+
+def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_timer_not_the_upgrade(scratch, fake, bench_less, monkeypatch):
+    import fleet_tool.deploy as deploy
+    monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
+    monkeypatch.setattr(deploy, "STATE", scratch / "state")
+    (scratch / "fleet.conf").write_text("FLEET_PUBLIC_URL=https://hub.example.test\nFLEET_AGENT_SECRET=" + "a" * 64 + "\n")
+    fake.hosts["school.example.test"]["run"]["systemctl daemon-reload"] = (0, "reported: ok")
+    assert cli.main(["deploy-agent", "box-004"]) == 0
+    copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
+    assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and "/etc/systemd/system/fleet-agent-upgrade.timer" not in copied
 
 
 def test_the_agent_reports_a_box_without_a_bench(scratch):

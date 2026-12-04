@@ -54,14 +54,14 @@ _BACKUP_BOX: dict | None = None   # the box running fleet-backup-mail when it is
 def hub_backup_age_hours(host: str) -> float | None:
     d = HUB_BACKUPS / host
     if not d.is_dir() and _BACKUP_BOX:
-        rc, out = run_on(_BACKUP_BOX, f"f=$(ls -t {HUB_BACKUPS}/{host}/*/*-database*.sql.gz {HUB_BACKUPS}/{host}/*/control-plane-export-*.tar.gpg 2>/dev/null | head -1); [ -n \"$f\" ] && echo $(( ($(date +%s) - $(stat -c %Y \"$f\")) / 3600 )) || echo none")
+        rc, out = run_on(_BACKUP_BOX, f"f=$(ls -t {HUB_BACKUPS}/{host}/*/*-database*.sql.gz {HUB_BACKUPS}/{host}/*/control-plane-export-*.tar.gpg {HUB_BACKUPS}/{host}/*/box-data-*.tar.gz 2>/dev/null | head -1); [ -n \"$f\" ] && echo $(( ($(date +%s) - $(stat -c %Y \"$f\")) / 3600 )) || echo none")
         return float(out.strip()) if rc == 0 and out.strip().replace(".", "").isdigit() else None
     if not d.is_dir():
         return None
     newest = None
     for sub in d.iterdir():
         if sub.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", sub.name):
-            for f in [*sub.glob("*-database*.sql.gz"), *sub.glob("control-plane-export-*.tar.gpg")]:
+            for f in [*sub.glob("*-database*.sql.gz"), *sub.glob("control-plane-export-*.tar.gpg"), *sub.glob("box-data-*.tar.gz")]:
                 m = f.stat().st_mtime
                 newest = m if newest is None or m > newest else newest
     return None if newest is None else round((time.time() - newest) / 3600, 1)
@@ -263,10 +263,17 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             elif dd < 30:
                 f("WARN", "domain", f"domain registration expires in {dd} days")
     age = raw.get("hub_backup_age_h") if box["mode"] == "pull" else None
-    if box["mode"] == "pull":
-        if age is None and not is_frappe(box):
-            f("INFO", "backup", "no backup copy on the hub: a box without a bench has no backup shape yet")
-        elif age is None or age > 72:
+    if box["mode"] == "pull" and age is None and not is_frappe(box):
+        # no copy off the box: judge the box's own nightly copy, and say that it is the only one
+        ba = raw.get("box_backup_age_h", "?")
+        if not str(ba).isdigit():
+            f("INFO", "backup", "no backup yet: fleet lease deploy (or deploy-agent) installs the nightly copy of its data; the first runs at 01:30")
+        elif int(ba) > 72:
+            f("CRIT", "backup", f"box backup {ba} h old, and no copy off the box")
+        else:
+            f("WARN", "backup", f"box backup {ba} h old on the box only: add box={box['host']} to BOXES in fleet-backup-mail's configuration for a copy off it")
+    elif box["mode"] == "pull":
+        if age is None or age > 72:
             f("CRIT" if box["status"] in ("active", "grace") else "WARN", "backup", f"hub backup copy stale ({age} h)")
         elif age > 36:
             f("WARN", "backup", f"hub backup copy {age} h old")

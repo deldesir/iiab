@@ -6,7 +6,7 @@ import re
 import shlex
 import sys
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
+from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, data_of, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -17,13 +17,21 @@ def freeze_windows_text(box: dict) -> str:
 
 
 def agent_conf_text(box: dict) -> str:
+    """The agent's configuration on a box. A push-mode box reports to the fleet site, so the hub's
+    public address is required for it; a box the hub reaches needs the agent for its lease and
+    its backup only, and may carry no address. DATA and DBS are what `fleet-agent backup` copies,
+    from the catalog rows of the services the box carries."""
     conf = read_conf(PUSH_CONF)
-    hub = conf.get("FLEET_PUBLIC_URL") or sys.exit("fleet: FLEET_PUBLIC_URL is not set in the fleet configuration")
+    hub = conf.get("FLEET_PUBLIC_URL") or ""
+    if not hub and box["mode"] == "push":
+        sys.exit("fleet: FLEET_PUBLIC_URL is not set in the fleet configuration")
     kuma = f"{conf['KUMA_URL'].rstrip('/')}/api/push/{push_token_for(box['id'], conf['KUMA_PUSH_TOKEN'])}" if conf.get("KUMA_URL") and conf.get("KUMA_PUSH_TOKEN") else ""
+    catalog = load_catalog()
+    data, dbs = data_of(box, catalog)
     return (f"# fleet-agent configuration for {box['id']} (0600). Reports go to the fleet site on the hub.\n"
-            f"FLEET_BOX_ID={box['id']}\nFLEET_HUB_URL={hub}\nFLEET_AGENT_TOKEN={agent_token_for(box['id'])}\n"
+            f"FLEET_BOX_ID={box['id']}\nFLEET_HUB_URL={hub}\nFLEET_AGENT_TOKEN={agent_token_for(box['id']) if hub else ''}\n"
             f"KUMA_PUSH_URL={kuma}\nPLATFORM={box.get('platform', 'frappe')}\nSITE={box['site']}\nBENCH={box['bench']}\n"
-            f"UNITS={' '.join(monitored_units(box, load_catalog()))}\n"
+            f"UNITS={' '.join(monitored_units(box, catalog))}\nDATA={' '.join(data)}\nDBS={' '.join(dbs)}\n"
             f"MAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
             f"FREEZE_WINDOWS={freeze_windows_text(box)}\n")
 
@@ -44,10 +52,11 @@ def cmd_deploy_agent(a, inv):
     if is_frappe(box):
         scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if is_frappe(box) else ())
+    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if is_frappe(box)
+                                                           else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))
     for u in wanted:
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if is_frappe(box) else "")
+    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if is_frappe(box) else " fleet-agent-backup.timer")
     rc, out = run_on(box, f"systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
