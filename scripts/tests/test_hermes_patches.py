@@ -68,8 +68,8 @@ def memory_dir(ns, urn):
 def test_a_fresh_tree_gets_the_isolation_with_a_safe_name():
     ns = load(apply(tasks()[FRESH], UPSTREAM))
     assert memory_dir(ns, "") == BASE
-    assert memory_dir(ns, "whatsapp:+50912345678") == BASE / "user_50912345678"
-    assert memory_dir(ns, "tel:+50912345678") == BASE / "user_50912345678"
+    assert memory_dir(ns, "whatsapp:+15555550100") == BASE / "user_15555550100"
+    assert memory_dir(ns, "tel:+15555550100") == BASE / "user_15555550100"
     assert memory_dir(ns, "mailto:someone.else+tag@example.com") == BASE / "user_someone.else+tag@example.com"
 
 

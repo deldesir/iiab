@@ -543,6 +543,18 @@ def check_alerts(report: Report, accept: dict[str, str], row: dict[str, str]) ->
             report.add("WARN", "github", text)
 
 
+def check_copy(report: Report, row: dict[str, str]) -> None:
+    """A copy is taken from upstream by the benches; it stays a copy only while the fork changes no file against it."""
+    name, owner = row["name"], row["upstream"].split("/")[0]
+    cmp, err = gh_json(f"repos/{row['fork']}/compare/{owner}:{row['upstream_branch']}...{row['branch']}")
+    if not isinstance(cmp, dict):
+        report.add("WARN", "github", f"{name}: compare of the copy with {row['upstream']} failed ({err})")
+    elif cmp.get("files"):
+        report.add("WARN", "github", f"{name}: listed as a copy, but the fork changes {len(cmp['files'])} file(s) against {row['upstream']}: the benches would refuse to move it")
+    else:
+        report.add("OK", "github", f"{name}: a copy, no file changed against {row['upstream']}; the benches take it from upstream")
+
+
 def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, str]], held: dict[str, dict[str, str]] | None = None) -> None:
     rc, _, _ = run(["gh", "auth", "status"], timeout=60)
     if rc != 0:
@@ -551,6 +563,8 @@ def check_github(report: Report, accept: dict[str, str], forks: list[dict[str, s
     for row in forks:
         if row["kind"].startswith("own"):
             check_alerts(report, accept, row)
+        elif row["kind"] == "copy":
+            check_copy(report, row)
         else:
             check_fork(report, row, (held or {}).get(row["name"]))
 
