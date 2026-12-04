@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, TARGETS, frozen, label, load_catalog, paint, parse_conf, select_boxes, state
+from .config import (CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, frozen, is_frappe, label, load_catalog, monitored_units, paint, parse_conf,
+                     select_boxes, state, targets_of)
 from .keys import held as owner_keys_held, judge as judge_root_keys
 from .releases import heads_of, manifest_apps, read_manifest
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
@@ -68,13 +69,16 @@ def hub_backup_age_hours(host: str) -> float | None:
 
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
-              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys")
-PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": ""}
+              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
+              "iiab_release", "content_mount", "content_free_gb")
+PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": "",
+                  "iiab_release": "", "content_mount": "", "content_free_gb": ""}
 
 
-def probe_command(bench: str, site: str, since: str, units: list[str]) -> str:
-    """The probe's text with its parameters set in front of it: one command for run_on."""
-    params = {"B": bench, "S": site, "SINCE": since, "TARGETS": " ".join(TARGETS), "UNITS": " ".join(units)}
+def probe_command(bench: str, site: str, since: str, units: list[str], targets: list[str]) -> str:
+    """The probe's text with its parameters set in front of it: one command for run_on. A box
+    without a bench is sent an empty B, and the probe then leaves the bench's questions unasked."""
+    params = {"B": bench, "S": site, "SINCE": since, "TARGETS": " ".join(targets), "UNITS": " ".join(units)}
     return "; ".join(f"{k}={shlex.quote(v)}" for k, v in params.items()) + "\n" + PROBE.read_text()
 
 
@@ -90,23 +94,26 @@ def parse_probe(out: str, units: list[str]) -> dict:
 
 
 def collect_pull(box: dict, catalog: dict) -> dict:
-    """Raw metrics of a box the hub can reach. Severity is decided in evaluate()."""
+    """Raw metrics of a box the hub can reach. Severity is decided in evaluate().
+
+    The probe is also the reachability step: it answers on any box the hub can ssh into, bench or
+    no bench, and a box that cannot answer it is unreachable whatever it carries. The bench's app
+    heads are read after it, and only where there is a bench; a bench that does not answer on a
+    Frappe box is a finding of its own, not a box nothing is known about."""
     tz = ZoneInfo(box.get("timezone") or "UTC")
     since = dt.datetime.now(tz).strftime("%Y-%m-%d 00:00:00")
-    raw: dict = {"heads": heads_of(box)}
-    if not raw["heads"]:
+    units, targets = monitored_units(box, catalog), targets_of(box)
+    raw: dict = {"platform": box.get("platform") or "frappe", "target_names": targets}
+    rc, out = run_on(box, probe_command(box.get("bench") or "", box.get("site") or "", since, units, targets))
+    if "uptime_s=" not in out:
         raw["unreachable"] = True
+        raw["unreachable_why"] = ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:160]
         return raw
-    units = list(box.get("monitor_units") or [])
-    for sid in box["services"]:
-        svc = catalog["services"].get(sid) or {}
-        if svc.get("kind") == "box":
-            units += svc.get("units") or []
-        elif svc.get("kind") == "hub" and box["role"] in ("hub", "observer"):
-            units += svc.get("units") or []     # hub-kind services run on the hub/observer; other boxes only receive them
-    units = sorted(set(units))
-    rc, out = run_on(box, probe_command(box["bench"], box["site"], since, units))
     raw.update(parse_probe(out, units))
+    if is_frappe(box):
+        raw["heads"] = heads_of(box)
+        if not raw["heads"]:
+            raw["bench_unreadable"] = True
     # the pipeline's off-box snapshot copy: second-brain-offsite.conf (OFFSITE_HOST, OFFSITE_DIR) lives on
     # the box that runs the assistant; the copy may sit on this machine or on another box
     if "whatsapp-assistant" in box["services"]:
@@ -158,7 +165,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
         F.append({"level": level, "code": code, "message": msg})
 
     res = {"id": box["id"], "host": box["host"], "role": box["role"], "connectivity": box["connectivity"], "mode": box["mode"],
-           "status_inventory": box["status"], "services": box["services"],
+           "platform": box.get("platform") or "frappe", "status_inventory": box["status"], "services": box["services"],
            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "release_current": inv.get("current_release") or ""}
     res.update({k: v for k, v in raw.items() if k != "findings"})
     suspended = box["status"] == "suspended"
@@ -168,7 +175,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if mine is not None:
         res["owner_keys"] = mine                     # names only, for the console
     if raw.get("unreachable"):
-        f("CRIT", "unreachable", "unreachable: could not read app heads over ssh")
+        f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh"))
+    if raw.get("bench_unreadable"):
+        f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
     if raw.get("stale_h") is not None:
         sla = float(box.get("heartbeat_sla_hours") or 30)
         if raw["stale_h"] >= 2 * sla:
@@ -177,7 +186,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             f("STALE", "stale", f"last report {raw['stale_h']:.0f} h ago (allowance {sla:.0f} h)")
     if raw.get("report_error"):
         f("STALE", "report-unavailable", raw["report_error"])
-    for t, s in zip(TARGETS, (raw.get("targets") or "").split()):
+    for t, s in zip(raw.get("target_names") or targets_of(box), (raw.get("targets") or "").split()):
         if s != "active":
             f("CRIT", "target", f"{t} is {s}")
     fu = raw.get("failed_units", "?")
@@ -189,6 +198,13 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             f("CRIT", "disk", f"disk free {disk} GB")
         elif int(disk) < 15:
             f("WARN", "disk", f"disk free {disk} GB")
+    cmount, cfree = raw.get("content_mount") or "", raw.get("content_free_gb", "")
+    if cmount and cmount != "/" and str(cfree).isdigit():
+        # a partition of its own for the content: the root disk finding above says nothing about it
+        if int(cfree) < 2:
+            f("CRIT", "content", f"content partition {cmount} free {cfree} GB")
+        elif int(cfree) < 10:
+            f("WARN", "content", f"content partition {cmount} free {cfree} GB")
     for u, st in (raw.get("monitor_units") or {}).items():
         if st != "active":
             f("CRIT", "unit", f"{u} is {st}")
@@ -244,7 +260,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
                 f("WARN", "domain", f"domain registration expires in {dd} days")
     age = raw.get("hub_backup_age_h") if box["mode"] == "pull" else None
     if box["mode"] == "pull":
-        if age is None or age > 72:
+        if age is None and not is_frappe(box):
+            f("INFO", "backup", "no backup copy on the hub: a box without a bench has no backup shape yet")
+        elif age is None or age > 72:
             f("CRIT" if box["status"] in ("active", "grace") else "WARN", "backup", f"hub backup copy stale ({age} h)")
         elif age > 36:
             f("WARN", "backup", f"hub backup copy {age} h old")
@@ -444,8 +462,13 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
             lines.append(f"- ?? {label(b)}: never checked")
             continue
         mark = {"OK": "OK  ", "WARN": "WARN", "STALE": "STAL", "CRIT": "CRIT"}[c["status"]]
-        bits = [f"disk {c.get('disk_free_gb', '?')}G", f"bak {fmt_age(c.get('hub_backup_age_h') if b['mode'] == 'pull' else c.get('box_backup_age_h'))}",
-                f"err {c.get('errorlog_rows_today', '?')}"]
+        bits = [f"disk {c.get('disk_free_gb', '?')}G", f"bak {fmt_age(c.get('hub_backup_age_h') if b['mode'] == 'pull' else c.get('box_backup_age_h'))}"]
+        if is_frappe(b):
+            bits.append(f"err {c.get('errorlog_rows_today', '?')}")
+        else:
+            bits.append(f"release {c.get('iiab_release') or '?'}")
+            if c.get("content_free_gb"):
+                bits.append(f"content {c['content_free_gb']}G")
         if b["role"] == "till" and c.get("open_shifts") not in ("?", None):
             bits.append(f"shifts {c['open_shifts']}")
         if "hospitality" in (b.get("services") or []) and c.get("hotel_business_date"):
@@ -501,9 +524,15 @@ def cmd_check(a, inv):
             print("   " + " ".join(f"{k}={v[:7]}" for k, v in sorted(r["heads"].items())))
         if r.get("http"):
             print("   " + " ".join(f"{p}={c}" for p, c in r["http"].items()))
-        print(f"   disk {r.get('disk_free_gb', '?')}G ram {r.get('ram_avail_mb', '?')}M err {r.get('errorlog_rows_today', '?')} shifts {r.get('open_shifts', '?')}"
-              f" bak hub {fmt_age(r.get('hub_backup_age_h'))} box {fmt_age(r.get('box_backup_age_h'))} tls {fmt_days(r.get('tls_days_left'))}"
-              f" domain {fmt_days(r.get('domain_days_left'))} ({r.get('domain_registrar') or '?'})")
+        if is_frappe(b):
+            print(f"   disk {r.get('disk_free_gb', '?')}G ram {r.get('ram_avail_mb', '?')}M err {r.get('errorlog_rows_today', '?')} shifts {r.get('open_shifts', '?')}"
+                  f" bak hub {fmt_age(r.get('hub_backup_age_h'))} box {fmt_age(r.get('box_backup_age_h'))} tls {fmt_days(r.get('tls_days_left'))}"
+                  f" domain {fmt_days(r.get('domain_days_left'))} ({r.get('domain_registrar') or '?'})")
+        else:
+            print(f"   disk {r.get('disk_free_gb', '?')}G ram {r.get('ram_avail_mb', '?')}M content {r.get('content_free_gb') or '?'}G"
+                  f" release {r.get('iiab_release') or '?'}"
+                  f" bak hub {fmt_age(r.get('hub_backup_age_h'))} box {fmt_age(r.get('box_backup_age_h'))} tls {fmt_days(r.get('tls_days_left'))}"
+                  f" domain {fmt_days(r.get('domain_days_left'))} ({r.get('domain_registrar') or '?'})")
         for x in r.get("findings", []):
             print(f"   {state(x['level'], 5)} {x['message']}")
     hub_notes = []
@@ -643,8 +672,8 @@ def cmd_tailnet(a, inv):
 
 
 def cmd_list(a, inv):
-    print(f"{'rank':<4} {'id':<8} {'alias':<17} {'host':<22} {'business':<24} {'role':<9} {'owner':<9} {'conn':<8} {'plan':<10} {'status':<10} services")
+    print(f"{'rank':<4} {'id':<8} {'alias':<17} {'host':<22} {'business':<24} {'role':<9} {'owner':<9} {'platform':<8} {'conn':<8} {'plan':<10} {'status':<10} services")
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
         why = frozen(b)
-        print(f"{b['canary_rank']:<4} {b['id']:<8} {b['alias']:<17} {b['host']:<22} {b['business']:<24} {b['role']:<9} {b['owner']:<9} {b['connectivity']:<8} {b.get('plan', ''):<10} {b['status']:<10} {','.join(b['services'])}" + (f"  [{why}]" if why else ""))
+        print(f"{b['canary_rank']:<4} {b['id']:<8} {b['alias']:<17} {b['host']:<22} {b['business']:<24} {b['role']:<9} {b['owner']:<9} {b.get('platform', 'frappe'):<8} {b['connectivity']:<8} {b.get('plan', ''):<10} {b['status']:<10} {','.join(b['services'])}" + (f"  [{why}]" if why else ""))
     return 0

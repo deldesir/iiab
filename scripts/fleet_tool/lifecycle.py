@@ -7,7 +7,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from .checks import judge_receivables
-from .config import OFFBOARD_DIR, label, log_action, save_inventory, select_boxes
+from .config import OFFBOARD_DIR, label, log_action, require_bench, save_inventory, select_boxes
 from .site import push, site_get
 from .transport import bench, release_run_on, rsync, run_on
 
@@ -81,6 +81,7 @@ def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
 
 def cmd_suspend(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
+    require_bench(box, "the pause, the export and the offboarding of such a box are not the bench's maintenance mode (not built yet)")
     ok, msg = suspend_box(inv, box, a.reason)
     print(msg)
     if ok:
@@ -91,6 +92,7 @@ def cmd_suspend(a, inv):
 
 def cmd_resume(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
+    require_bench(box, "the pause, the export and the offboarding of such a box are not the bench's maintenance mode (not built yet)")
     ok, msg = resume_box(inv, box)
     print(msg)
     if ok:
@@ -188,6 +190,7 @@ def cmd_export(a, inv):
     """A customer's data, on request, without touching the box: the terms promise the bundle
     within days of the request; this makes it in minutes."""
     box = select_boxes(inv, [a.id], False)[0]
+    require_bench(box, "the pause, the export and the offboarding of such a box are not the bench's maintenance mode (not built yet)")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = OFFBOARD_DIR / box["id"] / f"{stamp}-export"
     rc, out = site_bundle(box, dest, "export")
@@ -210,6 +213,7 @@ def fleet_today(inv: dict) -> dt.date:
 
 def cmd_offboard(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
+    require_bench(box, "the pause, the export and the offboarding of such a box are not the bench's maintenance mode (not built yet)")
     if box["owner"] == "self":
         sys.exit("fleet: refusing to offboard one of our own boxes")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")

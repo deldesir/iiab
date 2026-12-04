@@ -97,6 +97,7 @@ def push(inv: dict, quiet: bool = False) -> int:
         c = checks.get(b["id"])
         payload["boxes"].append({
             "box_id": b["id"], "alias": b["alias"], "host": b["host"], "business": b["business"], "role": b["role"], "owner": b["owner"],
+            "platform": b.get("platform", "frappe"),
             "profile": b.get("profile", ""), "plan": b.get("plan", ""), "status": b["status"], "canary_rank": b["canary_rank"],
             "timezone": b.get("timezone", ""), "maintenance_window": b.get("maintenance_window", ""),
             "connectivity": b["connectivity"], "services": b["services"],
