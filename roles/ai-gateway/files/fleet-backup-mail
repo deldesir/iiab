@@ -187,13 +187,16 @@ backup_plain_box() {
   local host=$1 label=$1 to passfile
   to=$(recipient_for "$label"); passfile=$(passfile_for "$label")
   echo "== $label (box without a bench) -> $to"
-  local newest; newest=$(on "$host" "ls -td $BOX_BACKUPS/20*/ 2>/dev/null | head -1") || return 2
+  local newest rc; newest=$(on "$host" "ls -td $BOX_BACKUPS/20*/ 2>/dev/null | head -1"); rc=$?
+  [ "$rc" -eq 255 ] && return 2                 # ssh itself failed: the box did not answer (not refreshed, not a failed run)
+  [ "$rc" -eq 0 ] || return 1
   [ -n "$newest" ] || { echo "  no data copy found under $BOX_BACKUPS (fleet-agent backup has not run there)" >&2; return 1; }
   local out=$DEST/$label/$STAMP; mkdir -p "$out"
   pull "$host" "$newest" "$out/" || return 1
-  local tarball; tarball=$(ls -t "$out"/box-data-*.tar.gz 2>/dev/null | head -1)
-  [ -n "$tarball" ] || { echo "  the copy holds no box-data tarball" >&2; return 1; }
-  local age_h warn=""; age_h=$(( ( $(date +%s) - $(stat -c %Y "$tarball") ) / 3600 ))
+  local newest_file; newest_file=$(ls -t "$out"/box-data-*.tar.gz "$out"/*.sql.gz 2>/dev/null | head -1)
+  [ -n "$newest_file" ] || { echo "  the copy holds neither a box-data tarball nor a database dump" >&2; return 1; }
+  find "${out:?}" -maxdepth 1 -name '*.new' -type f -delete   # a copy the agent did not finish is not handed on
+  local age_h warn=""; age_h=$(( ( $(date +%s) - $(stat -c %Y "$newest_file") ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
   local stage=$WORK/$label; mkdir -p "$stage"
   cp -a "$out"/. "$stage/"
@@ -210,7 +213,7 @@ EOF2
   tar -C "$stage" -cf - . | gpg --batch --yes --symmetric --cipher-algo AES256 --passphrase-file "$passfile" -o "$bundle" || return 1
   cp -a "$bundle" "$out/"
   echo "  $(basename "$bundle") ($(human "$(stat -c %s "$bundle")"), ${age_h}h old)"
-  local body="Encrypted copy of $label's data ($(basename "$tarball") and its database dumps), taken ${age_h}h before mailing.
+  local body="Encrypted copy of $label's data (its data paths and database dumps), taken ${age_h}h before mailing.
 
 Decrypt with the passphrase for $label (kept on the observer: $passfile):
   gpg -d $(basename "$bundle") | tar x
@@ -350,8 +353,8 @@ if [ ${#UNREACHABLE[@]} -gt 0 ]; then
   # the hub laptop being off is a known condition, not a failed run: say so, keep the unit healthy,
   # and let the afternoon hub-only timer try again
   echo "UNREACHABLE (not refreshed): ${UNREACHABLE[*]}" >&2
-  send_mail "$RECIPIENT" "[backup] WARN $STAMP: hub unreachable, export copy not refreshed" \
-    "The hub (${UNREACHABLE[*]}) did not answer over ssh; its control-plane export copy was not refreshed this run. The hub-only retry runs in the afternoon; the fleet digest reports the copy's age." || true
+  send_mail "$RECIPIENT" "[backup] WARN $STAMP: not answering, copy not refreshed: ${UNREACHABLE[*]}" \
+    "These did not answer over ssh: ${UNREACHABLE[*]}. Their copy here was not refreshed this run (a hub's export, or a box's data). The hub-only retry runs in the afternoon; the fleet digest reports each copy's age." || true
   exit 0
 fi
 echo "all boxes backed up and mailed"
