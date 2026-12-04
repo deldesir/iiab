@@ -11,7 +11,7 @@ import shlex
 import sys
 from argparse import Namespace
 
-from .config import label, load_catalog, log_action, select_boxes
+from .config import is_frappe, label, load_catalog, log_action, select_boxes
 from .lifecycle import set_field
 from .site import push
 from .state import latest_checks
@@ -68,7 +68,7 @@ def show(box: dict, cat: dict) -> int:
     for sid, row in sorted((cat.get("services") or {}).items()):
         if row.get("kind") != "box":
             continue
-        how = "fleet apps" if sid in rows else "release manifest"
+        how = "fleet apps" if sid in rows else ("release manifest" if is_frappe(box) else "needs a bench")
         print(f"  {'on ' if sid in carried else 'off'} {sid:<18} {row.get('maturity', '?'):<11} {how:<16} {row.get('title', '')}")
     return 0
 
@@ -83,6 +83,8 @@ def cmd_apps(a, inv):
     row = (cat.get("services") or {}).get(a.service)
     if not row:
         sys.exit(f"fleet: {a.service} is not in the catalog: nothing is offered that is not in it")
+    if not row.get("switches") and not is_frappe(box):
+        sys.exit(f"fleet: {a.service} is one of the business suite's apps and needs a bench, which {label(box)} does not carry")
     if not row.get("switches"):
         sys.exit(f"fleet: {a.service} is installed by the release manifest (the business suite's apps), not by a switch: it moves with a release and `fleet upgrade`")
     if box["mode"] == "push":

@@ -201,7 +201,8 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     cmount, cfree = raw.get("content_mount") or "", raw.get("content_free_gb", "")
     if cmount and cmount != "/" and str(cfree).isdigit():
         # a partition of its own for the content: the root disk finding above says nothing about it
-        where = f"{raw.get('content_root') or cmount} on {cmount}" if raw.get("content_root") else cmount
+        root = raw.get("content_root") or cmount
+        where = root if root == cmount else f"{root} on {cmount}"
         if int(cfree) < 2:
             f("CRIT", "content", f"content partition {where}: free {cfree} GB")
         elif int(cfree) < 10:
@@ -322,13 +323,19 @@ def judge_lease(raw: dict, f) -> None:
         except ValueError:
             left = ""
         f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
+    elif state == "restricted" and (raw.get("platform") or "frappe") != "frappe":
+        f("CRIT", "lease", f"lease expired {expires}; nothing is paused on this box (a box without a bench has no stage to show yet)")
     elif state == "restricted":
         f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
+    elif state == "readonly" and (raw.get("platform") or "frappe") != "frappe":
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); nothing is enforced on this box (a box without a bench has no stage to show yet)")
     elif state == "readonly":
-        f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" else " (not enforced on the box)"))
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
-    if lagging == "absent":
+    if lagging == "absent" and (raw.get("platform") or "frappe") != "frappe":
+        f("WARN", "lease", "the box's nginx does not read the lease include (a box without a bench has no include point for it yet): the notice and the pause are not shown on this box")
+    elif lagging == "absent":
         f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
     elif lagging:
         f("CRIT" if state in ("valid", "notice") else "WARN", "lease",
@@ -463,9 +470,9 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
             lines.append(f"- ?? {label(b)}: never checked")
             continue
         mark = {"OK": "OK  ", "WARN": "WARN", "STALE": "STAL", "CRIT": "CRIT"}[c["status"]]
-        bits = [f"disk {c.get('disk_free_gb', '?')}G", f"bak {fmt_age(c.get('hub_backup_age_h') if b['mode'] == 'pull' else c.get('box_backup_age_h'))}"]
+        bits = [f"disk {c.get('disk_free_gb', '?')}G"]
         if is_frappe(b):
-            bits.append(f"err {c.get('errorlog_rows_today', '?')}")
+            bits += [f"bak {fmt_age(c.get('hub_backup_age_h') if b['mode'] == 'pull' else c.get('box_backup_age_h'))}", f"err {c.get('errorlog_rows_today', '?')}"]
         else:
             bits.append(f"release {c.get('iiab_release') or '?'}")
             if c.get("content_free_gb"):

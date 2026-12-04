@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .checks import _set_backup_box, check_box
-from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, label, load_catalog, log_action, require_bench, require_targets,
+from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, is_frappe, label, load_catalog, log_action, require_bench, require_targets,
                      select_boxes, write_private)
 from .releases import manifest_path, read_manifest
 from .site import push
@@ -84,14 +84,17 @@ def cmd_upgrade(a, inv):
     catalog = load_catalog()
     require_targets(a)
     boxes = select_boxes(inv, a.ids, a.all)
-    for b in boxes:
-        require_bench(b, "a release of the distribution is not a bench manifest (not built yet)")
+    if len(boxes) == 1:
+        require_bench(boxes[0], "a release of the distribution is not a bench manifest (not built yet)")
     rid = a.release or inv.get("current_release") or None
     if rid:
         read_manifest(rid)
     print(f"upgrade {'(preflight) ' if a.preflight else ''}order: {', '.join(b['id'] for b in boxes)}; release: {rid or 'fork heads'}")
     frozen_boxes = []
     for b in boxes:
+        if not is_frappe(b):
+            print(f"== {b['id']}: skipped (no bench: a release of the distribution is not a bench manifest); the rollout goes on without it")
+            continue
         if b["mode"] == "push":
             print(f"== {b['id']}: offline box; fleet-agent applies release {rid or '(none)'} itself inside its window")
             continue
@@ -246,8 +249,9 @@ def cmd_reboot(a, inv):
     log_action(f"reboot {box['id']} now={a.now}")
     run_on(box, "systemd-run --on-active=2 --collect /bin/systemctl reboot", timeout=30)
     time.sleep(30)
+    door = "/erp/api/method/ping" if is_frappe(box) else "/"            # what answers when the box is back
     for i in range(40):
-        code = http_code(f"{box['reach']['http']}/erp/api/method/ping", timeout=10)
+        code = http_code(f"{box['reach']['http']}{door}", timeout=10)
         if code == "200":
             print(f"   back after ~{30 + i * 10}s")
             break

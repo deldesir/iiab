@@ -5,9 +5,8 @@ import os
 import re
 import shlex
 import sys
-from pathlib import Path
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
+from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -42,11 +41,14 @@ def cmd_deploy_agent(a, inv):
     write_private(tmp, agent_conf_text(box))
     scp_to(box, SCRIPTS / "fleet-agent", "/usr/local/sbin/fleet-agent")
     scp_to(box, SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
-    scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
+    if is_frappe(box):
+        scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-    for u in ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer"):
+    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if is_frappe(box) else ())
+    for u in wanted:
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    rc, out = run_on(box, "systemctl daemon-reload && systemctl enable --now fleet-agent.timer fleet-agent-upgrade.timer && /usr/local/sbin/fleet-agent report")
+    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if is_frappe(box) else "")
+    rc, out = run_on(box, f"systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
     log_action(f"deploy-agent {box['id']} rc={rc}")
@@ -60,7 +62,7 @@ def cmd_deploy_agent(a, inv):
 def cmd_vars(a, inv):
     """Keep a private copy of every box's /etc/iiab/local_vars.yml on the hub (pull), show drift
     (diff). Pushing is deliberate and manual: `fleet vars show <id>` prints the path to copy."""
-    store = Path("/etc/iiab/fleet-vars")
+    store = VARS_DIR
     store.mkdir(mode=0o700, exist_ok=True)
     require_targets(a)
     boxes = select_boxes(inv, a.ids, a.all)

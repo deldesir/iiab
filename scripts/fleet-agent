@@ -252,7 +252,7 @@ def collect(c: dict) -> dict:
             raw["http"][path] = code
             raw["probes"].append({"url": f"local{path}", "code": code, "expect": "200", "critical": critical, "service": svc})
     else:
-        code = sh("curl -s -o /dev/null -m 20 -w '%{http_code}' http://127.0.0.1/") or "000"
+        code = sh("curl -s -L -o /dev/null -m 20 -w '%{http_code}' http://127.0.0.1/") or "000"     # -L: the home page is a redirect
         raw["http"]["/"] = code
         raw["probes"].append({"url": "local/", "code": code, "expect": "200", "critical": True, "service": "box"})
     return raw
@@ -316,6 +316,9 @@ def frozen(c: dict, today: dt.date | None = None) -> str | None:
 
 
 def upgrade(c: dict) -> int:
+    if (c.get("PLATFORM") or "frappe").strip().lower() != "frappe":
+        print("no bench on this box: a release of the distribution is not a bench manifest; nothing to apply")
+        return 0
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
         res = post_json(f"{c['FLEET_HUB_URL'].rstrip('/')}/api/method/fleet_ops.api.current_manifest",

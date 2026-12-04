@@ -172,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", required=True); p.add_argument("--business", required=True); p.add_argument("--alias", required=True)
     p.add_argument("--role", default="customer", choices=["customer", "till", "hub", "observer"]); p.add_argument("--owner", default="customer", choices=["customer", "self"])
     p.add_argument("--platform", default="frappe", choices=["frappe", "iiab"], help="frappe: a bench (the shops, the hub); iiab: the distribution without a bench")
-    p.add_argument("--profile", default="retail"); p.add_argument("--plan"); p.add_argument("--connectivity", choices=["public", "tailnet", "offline"])
+    p.add_argument("--profile", help="the box's preset (default: retail for a box with a bench, none without)"); p.add_argument("--plan"); p.add_argument("--connectivity", choices=["public", "tailnet", "offline"])
     p.add_argument("--services", help="catalog service ids, comma-separated"); p.add_argument("--billing"); p.add_argument("--technical"); p.add_argument("--timezone"); p.add_argument("--window")
     p.add_argument("--rank", type=int, help="canary rank (default: last)"); p.add_argument("--id", help="box-NNN (default: the next free number)")
     p = sub.add_parser("rename", help="rename a box everywhere: inventory, history, vars copy, fleet site, monitors")

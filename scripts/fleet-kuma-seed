@@ -312,8 +312,14 @@ def main() -> int:
         reach = b.get("reach") or {}
         url_base = reach.get("http") or (f"https://{host}" if conn == "public" else f"http://{reach.get('ssh', host)}")
         alias = b.get("alias") or b["id"]
-        services = set(b.get("services") or ["erp", "storefront"])   # no declaration = a classic shop box
+        on_bench = (b.get("platform") or inv.get("defaults", {}).get("platform") or "frappe") == "frappe"
+        services = set(b.get("services") or (["erp", "storefront"] if on_bench else []))   # no declaration on a bench = a classic shop box
         keep = {"check"}
+        if conn != "offline" and not on_bench:
+            # a box without a bench: its home page, followed through its redirect, is what its readers reach
+            keep.add("home")
+            ensure({"type": "http", "name": monitor_name(b["id"], alias, "home"), "url": f"{url_base}/", "interval": 120, "maxredirects": 5,
+                    "expiryNotification": conn == "public", "ignoreTls": conn != "public"})
         if conn != "offline":   # offline boxes are never polled; their push monitor below carries them
             if "erp" in services:
                 keep.add("ERP api")

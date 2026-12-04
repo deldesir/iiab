@@ -47,7 +47,7 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
     if box["owner"] == "self":
         return False, "refusing to suspend one of our own boxes"
     if not is_frappe(box):
-        return False, "a box without a bench carries the distribution without a bench: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
+        return False, "no bench on this box: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
     if box["mode"] == "push":
         return False, "an offline box cannot be suspended from the hub (the agent does not apply status yet)"
     if release_run_on(box):
@@ -71,7 +71,7 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
 
 def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
     if not is_frappe(box):
-        return False, "a box without a bench carries the distribution without a bench: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
+        return False, "no bench on this box: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
     if release_run_on(box):
         return False, BUSY
     rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))

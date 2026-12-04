@@ -26,6 +26,9 @@ STATE = Path(os.environ.get("FLEET_STATE", "/var/lib/fleet"))
 PUSH_CONF = Path(os.environ.get("FLEET_PUSH_CONF", "/etc/iiab/fleet.conf"))
 
 
+VARS_DIR = Path(os.environ.get("FLEET_VARS_DIR", "/etc/iiab/fleet-vars"))   # the hub's private copy of each box's local_vars.yml
+
+
 _here = Path(__file__).resolve().parent.parent   # scripts/ in the repository; /usr/local/lib for an installed copy (no scripts there: the repository path is used)
 
 
@@ -154,6 +157,10 @@ def save_inventory(inv: dict) -> None:
             del b["local"]
         if b.get("alias") == b["id"]:
             del b["alias"]
+        if b.get("platform", "frappe") != "frappe":
+            for k in ("bench", "site"):             # blanked at load for a box without a bench: not a value to record
+                if b.get(k) == "":
+                    del b[k]
     tmp = INVENTORY.with_suffix(".tmp")
     tmp.write_text(header + yaml.safe_dump(body, sort_keys=False, allow_unicode=True, width=100))
     os.chmod(tmp, 0o640)
