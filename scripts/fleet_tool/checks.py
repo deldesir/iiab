@@ -328,7 +328,9 @@ def judge_lease(raw: dict, f) -> None:
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
-    if lagging == "absent":
+    if lagging == "absent" and (raw.get("platform") or "frappe") != "frappe":
+        f("WARN", "lease", "the box's nginx does not read the lease include (a box without a bench has no include point for it yet): the notice and the pause are not shown on this box")
+    elif lagging == "absent":
         f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
     elif lagging:
         f("CRIT" if state in ("valid", "notice") else "WARN", "lease",

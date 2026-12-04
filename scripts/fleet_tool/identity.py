@@ -79,8 +79,9 @@ def cmd_onboard(a, inv):
         cmd_vars(types.SimpleNamespace(action="pull", ids=[new], all=False), inv)
     else:
         print(f"not reachable yet over ssh ({box['ssh_user']}@{box['reach']['ssh']}): install this machine's key there, then `fleet vars pull {new}`")
-    print(f"\nlocal_vars.yml on the box (before or after its install):\n  iiab_hostname: {new}\n  erpnext_business_name: \"{a.business}\"\n"
-          f"next: fleet check {new}; fleet hostname {new} (inside its window); add {a.host} to BOXES in /etc/iiab/fleet-backup.conf"
+    print(f"\nlocal_vars.yml on the box (before or after its install):\n  iiab_hostname: {new}\n"
+          + (f"  erpnext_business_name: \"{a.business}\"\n" if box.get("platform", "frappe") == "frappe" else "")
+          + f"next: fleet check {new}; fleet hostname {new} (inside its window); add {a.host} to BOXES in /etc/iiab/fleet-backup.conf"
           f" on the box that runs fleet-backup-mail" + (f"; fleet deploy-agent {new} (push mode)" if box["mode"] == "push" else ""))
     print(f"Check: fleet check {new} once the box is installed; its monitors are in Uptime Kuma ({read_conf(PUSH_CONF).get('KUMA_URL') or 'KUMA_URL unset'})")
     return 0

@@ -316,6 +316,9 @@ def frozen(c: dict, today: dt.date | None = None) -> str | None:
 
 
 def upgrade(c: dict) -> int:
+    if (c.get("PLATFORM") or "frappe").strip().lower() != "frappe":
+        print("no bench on this box: a release of the distribution is not a bench manifest; nothing to apply")
+        return 0
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
         res = post_json(f"{c['FLEET_HUB_URL'].rstrip('/')}/api/method/fleet_ops.api.current_manifest",

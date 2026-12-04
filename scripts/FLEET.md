@@ -45,8 +45,13 @@ and contacts live in the hub's private inventory, never in this repository.
   where it records one, else the distribution's default — which the probe names beside the
   reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `suspend`,
   `resume`, `export`, `offboard`, `manifest capture --from`, `assistant`) refuse such a box and
-  say what will serve it instead, and the nightly dunning refuses the pause itself: the record
-  still follows the money (active → grace), and only the pause waits for the lease's own stage.
+  say what will serve it instead; in a rollout (`upgrade --all`, or several boxes named) it is
+  skipped with a line and the shops go on. The nightly dunning refuses the pause itself: the
+  record still follows the money (active → grace), and only the pause waits for the lease's own
+  stage. A lease issued to such a box carries no ladder (`--ladder on` is refused until the box's
+  nginx has an include for it); a reboot waits for the box's own home page, not for an ERP it
+  does not have; the agent on an offline box of this kind applies no bench release and is not
+  given the bench's upgrade script.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
 - **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.

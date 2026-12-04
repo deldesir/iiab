@@ -360,6 +360,78 @@ def test_the_probe_reads_the_content_root_the_box_itself_records(tmp_path):
     assert raw["content_root"] == "/library"               # the distribution's default, read or not
 
 
+def test_a_rollout_goes_on_without_a_box_that_has_no_bench(scratch, fake, bench_less, capsys, monkeypatch):
+    """Named alone, a box without a bench is refused; in a rollout it is skipped with a line and
+    the shops take the release."""
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    with pytest.raises(SystemExit, match="carries the distribution without a bench"):
+        cli.main(["upgrade", "box-004", "--now"])
+    _script_bench_run(fake, "shop.example.test", "bench-upgrade", "UPGRADE-OK 2026.10-r1")
+    assert cli.main(["upgrade", "box-002", "box-004", "--now"]) == 0
+    out = capsys.readouterr().out
+    assert "== box-004: skipped (no bench" in out and "UPGRADE-OK" in out and "post-upgrade check OK" in out
+    assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
+
+
+def test_a_reboot_waits_at_the_door_the_box_has(scratch, fake, bench_less, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    fake.hosts["school.example.test"]["run"]["systemd-run"] = (0, "")
+    fake.hosts["school.example.test"]["http"]["https://school.example.test/"] = "200"
+    assert cli.main(["reboot", "box-004", "--now"]) == 0
+    out = capsys.readouterr().out
+    assert "back after" in out and "post-reboot check OK" in out
+    polled = [c[1] for c in fake.calls if c[0] == "http_code" and "school" in c[1]]
+    assert "https://school.example.test/" in polled and not [u for u in polled if "/erp/" in u]
+
+
+def test_a_lease_for_a_box_without_a_bench_carries_no_ladder(lease_key, fake, bench_less, capsys, scratch):
+    fake.hosts["school.example.test"]["run"]["mv -f /etc/iiab/fleet-lease.pub.new"] = (0, "")
+    assert cli.main(["lease", "issue", "box-004"]) == 0
+    out = capsys.readouterr().out
+    assert "ladder off" in out                                           # a customer's box, and still off: nothing on it can hold a ladder yet
+    assert lease_key.stored("box-004")["lease"]["ladder"] is False
+    with pytest.raises(SystemExit, match="no include for the lease yet"):
+        cli.main(["lease", "issue", "box-004", "--ladder", "on"])
+
+
+def test_the_lease_advice_names_what_the_box_can_do(scratch, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    reading = {"lease": "notice 2026-12-30 -!absent ok", "target_names": []}
+    shop = checks.evaluate(_box(inv, "box-002"), dict(reading, platform="frappe"), inv, cat)
+    school = checks.evaluate(_box(inv, "box-004"), dict(reading, platform="iiab"), inv, cat)
+    assert any("run the erpnext role there" in x["message"] for x in shop["findings"])
+    assert not any("erpnext role" in x["message"] for x in school["findings"])
+    assert any("no include point for it yet" in x["message"] for x in school["findings"])
+
+
+def test_onboarding_a_box_without_a_bench_gives_no_erp_advice(scratch, fake, capsys):
+    fake.hosts["library.example.test"] = {"run": {}, "http": {}}
+    assert cli.main(["onboard", "--host", "library.example.test", "--business", "A library", "--alias", "library", "--platform", "iiab", "--services", "library"]) == 0
+    out = capsys.readouterr().out
+    assert "iiab_hostname: box-004" in out and "erpnext_business_name" not in out
+    box = _box(config.load_inventory(), "box-004")
+    assert box["platform"] == "iiab" and box["bench"] == "" and box["services"] == ["library"]
+    assert "platform: iiab" in (scratch / "fleet.yml").read_text()
+
+
+def test_the_agent_does_not_run_a_bench_upgrade_on_a_box_without_one(scratch, capsys, monkeypatch):
+    agent = _agent()
+    monkeypatch.setattr(agent, "post_json", lambda *a, **k: pytest.fail("the hub was asked for a bench manifest"))
+    assert agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"}) == 0
+    assert "no bench on this box" in capsys.readouterr().out
+
+
+def test_deploy_agent_leaves_the_bench_script_off_a_box_without_a_bench(scratch, fake, bench_less, monkeypatch, capsys):
+    import fleet_tool.deploy as deploy
+    monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
+    monkeypatch.setattr(deploy, "STATE", scratch / "state")             # deploy keeps its own copies of the names
+    (scratch / "fleet.conf").write_text("FLEET_PUBLIC_URL=https://hub.example.test\nFLEET_AGENT_SECRET=" + "a" * 64 + "\n")
+    fake.hosts["school.example.test"]["run"]["systemctl daemon-reload"] = (0, "reported: ok")
+    assert cli.main(["deploy-agent", "box-004"]) == 0
+    copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
+    assert "/usr/local/sbin/fleet-probe" in copied and "/etc/iiab/fleet-agent.conf" in copied and "/root/bench-upgrade.sh" not in copied
+
+
 def test_the_agent_reports_a_box_without_a_bench(scratch):
     agent = _agent()
     raw = agent.collect({"PLATFORM": "iiab", "UNITS": "no-such.service"})

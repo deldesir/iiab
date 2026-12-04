@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
+from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -42,7 +42,8 @@ def cmd_deploy_agent(a, inv):
     write_private(tmp, agent_conf_text(box))
     scp_to(box, SCRIPTS / "fleet-agent", "/usr/local/sbin/fleet-agent")
     scp_to(box, SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
-    scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
+    if is_frappe(box):
+        scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
     for u in ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer"):
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
