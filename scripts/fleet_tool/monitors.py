@@ -9,14 +9,38 @@ def monitor_name(box_id: str, alias: str | None, kind: str) -> str:
     return f"{box_id} {alias} {kind}" if alias and alias != box_id else f"{box_id} {kind}"
 
 
-def monitor_kind(name: str, box_id: str, alias: str | None = None) -> str | None:
-    """The kind a monitor named for this box is: what follows "<id> <alias> " (or "<id> " for a
-    monitor made before the box had an alias, or when the alias is the id). None for another
-    box's monitor. Kinds may hold a space ("ERP api", "fleet site")."""
+FIXED_KINDS = ("ERP api", "storefront", "fleet site", "check", "home")
+
+
+def catalog_kinds(catalog: dict) -> set[str]:
+    """Every kind the catalog can plan: the names of its monitor marks, and the fixed ones."""
+    kinds = set(FIXED_KINDS)
+    for row in (catalog.get("services") or {}).values():
+        for probe in row.get("probes") or []:
+            mark = probe.get("monitor")
+            if mark:
+                kinds.add(str(mark.get("name") or ""))
+    kinds.discard("")
+    return kinds
+
+
+def monitor_kind(name: str, box_id: str, alias: str | None = None, known: set[str] | None = None) -> str | None:
+    """The kind a monitor named for this box is, and None for anything else: another box's
+    monitor, or a monitor made by hand that the seed must leave alone. With the alias, the kind is
+    what follows "<id> <alias> "; failing that, a monitor made before the box had an alias (or
+    with another alias) ends in a known kind with at most one word between. `known` is what the
+    fleet can plan (catalog_kinds); without it only the fixed kinds are known."""
+    known = set(known) if known else set(FIXED_KINDS)
     if alias and alias != box_id and name.startswith(f"{box_id} {alias} "):
-        return name[len(box_id) + len(alias) + 2:] or None
-    if name.startswith(box_id + " "):
-        return name[len(box_id) + 1:] or None
+        rest = name[len(box_id) + len(alias) + 2:]
+        if rest in known:
+            return rest
+    if not name.startswith(box_id + " "):
+        return None
+    rest = name[len(box_id) + 1:]
+    for k in sorted(known, key=len, reverse=True):
+        if rest == k or (rest.endswith(" " + k) and " " not in rest[:-len(k) - 1]):
+            return k
     return None
 
 

@@ -511,10 +511,12 @@ def test_the_catalog_carries_the_distributions_apps_whole():
     for sid, row in content.items():
         assert row["kind"] == "box" and row.get("role") and row.get("switches") and row.get("probes") and "footprint_mb" in row and "data" in row, sid
         assert all(set(p) >= {"path", "expect", "critical"} for p in row["probes"]), sid
-        assert any(p.get("monitor", {}).get("name") for p in row["probes"]), sid          # each is watched minute by minute at one door
+        assert any(p.get("monitor", {}).get("name") for p in row["probes"]) or row["maturity"] == "on-request", sid   # each sold row is watched at one door
     assert {k: v["maturity"] for k, v in content.items() if k in ("library", "courses", "books")} == {"library": "ready", "courses": "ready", "books": "ready"}
     assert {rows["wiki"]["maturity"], rows["files"]["maturity"], rows["notebooks"]["maturity"]} == {"beta"} and rows["maps"]["maturity"] == "on-request"
     assert rows["wiki"]["db"] == ["iiab_mediawiki"] and rows["files"]["db"] == ["nextcloud"]
+    assert rows["notebooks"]["units"] == ["jupyterhub"] and "/opt/iiab/jupyterhub/etc/passwords.dbm" in rows["notebooks"]["data"]
+    assert rows["maps"]["probes"][0]["path"] == "/maps/maps-catalog-global-orig.json" and "osm-vector-maps" in rows["maps"]["notes"]
     assert rows["erp"]["probes"][0]["monitor"] == {"name": "ERP api", "keyword": "pong", "interval": 60, "group": "api"}
 
 
@@ -540,26 +542,36 @@ def test_the_monitors_of_a_box_without_a_bench_come_from_its_rows(scratch, bench
     inv, cat = config.load_inventory(), _real_catalog()
     school = dict(_box(inv, "box-004"), services=["library", "courses", "maps"])
     plan = planned_monitors(school, cat, inv)
-    assert [w["kind"] for w in plan] == ["home", "library", "courses", "maps"]
+    assert [w["kind"] for w in plan] == ["home", "library", "courses"]                # the maps row, on request, carries no monitor mark
     assert plan[0]["spec"]["url"] == "https://school.example.test/" and plan[0]["spec"]["maxredirects"] == 5
     assert plan[1]["spec"] == {"name": "box-004 school library", "url": "https://school.example.test/kiwix/", "interval": 120, "expiryNotification": True, "ignoreTls": False, "type": "http"}
     assert not any(w["kind"] in ("ERP api", "storefront") for w in plan)
     assert [w["kind"] for w in planned_monitors(dict(school, services=[]), cat, inv)] == ["home"]   # declares nothing: watched at its door, never as a shop
 
 
-def test_a_monitors_kind_is_read_off_its_name_whatever_the_alias():
-    from fleet_tool.monitors import monitor_kind, monitor_name
+def test_a_monitors_kind_is_read_off_its_name_only_when_the_fleet_knows_the_kind():
+    from fleet_tool.monitors import catalog_kinds, monitor_kind, monitor_name
+    known = catalog_kinds(_real_catalog())
+    assert {"ERP api", "storefront", "fleet site", "check", "home", "library", "courses", "books", "wiki", "files", "notebooks"} <= known and "maps" not in known
     assert monitor_name("box-002", "shop", "ERP api") == "box-002 shop ERP api" and monitor_name("box-002", "box-002", "check") == "box-002 check"
-    assert monitor_kind("box-002 shop ERP api", "box-002", "shop") == "ERP api" and monitor_kind("box-002 shop library", "box-002", "shop") == "library"
-    assert monitor_kind("box-002 ERP api", "box-002", "shop") == "ERP api"            # made before the alias: the id alone
+    assert monitor_kind("box-002 shop ERP api", "box-002", "shop", known) == "ERP api" and monitor_kind("box-002 shop library", "box-002", "shop", known) == "library"
+    assert monitor_kind("box-002 ERP api", "box-002", "shop", known) == "ERP api"            # made before the alias: the id alone
+    assert monitor_kind("box-002 oldshop ERP api", "box-002", "shop", known) == "ERP api"     # made under an alias since changed: one word between
     assert monitor_kind("box-002 check", "box-002") == "check" and monitor_kind("box-0021 check", "box-002") is None
-    assert monitor_kind("box-003 hotel fleet site", "box-002", "shop") is None
+    assert monitor_kind("box-003 hotel fleet site", "box-002", "shop", known) is None
+    assert monitor_kind("box-001 fleet site", "box-001", "fleet", known) == "fleet site"      # an alias that is the first word of a kind
+    assert monitor_kind("box-002 shop backups", "box-002", "shop", known) is None             # made by hand: not the seed's to prune
+    assert monitor_kind("box-002 shop some other thing", "box-002", "shop", known) is None
+    assert catalog_kinds({"services": {}}) == {"ERP api", "storefront", "fleet site", "check", "home"}
 
 
 def test_the_seed_reads_its_planning_from_the_tool():
     text = (config.SCRIPTS / "fleet-kuma-seed").read_text()
     assert "from fleet_tool.monitors import" in text and "planned_monitors(b, catalog, inv, fleet_public)" in text
+    assert "from fleet_tool.config import CATALOG" in text                                   # the file fleet check reads, found the same way
     assert 'ensure({"type": "keyword", "name": monitor_name(b["id"], alias, "ERP api")' not in text          # no second list of what a box is owed
+    assert "KUMA-SEED-FAILED no catalog" in text and "carries no monitor marks" in text and "args.prune = False" in text
+    assert "if plan or conn == \"offline\":" in text and "not pruned" in text                     # a plan that holds nothing prunes nothing
 
 
 def test_status_shows_the_platform_and_onboard_checks_the_services(scratch, fake, bench_less, capsys):

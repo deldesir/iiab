@@ -25,8 +25,10 @@ never printed). Then:
 Re-running adds what is missing and re-points a probe whose address moved in the inventory;
 --prune also deletes a box's monitors of kinds it no
 longer warrants (a box that lost a service, a hub that carries no shop). Exit 0 on success.
-  --rename OLD NEW [--alias A]: rename one box's monitors (and refresh its push token) and exit;
-  used by `fleet rename`.
+  --rename OLD NEW [--alias A] [--old-alias B]: rename one box's monitors (and refresh its push token)
+  and exit; used by `fleet rename`, which passes both aliases. The catalog is the tool's
+  (fleet_tool.config.CATALOG): the seed stops when it is missing, and prunes nothing on a catalog
+  that carries no monitor marks.
 """
 import json
 import os
@@ -44,10 +46,10 @@ import yaml
 for _p in (str(Path(__file__).resolve().parent), "/usr/local/lib", "/opt/iiab/iiab/scripts"):
     if _p not in sys.path:
         sys.path.append(_p)
-from fleet_tool.monitors import monitor_kind, monitor_name, planned_monitors  # noqa: E402
+from fleet_tool.config import CATALOG  # noqa: E402  the same file `fleet check` reads, found the same way
+from fleet_tool.monitors import catalog_kinds, monitor_kind, monitor_name, planned_monitors  # noqa: E402
 
 INVENTORY = Path("/etc/iiab/fleet.yml")
-CATALOG = Path(os.environ.get("FLEET_CATALOG") or ("/etc/iiab/fleet-catalog.yml" if Path("/etc/iiab/fleet-catalog.yml").exists() else "/opt/iiab/iiab/scripts/fleet-catalog.yml"))
 CONF = Path("/etc/iiab/fleet.conf")
 BACKUP_CONF = Path("/etc/iiab/fleet-backup.conf")
 BRIDGE_ENV = Path("/opt/iiab/email-bridge/.env")
@@ -190,7 +192,7 @@ def main() -> int:
         new_tok = __import__("hmac").new(push_token.encode(), f"box:{new}".encode(), __import__("hashlib").sha256).hexdigest()[:32]
         n = 0
         for m in list(state["monitors"].values()):
-            kind = monitor_kind(m.get("name", ""), old, args.old_alias)
+            kind = monitor_kind(m.get("name", ""), old, args.old_alias, catalog_kinds(yaml.safe_load(Path(CATALOG).read_text()) if Path(CATALOG).exists() else {}))
             if not kind:
                 continue
             m = dict(m)
@@ -265,12 +267,13 @@ def main() -> int:
     api_ids, site_ids = [], []
     fleet_public = (conf.get("FLEET_PUBLIC_URL") or "").rstrip("/")
 
-    def prune(box_id: str, keep: set[str]) -> None:
-        """Delete this box's monitors whose kind is not wanted any more (only with --prune)."""
+    def prune(box_id: str, keep: set[str], alias: str, known: set[str]) -> None:
+        """Delete this box's monitors whose kind is not wanted any more (only with --prune). A
+        monitor whose name ends in no kind the fleet knows was made by hand: left alone."""
         if not args.prune:
             return
         for m in list(state["monitors"].values()):
-            kind = monitor_kind(m.get("name", ""), box_id, alias)
+            kind = monitor_kind(m.get("name", ""), box_id, alias, known)
             if kind and kind not in keep:
                 r = sio.call("deleteMonitor", m["id"], timeout=30)
                 print(("monitor deleted: " if r.get("ok") else "monitor delete FAILED: ") + m["name"])
@@ -303,7 +306,17 @@ def main() -> int:
 
     import hmac, hashlib
     wanted = set(args.boxes.split(",")) if args.boxes else None
-    catalog = yaml.safe_load(CATALOG.read_text()) if CATALOG.exists() else {"services": {}}
+    if not Path(CATALOG).exists():
+        sio.disconnect()
+        print(f"KUMA-SEED-FAILED no catalog at {CATALOG}: a box's monitors are planned from it, and nothing is seeded or pruned without it", file=sys.stderr)
+        return 2
+    catalog = yaml.safe_load(Path(CATALOG).read_text()) or {"services": {}}
+    known = catalog_kinds(catalog)
+    if known == set(("ERP api", "storefront", "fleet site", "check", "home")):
+        # a catalog without a single monitor mark predates this seed (a snapshot restored into /etc/iiab):
+        # it would plan nothing for every box, and pruning on that plan would delete every shop's monitors
+        print(f"the catalog at {CATALOG} carries no monitor marks (it predates this seed): refresh it, or remove it so the repository's is read; nothing is pruned", file=sys.stderr)
+        args.prune = False
     for b in sorted(inv["boxes"], key=lambda b: (b.get("canary_rank", 99), b["id"])):
         if wanted and b["id"] not in wanted:
             continue
@@ -311,14 +324,19 @@ def main() -> int:
         # what this box is owed, from the services it carries and the catalog's monitor marks
         # (offline boxes are never polled; their push monitor below carries them)
         keep = {"check"}
-        for want in planned_monitors(b, catalog, inv, fleet_public):
+        plan = planned_monitors(b, catalog, inv, fleet_public)
+        for want in plan:
             keep.add(want["kind"])
             mid = ensure(want["spec"], legacy=want.get("legacy"))
             if mid and want.get("group") == "api":
                 api_ids.append(mid)
             elif mid and want.get("group") == "site":
                 site_ids.append(mid)
-        prune(b["id"], keep)
+        conn = b.get("connectivity") or inv.get("defaults", {}).get("connectivity") or "public"
+        if plan or conn == "offline":
+            prune(b["id"], keep, alias, known)
+        elif args.prune:
+            print(f"nothing planned for {b['id']}: its monitors are left as they are (not pruned)")
         if not args.no_push_monitors:
             # per-box push monitor: `fleet check` (or fleet-agent) feeds it; down = CRIT or STALE
             tok = hmac.new(push_token.encode(), f"box:{b['id']}".encode(), hashlib.sha256).hexdigest()[:32]
