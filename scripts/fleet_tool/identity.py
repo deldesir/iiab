@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from .config import ALIAS_RE, ID_RE, PUSH_CONF, SCRIPTS, STATE, VARS_DIR, label, load_inventory, log_action, read_conf, save_inventory, select_boxes
+from .config import ALIAS_RE, ID_RE, PUSH_CONF, SCRIPTS, STATE, VARS_DIR, label, load_catalog, load_inventory, log_action, read_conf, save_inventory, select_boxes
 from .deploy import cmd_vars
 from .site import load_push_conf, push, site_call
 from .transport import run_local, run_on
@@ -61,6 +61,9 @@ def cmd_onboard(a, inv):
         box["platform"] = a.platform
     if a.services:
         box["services"] = [x.strip() for x in a.services.split(",") if x.strip()]
+        unknown = [s for s in box["services"] if s not in (load_catalog().get("services") or {})]
+        if unknown:
+            sys.exit(f"fleet: not in the catalog: {', '.join(unknown)} (nothing is offered that is not in it; see fleet-catalog.yml)")
     if a.timezone:
         box["timezone"] = a.timezone
     if a.window:
@@ -136,7 +139,7 @@ def cmd_rename(a, inv):
     print(f"fleet site: {msg if ok else 'FAILED: ' + str(msg)}")
     push(inv, quiet=True)
     # 4. monitors: names carry id + alias; the per-box push token derives from the id
-    kuma_rc, out, err = run_local([str(kuma_seed_path()), "--rename", old, new, "--alias", alias])
+    kuma_rc, out, err = run_local([str(kuma_seed_path()), "--rename", old, new, "--alias", alias, "--old-alias", old_alias])
     print("monitors: " + ("; ".join(l for l in out.splitlines() if l.startswith(("monitor", "KUMA"))) or err.strip()[-300:]))
     log_action(f"rename {old} ({old_alias}) -> {new} ({alias}) site={'ok' if ok else 'failed'} kuma_rc={kuma_rc}")
     print(f"{old} ({old_alias}) is now {new} ({alias})")

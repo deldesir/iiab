@@ -27,8 +27,16 @@ and contacts live in the hub's private inventory, never in this repository.
   reporting allowance. Only CRIT/STALE trip the monitors; `fleet check` exits 0 when it ran
   (a finding is not a failed run) and 1 on CRIT/STALE only with `--strict`.
 - **Catalog** (`scripts/fleet-catalog.yml`): services a box or the hub provides, with
-  probes, units, maturity (ready / on-request / candidate) and a billing item. A box lists
-  its `services`; probes derive from them. Mirrored into the fleet site as Fleet Service.
+  probes, units, maturity (ready / beta / on-request / candidate) and a billing item. A box lists
+  its `services`; probes derive from them, and a probe the catalog marks `monitor:` is also a
+  minute-level monitor (`fleet-kuma-seed` plans a box's monitors from the catalog through
+  `fleet_tool/monitors.py`, so the catalog is the one list of what a box is watched for). The
+  distribution's own apps are rows too — `library`, `courses`, `books`, `maps`, `wiki`, `files`,
+  `notebooks` — each with the role and switches `fleet apps` uses, the `data` paths a backup
+  copies (and `db`, the databases dumped beside them), the `content` it serves and never backs
+  up, and `CONTENT-DELIVERY` as its billing item: a content row is priced by its delivery, not by
+  the month. `fleet onboard --services` refuses an id that is not in the catalog. Mirrored into
+  the fleet site as Fleet Service.
 - **Connectivity** per box: `public` (probed over https), `tailnet` (probed over http on
   the tailnet address, no TLS/domain checks), `offline` (never polled: `fleet deploy-agent
   <id>` installs `fleet-agent`, which reports hourly to the fleet site, feeds the box's
@@ -389,18 +397,17 @@ blueprint's pilot, not yet an offer; it joins the VPN at install and is managed 
 
 ### A box that carries the distribution without a bench
 
-`fleet onboard … --platform iiab`, and the record carries it from then on (`fleet list`, the
-push payload, the Managed Box, every check). What serves such a box the day it joins: the
+`fleet onboard … --platform iiab --services library,courses`, and the record carries it from then
+on (`fleet list`, `fleet status`, the push payload, the Managed Box, every check). Its monitors are
+its home page and one per service it carries, from the catalog; a record that declares no services
+is watched at its home page alone. What serves such a box the day it joins: the
 nightly check (disk, memory, failed units, the units of the services it carries, its own HTTP
 probes, the certificate and the domain, the reboot and kernel lines, the root keys, its lease
 reading, the distribution's release and its content partition), its digest line, its monitors,
 `fleet runrole`, `fleet reboot`, `fleet keys`, `fleet vars`, `fleet hostname`, and its record on
 the fleet site. What is not built yet, and refuses rather than pretending: a backup shape of its
 own (the check says so in one INFO line instead of a false CRIT), the pause and the export, and
-a release that means the distribution rather than a bench manifest. Its monitors are what its
-services declare, so a box of this kind should carry its `services` list from the day it joins: a
-record that declares none is seeded as a classic shop box (two monitors it cannot answer). An
-offline box of this kind
+a release that means the distribution rather than a bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 

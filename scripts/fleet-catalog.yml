@@ -6,12 +6,24 @@
 #            hub        hosted on the hub for the customer (multi-tenant services)
 # maturity:  ready      forked under the fleet owner, builds on the fleet's develop heads,
 #                       has a smoke check and a backup/restore story
+#            beta       installs and answers its probe; owes a backup story before it is sold
+#                       (offered case by case, like on-request)
 #            on-request exists in the stack, offered case by case, not yet packaged
 #            candidate  upstream app identified, not forked or tested on the fleet heads
 # probes:    HTTP paths on the box (public: https://<host><path>; tailnet: http://<ip><path>)
 #            critical: true  -> a failure is CRIT (service down); false -> WARN
+#            monitor: {name, keyword?, interval?, group?}  -> the probe is also a minute-level monitor
+#                       in Uptime Kuma, named "<id> <alias> <name>" (fleet-kuma-seed); a probe
+#                       without `monitor` is the nightly check's alone
 # units:     systemd units that must be active (box kind: on the box; hub kind: on the hub or observer that carries it)
 # hub_probes: URLs curled on the box that carries a hub-kind service (loopback listeners)
+# role / switches: how `fleet apps` switches a service on a box: the install repository's role, and the
+#            *_install / *_enabled variables it reads from the box's local_vars.yml
+# data:      the paths that hold what the service's people made (settings, accounts, work): what a backup
+#            copies and a restore puts back; db: the MariaDB databases dumped beside them
+# content:   the bulk a service serves and can be downloaded again (library files, courses, tiles): counted
+#            for room, never backed up
+# footprint_mb: room the service itself takes on the disk, apart from its content (estimates are marked)
 version: 1
 services:
   erp:
@@ -20,7 +32,7 @@ services:
     maturity: ready
     apps: [frappe, erpnext]
     probes:
-      - { path: /erp/api/method/ping, expect: 200, critical: true }
+      - { path: /erp/api/method/ping, expect: 200, critical: true, monitor: { name: ERP api, keyword: pong, interval: 60, group: api } }
       - { path: /erp/login, expect: 200, critical: true }
     billing_item: FLEET-BOX
   pos:
@@ -37,7 +49,7 @@ services:
     maturity: ready
     apps: [builder, webshop, payments]
     probes:
-      - { path: /, expect: 200, critical: false }
+      - { path: /, expect: 200, critical: false, monitor: { name: storefront, interval: 120 } }
   hr:
     title: HR and payroll (Frappe HR)
     kind: box
@@ -184,3 +196,105 @@ services:
       inventory, so the nightly check must read what it changed before the row is offered as ready. Who
       gets it: the shop's own IT person on a machine the hub cannot reach, or a customer who asks and
       accepts those conditions; nobody by default.
+  # ---- the distribution's own apps: a box without a bench carries these (D-034, D-036) ----
+  # The first set: four to ready (read-mostly, their data on disk, cheap to probe), three at beta
+  # (each keeps accounts or a database and owes a backup story before it is sold). A content row's
+  # billing item is its delivery, not a monthly price. Footprints are estimates until measured on a box.
+  library:
+    title: "Library reader (Kiwix: the offline Wikipedia and the library files)"
+    kind: box
+    maturity: ready
+    role: kiwix
+    switches: {kiwix_install: True, kiwix_enabled: True}
+    units: [kiwix-serve]
+    probes:
+      - { path: /kiwix/, expect: 200, critical: true, monitor: { name: library } }
+    data: [/library/zims/library.xml]
+    content: [/library/zims]
+    footprint_mb: 60   # estimate: the reader itself; the library files are content
+    billing_item: CONTENT-DELIVERY
+  courses:
+    title: Courses (Kolibri)
+    kind: box
+    maturity: ready
+    role: kolibri
+    switches: {kolibri_install: True, kolibri_enabled: True}
+    units: [kolibri]
+    probes:
+      - { path: /kolibri/, expect: 200, critical: true, monitor: { name: courses } }
+    data: [/library/kolibri/db.sqlite3, /library/kolibri/options.ini]
+    content: [/library/kolibri/content]
+    footprint_mb: 600   # estimate
+    billing_item: CONTENT-DELIVERY
+  books:
+    title: Book library (Calibre-Web)
+    kind: box
+    maturity: ready
+    role: calibre-web
+    switches: {calibreweb_install: True, calibreweb_enabled: True}
+    units: [calibre-web]
+    probes:
+      - { path: /books/, expect: 200, critical: true, monitor: { name: books } }
+    data: [/library/calibre-web/config, /library/calibre-web/metadata.db]
+    content: [/library/calibre-web]
+    footprint_mb: 300   # estimate
+    billing_item: CONTENT-DELIVERY
+  maps:
+    title: Offline maps (OpenStreetMap vector tiles, with the regions a box carries)
+    kind: box
+    maturity: on-request
+    role: maps
+    switches: {maps_install: True, maps_enabled: True}
+    units: []
+    probes:
+      - { path: /maps/maps-catalog-global-orig.json, expect: 200, critical: false }   # a file only the maps role writes: /maps/ alone also answers from the older viewer
+    data: []
+    content: [/library/www/maps, /library/maps]
+    footprint_mb: 200   # estimate: the viewer and the world map; a full-quality region is content
+    billing_item: CONTENT-DELIVERY
+    notes: >-
+      on a customer's request only, never switched on by default: the default world map is half
+      satellite, and the satellite layer's licence is non-commercial (50-plans/maps-on-the-box.md).
+      The older osm-vector-maps role, on by default, writes the same maps-nginx.conf: switching this
+      row off removes the file the default viewer uses too
+  wiki:
+    title: Wiki (MediaWiki)
+    kind: box
+    maturity: beta
+    role: mediawiki
+    switches: {mediawiki_install: True, mediawiki_enabled: True}
+    units: [mariadb]
+    probes:
+      - { path: /wiki, expect: 200, critical: true, monitor: { name: wiki } }
+    data: [/library/www/html/w/images, /library/www/html/w/LocalSettings.php]
+    db: [iiab_mediawiki]
+    footprint_mb: 400   # estimate
+    billing_item: CONTENT-DELIVERY
+  files:
+    title: Files (Nextcloud)
+    kind: box
+    maturity: beta
+    role: nextcloud
+    switches: {nextcloud_install: True, nextcloud_enabled: True}
+    units: [mariadb]
+    probes:
+      - { path: /nextcloud/, expect: 200, critical: true, monitor: { name: files } }
+    data: [/library/www/nextcloud/data, /library/www/nextcloud/config]
+    db: [nextcloud]
+    footprint_mb: 700   # estimate
+    billing_item: CONTENT-DELIVERY
+  notebooks:
+    title: Notebooks (JupyterHub)
+    kind: box
+    maturity: beta
+    role: jupyterhub
+    switches: {jupyterhub_install: True, jupyterhub_enabled: True}
+    units: [jupyterhub]   # the hub spawns its own proxy; there is no unit for it
+    probes:
+      - { path: /jupyterhub/, expect: 200, critical: true, monitor: { name: notebooks } }
+    data: [/opt/iiab/jupyterhub/jupyterhub.sqlite, /opt/iiab/jupyterhub/etc/passwords.dbm]   # the hub's state and every user's password
+    footprint_mb: 1200   # estimate
+    billing_item: CONTENT-DELIVERY
+    notes: >-
+      the notebooks themselves live where the spawner puts each user (systemd dynamic users, under
+      /var/lib): to be confirmed on a box and added to data before this row is sold

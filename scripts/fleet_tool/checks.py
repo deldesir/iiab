@@ -178,6 +178,8 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
         f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh"))
     if raw.get("bench_unreadable"):
         f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
+    if box["mode"] == "push" and raw.get("checked_at") and not raw.get("platform") and not is_frappe(box):
+        f("WARN", "agent", "the agent on this box predates its platform and reports as a bench: fleet deploy-agent " + box["id"])
     if raw.get("stale_h") is not None:
         sla = float(box.get("heartbeat_sla_hours") or 30)
         if raw["stale_h"] >= 2 * sla:
@@ -627,12 +629,12 @@ def digest_via_observer(inv: dict, text: str) -> bool:
 def cmd_status(a, inv):
     checks = latest_checks(inv)
     print(f"release: {inv.get('current_release') or 'none'}   inventory: {INVENTORY}   catalog: {CATALOG}")
-    print(f"{'id':<8} {'alias':<17} {'host':<22} {'role':<9} {'conn':<8} {'status':<10} {'check':<6} {'when':<17} findings")
+    print(f"{'id':<8} {'alias':<17} {'host':<22} {'role':<9} {'platform':<8} {'conn':<8} {'status':<10} {'check':<6} {'when':<17} findings")
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
         c = checks.get(b["id"], {})
         when = c.get("checked_at", "-")[:16].replace("T", " ")
         fx = "; ".join(f"{x['level']} {x['message']}" for x in c.get("findings", []) if x["level"] != "INFO") or "-"
-        print(f"{b['id']:<8} {b['alias']:<17} {b['host']:<22} {b['role']:<9} {b['connectivity']:<8} {b['status']:<10} {state(c.get('status', '-'), 6)} {when:<17} {fx}")
+        print(f"{b['id']:<8} {b['alias']:<17} {b['host']:<22} {b['role']:<9} {b.get('platform', 'frappe'):<8} {b['connectivity']:<8} {b['status']:<10} {state(c.get('status', '-'), 6)} {when:<17} {fx}")
     return 0
 
 
