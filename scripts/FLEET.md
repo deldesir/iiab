@@ -417,12 +417,16 @@ even that one is old. Restore: stop the services the rows name, `tar -xzpf box-d
 stages: the agent writes its file at `/etc/nginx/conf.d/fleet-lease.conf`, which the
 distribution's `server.conf` reads at server level, so no role has to include it. `notice` puts
 the bar on every page the box's nginx serves itself (the home page; a page an app serves
-compressed through its proxy cannot carry it); `restricted` pauses the institution's half — the
-admin console, the uploads, the facility, device and coach pages, the file store's settings, the
-notebooks' admin — behind a page that leads back to the reading, which goes on; `readonly` refuses
-the writes — uploads, new accounts, saved progress, wiki edits, files, notebooks — while signing in
-to read still works. The reading is never stopped by the clock; the day code lifts a stage for the
-day as on a shop; the check says what is enforced. Its pause on demand (`fleet suspend`, and the nightly dunning past
+compressed through its proxy cannot carry it, and the file store's own page policy keeps the bar
+from being dismissed there); `restricted` pauses the institution's half — the admin console, the
+USB upload form, the facility, device and coach pages, the file store's settings, the notebooks'
+admin — behind a page that leads back to the reading, which goes on (the USB library itself stays
+readable); `readonly` refuses the writes — uploads, new accounts, saved progress, wiki edits,
+files and their folders, notebook saves — while every sign-in still works, since reading behind a
+login is still reading. The refused request is answered from a named location with its own type,
+so nothing else the box serves changes type; a text nginx will not take is never left on disk,
+and the stage before stays. The reading is never stopped by the clock; the day code lifts a lease's
+stage for the day as on a shop, never a pause the hub asked for; the check says what is enforced. Its pause on demand (`fleet suspend`, and the nightly dunning past
 the grace) is the same restricted stage, applied at once by the box's own agent and held until
 `fleet resume` lifts it, whatever the lease's own date says: the management off, the reading on, the
 bar saying it is at the provider's request. `fleet export` and `fleet offboard` hand over the agent's

@@ -169,7 +169,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "release_current": inv.get("current_release") or ""}
     res.update({k: v for k, v in raw.items() if k != "findings"})
     suspended = box["status"] == "suspended"
-    judge_lease(raw, f)
+    judge_lease(dict(raw, id=box["id"]), f, suspended)
     judge_root_keys(box, raw, inv, f)
     mine = owner_keys_held(box, raw, inv)
     if mine is not None:
@@ -317,15 +317,24 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     return res
 
 
-def judge_lease(raw: dict, f) -> None:
+def judge_lease(raw: dict, f, suspended: bool = False) -> None:
     """The box's own reading of its lease (the probe prints `lease=<state> <expires> <enforced> <clock>`
-    from the agent's state file); a box without one says nothing."""
+    from the agent's state file); a box without one says nothing. `suspended` is the inventory's
+    word: a stage held on a box the hub paused is said as that, and one held on a box nobody paused
+    is a warning."""
     parts = (raw.get("lease") or "").split()
-    if not parts or parts[0] in ("unleased", "?"):
+    if not parts or parts[0] == "?":
         return
     state, expires = parts[0], parts[1] if len(parts) > 1 else "?"
     enforced, clock = (parts[2] if len(parts) > 2 else "-"), (parts[3] if len(parts) > 3 else "ok")
     enforced, _, lagging = enforced.partition("!")      # "!nginx": the agent wrote its include and nginx did not take it
+    held_beyond = enforced in ("restricted", "readonly") and state in ("unleased", "valid", "notice")
+    if held_beyond and suspended:
+        f("INFO", "lease", "paused at the hub's request: " + ("the box's management paused, the reading continues" if (raw.get("platform") or "frappe") != "frappe" else "the desk and the storefront paused"))
+    elif held_beyond:
+        f("WARN", "lease", f"the box holds the {enforced} stage while its lease is {state} and the fleet has not paused it: fleet resume {raw.get('id') or ''} lifts a pause nobody lifted".rstrip())
+    if state == "unleased":
+        return
     if state == "notice":
         try:
             left = f" ({(dt.date.fromisoformat(expires) - dt.date.today()).days} d)"

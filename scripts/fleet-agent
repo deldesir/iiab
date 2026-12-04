@@ -27,6 +27,9 @@
 
 Config: /etc/iiab/fleet-agent.conf (FLEET_BOX_ID, FLEET_HUB_URL, FLEET_AGENT_TOKEN, KUMA_PUSH_URL,
 SITE, BENCH, MAINTENANCE_WINDOW, FREEZE_WINDOWS, TIMEZONE). Stdlib only. Runs as root. Never prints the token.
+On a box without a bench the lease's file is /etc/nginx/conf.d/fleet-lease.conf, which the
+distribution's server.conf reads at server level, and the stages take their second meaning.
+
 The metrics come from fleet-probe, installed beside this script: the same file the hub sends over
 ssh to the boxes it can reach, so a report and a pull check measure the same things the same way.
 
@@ -84,8 +87,13 @@ PAUSED_PATHS = r"^/erp/(app($|/)|$|shop|products|item/|category/|categories|coll
 # and the reading goes on; `readonly` refuses the writes — uploads, new accounts, saved progress,
 # wiki edits, files, notebooks — while signing in to read still works.
 STAFF_PATHS_IIAB = r"^/"
-PAUSED_PATHS_IIAB = r"^/(admin|usb|awstats|munin|kolibri/[a-z-]+/(facility|device|coach)|nextcloud/settings|jupyterhub/hub/admin)($|[/?#])"
-WRITE_PATHS_IIAB = r"^(POST|PUT|PATCH|DELETE) /(usb|kolibri/api/(?!auth/session)|nextcloud/|wiki/|w/|books/|jupyterhub/hub/api)"
+# /usb is the reading of the USB library; the upload form posts to /upload2usb/, which is paused.
+PAUSED_PATHS_IIAB = r"^/(admin|upload2usb|awstats|munin|kolibri/[a-z-]+/(facility|device|coach)|nextcloud/settings|jupyterhub/hub/admin)($|[/?#])"
+# Writes, with every sign-in left alone (reading behind a login is still reading): Kolibri's session,
+# Nextcloud's login, Calibre-Web's login, MediaWiki's login form. WebDAV's own writing methods too.
+WRITE_PATHS_IIAB = (r"^(POST|PUT|PATCH|DELETE|MKCOL|MOVE|COPY|PROPPATCH|LOCK|UNLOCK) /("
+                    r"upload2usb/|kolibri/api/(?!auth/session)|nextcloud/(?!(index\.php/)?login)|w/index\.php(?!\?.*UserLogin)|w/api\.php"
+                    r"|books/(?!login)|jupyterhub/user/[^/]+/api/contents|jupyterhub/hub/api)")
 WRITE_PATHS = (r"^(POST|PUT|PATCH|DELETE) /erp/(api/resource/|api/v2/document/|api/method/("
                r"frappe\.desk\.form\.save\.savedocs|frappe\.client\.(insert|insert_many|save|submit|cancel|delete|set_value|rename_doc|bulk_update)"
                r"|frappe\.desk\.doctype\.bulk_update\.|frappe\.model\.workflow\.apply_workflow|frappe\.desk\.form\.utils\.|frappe\.desk\.reportview\.delete_items"
@@ -104,6 +112,25 @@ PAGE_STYLE = ("body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Rob
 SUSPEND_MARK = STATE / "suspended.json"        # the hub's pause on demand (fleet suspend), on a box without a bench
 
 
+def nginx_pending() -> bool:
+    try:
+        return json.loads((STATE / "lease-state.json").read_text()).get("nginx") == "pending"
+    except (OSError, ValueError):
+        return False
+
+
+def enforced_now() -> str:
+    """What the agent's state file says nginx holds now: the stage, or "" — and "" too when nginx
+    did not take the last change, since the pages then show the stage before."""
+    try:
+        st = json.loads((STATE / "lease-state.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if st.get("nginx") in ("pending", "absent"):
+        return ""
+    return st.get("enforced") or ""
+
+
 def suspended() -> dict | None:
     """The pause the hub asked for, or None: {"reason", "since"}. Read by the lease run, which
     then enforces the restricted stage whatever the lease's own date says."""
@@ -120,6 +147,8 @@ def box_platform(c: dict) -> str:
     p = (c.get("PLATFORM") or "").strip().lower()
     if p in ("frappe", "iiab"):
         return p
+    if nginx_includes("frappe"):                 # a shop's site file includes the agent's file: a bench, wherever it is
+        return "frappe"
     bench = Path(c.get("BENCH") or "/home/frappe/frappe-bench")
     return "iiab" if IIAB_ENV_FILE.exists() and not bench.exists() else "frappe"
 
@@ -147,6 +176,13 @@ def lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
     from the lease: the bar on every staff page, and the paused page's two paragraphs. On a box
     without a bench the stages mean the second ladder, and say so; a pause the provider asked for
     (st["suspended"]) says that instead of a date the lease ran out."""
+    t = _lease_texts(stage, st, platform)
+    for k in ("fr", "en"):
+        t[k] = nginx_text(html.unescape(t[k]))         # safe inside nginx's single quotes and as HTML, whatever the sentence holds
+    return t
+
+
+def _lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
     if stage == "restricted" and st.get("suspended") and platform == "iiab":
         since = dt.date.fromisoformat(st["suspended"]["since"])
         contact, provider = nginx_text(st.get("contact") or ""), nginx_text(st.get("provider") or "")
@@ -237,7 +273,8 @@ def readonly_answer(st: dict, platform: str = "frappe") -> str:
     t = lease_texts("readonly", st, platform)
     text = html.unescape(f"{t['fr']} {t['contact_fr']} / {t['en']} {t['contact_en']}")
     if platform == "iiab":
-        return nginx_text(text).replace("'", "&#39;")
+        return nginx_text(text).replace("'", "\u2019").replace("&#x27;", "\u2019")
+    text = text.replace("$", "&#36;")             # nginx reads a dollar inside its quotes as a variable
     return nginx_json({"exc_type": "ValidationError", "exception": text,
                        "_server_messages": json.dumps([json.dumps({"message": text, "title": "Lecture seule / Read-only", "indicator": "red"})])})
 
@@ -252,18 +289,34 @@ def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe")
     nothing is enforced."""
     if not stage:
         return ""
-    staff, paused, writes = (STAFF_PATHS_IIAB, PAUSED_PATHS_IIAB, WRITE_PATHS_IIAB) if platform == "iiab" else (STAFF_PATHS, PAUSED_PATHS, WRITE_PATHS)
-    body_type = ("text/plain;charset=utf-8" if platform == "iiab" else "application/json") if stage == "readonly" else "text/html"
-    lines = [f"# written by fleet-agent lease: stage {stage} (lease expires {st.get('expires') or '-'}, checked {today}). Rewritten daily; empty once a valid lease arrives.",
-             f"default_type {body_type};",
+    head = f"# written by fleet-agent lease: stage {stage} (lease expires {st.get('expires') or '-'}, checked {today}). Rewritten daily; empty once a valid lease arrives."
+    if platform == "iiab":
+        # Server level, in the distribution's own server block: the bar on every page nginx serves
+        # itself; a refused request answered 503 from a named location that carries its own type, so
+        # nothing the box serves changes type. `if … return` runs before any location is chosen.
+        lines = [head, "set $fleet_lease_bar '';",
+                 f'if ($request_uri ~ "{STAFF_PATHS_IIAB}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
+                 "sub_filter '</body>' '$fleet_lease_bar</body>';"]
+        if stage == "restricted":
+            lines += ["error_page 503 @fleet_lease_paused;",
+                      f"location @fleet_lease_paused {{ default_type text/html; return 503 '{paused_page(st, platform)}'; }}",
+                      f'if ($request_uri ~ "{PAUSED_PATHS_IIAB}") {{ return 503; }}']
+        if stage == "readonly":
+            lines += ["error_page 503 @fleet_lease_readonly;",
+                      f"location @fleet_lease_readonly {{ default_type text/plain; charset utf-8; return 503 '{readonly_answer(st, platform)}'; }}",
+                      'set $fleet_lease_write "$request_method $request_uri";',
+                      f'if ($fleet_lease_write ~ "{WRITE_PATHS_IIAB}") {{ return 503; }}']
+        return "\n".join(lines) + "\n"
+    lines = [head,
+             "default_type application/json;" if stage == "readonly" else "default_type text/html;",
              "set $fleet_lease_bar '';",
-             f'if ($request_uri ~ "{staff}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
+             f'if ($request_uri ~ "{STAFF_PATHS}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today)}\'; }}',
              "sub_filter '</body>' '$fleet_lease_bar</body>';"]
     if stage == "restricted":
-        lines.append(f'if ($request_uri ~ "{paused}") {{ return 503 \'{paused_page(st, platform)}\'; }}')
+        lines.append(f'if ($request_uri ~ "{PAUSED_PATHS}") {{ return 503 \'{paused_page(st)}\'; }}')
     if stage == "readonly":
         lines.append('set $fleet_lease_write "$request_method $request_uri";')
-        lines.append(f'if ($fleet_lease_write ~ "{writes}") {{ return 503 \'{readonly_answer(st, platform)}\'; }}')
+        lines.append(f'if ($fleet_lease_write ~ "{WRITE_PATHS}") {{ return 503 \'{readonly_answer(st)}\'; }}')
     return "\n".join(lines) + "\n"
 
 
@@ -633,6 +686,7 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
         notes.append("maintenance mode off")
     served = "ok"
     if text != current_nginx(platform) or retry:
+        before = current_nginx(platform)
         put(lease_nginx_path(platform), text)
         words = ({"notice": "renewal notice shown on the box's pages", "restricted": "the box's management paused (console, uploads, accounts), the reading continues",
                   "readonly": "read-only: uploads, accounts and progress refused, the reading continues"} if platform == "iiab"
@@ -646,7 +700,9 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
             notes.append(what + " (written; this box's nginx does not read the lease include, so its pages do not change)")
             return "; ".join(notes), new, "absent"
         served = "ok" if nginx_reload() else "pending"
-        notes.append(what if served == "ok" else what + " (written, but nginx did not take it: the pages are still the stage before; tried again on the next run)")
+        if served != "ok":
+            put(lease_nginx_path(platform), before)   # never a file nginx refused left where its next start would read it
+        notes.append(what if served == "ok" else what + " (nginx did not take it: the pages are still the stage before, and that text is kept; tried again on the next run)")
     return "; ".join(notes), new, served
 
 
@@ -713,7 +769,9 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     st["platform"] = platform
     forced = suspended() if platform == "iiab" else None
     if forced:
-        want = "restricted"                       # the hub's pause on demand: the restricted stage, until the hub lifts it
+        # the hub's pause on demand: at least the restricted stage, until the hub lifts it; a box already
+        # read-only past its grace stays read-only, and the day code does not lift what the hub asked for
+        want = "readonly" if st["ladder"] and st["state"] == "readonly" else "restricted"
         st["suspended"] = forced
     text = render_nginx(want, st, today, platform) if want else ""
     retry = prev.get("nginx") == "pending"
@@ -766,7 +824,10 @@ def unlock(c: dict, code: str) -> int:
         if hmac.compare_digest(daycode(secret, box, day), given):
             STATE.mkdir(parents=True, exist_ok=True)
             put(STATE / "lease-unlock", today.isoformat() + "\n")
-            print(f"fleet-agent: code accepted for {box}; the ladder is lifted until tomorrow's run")
+            if suspended() and box_platform(c) == "iiab":
+                print(f"fleet-agent: code accepted for {box}; the lease's ladder is lifted until tomorrow's run, and the hub's own pause stays (only fleet resume lifts it)")
+            else:
+                print(f"fleet-agent: code accepted for {box}; the ladder is lifted until tomorrow's run")
             return lease(c, today)
     print("fleet-agent: code refused (not this box's code for today)")
     return 1
@@ -809,14 +870,19 @@ def main() -> int:
         if len(argv) == 3 and argv[1] == "--apply":
             return apply_line(c, sys.stdin.read() if argv[2] == "-" else argv[2])
         if len(argv) == 3 and argv[1] == "--suspend":
+            if box_platform(c) != "iiab":
+                print("this box carries a bench: its pause is the bench's maintenance mode (fleet suspend from the hub), not the lease's stage")
+                return 2
             STATE.mkdir(parents=True, exist_ok=True)
             put(SUSPEND_MARK, json.dumps({"reason": argv[2][:200], "since": dt.date.today().isoformat()}))
             print(f"paused at the hub's request ({argv[2][:80]}): the restricted stage, until the hub lifts it")
-            return lease(c)
+            lease(c)
+            return 0 if enforced_now() in ("restricted", "readonly") else 1
         if len(argv) == 2 and argv[1] == "--resume":
             SUSPEND_MARK.unlink(missing_ok=True)
             print("the hub's pause lifted: the lease's own stage applies")
-            return lease(c)
+            lease(c)
+            return 1 if nginx_pending() else 0        # the pages still show the pause: the hub must not record it lifted
         if len(argv) != 1:
             print(__doc__)
             return 2

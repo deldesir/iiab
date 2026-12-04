@@ -55,8 +55,12 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
         # no bench: the pause is the lease's restricted stage, applied at once by the box's own agent
         # and held until the hub lifts it — the management off, the reading on
         rc, out = run_on(box, f"/usr/local/sbin/fleet-agent lease --suspend {shlex.quote(reason or cause or 'operator')}", timeout=120)
+        if rc == 127:
+            return False, "the agent is not on this box: fleet lease deploy " + box["id"]
         if rc != 0:
-            return False, ("the agent is not on this box: fleet lease deploy " + box["id"]) if rc == 127 else out[-300:]
+            # the agent wrote the pause and nginx did not take it (or nothing on the box reads the file):
+            # the pages are unchanged, so the record is not changed either
+            return False, "the pause did not take on the box: " + (out.strip().splitlines() or ["the agent said nothing"])[-1][-220:]
         set_status(inv, box, "suspended")
         set_field(inv, box, "suspended_for", cause)
         log_action(f"suspend {box['id']} reason={reason!r} cause={cause or 'operator'} (agent)")

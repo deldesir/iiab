@@ -390,14 +390,14 @@ def cmd_lease(a, inv):
         code_secret(box["id"])                                       # made once, kept with the signing key
         scp_to(box, codes_dir() / f"{box['id']}.code", BOX_CODE, "0600")
         wanted, timers = ["fleet-lease.service", "fleet-lease.timer"], "fleet-lease.timer"
+        # the agent's configuration says what the box carries, so the agent never guesses its platform
+        # from a path; on a box without a bench it also names what the nightly copy takes
+        from .deploy import agent_conf_text
+        tmp = config.STATE / f"agent-{box['id']}.conf"
+        config.write_private(tmp, agent_conf_text(box))
+        scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
+        tmp.unlink(missing_ok=True)
         if not is_frappe(box):
-            # the agent on a box without a bench also makes the nightly copy of its data: it needs its
-            # configuration (what to copy) and the backup timer, which deploy-agent would otherwise write
-            from .deploy import agent_conf_text
-            tmp = config.STATE / f"agent-{box['id']}.conf"
-            config.write_private(tmp, agent_conf_text(box))
-            scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-            tmp.unlink(missing_ok=True)
             wanted += ["fleet-agent-backup.service", "fleet-agent-backup.timer"]
             timers += " fleet-agent-backup.timer"
         for u in wanted:
