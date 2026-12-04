@@ -245,6 +245,18 @@ def monitored_units(box: dict, catalog: dict) -> list[str]:
     return sorted(set(units))
 
 
+def data_of(box: dict, catalog: dict) -> tuple[list[str], list[str]]:
+    """What a backup of this box copies, from the catalog rows of the services it carries: the
+    `data` paths (what its people made: settings, accounts, work) and the `db` databases dumped
+    beside them. Content a row serves is not here: it can be downloaded again."""
+    paths, dbs = [], []
+    for sid in box.get("services") or []:
+        row = (catalog.get("services") or {}).get(sid) or {}
+        paths += [str(x) for x in row.get("data") or []]
+        dbs += [str(x) for x in row.get("db") or []]
+    return sorted(set(paths)), sorted(set(dbs))
+
+
 def require_bench(box: dict, what: str) -> None:
     """Refuse a command that only means something on a bench, instead of running it on an empty
     path. `what` says what happens on such a box instead."""

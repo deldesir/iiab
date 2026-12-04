@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly copy of what this box's people made (a box without a bench)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fleet-agent backup

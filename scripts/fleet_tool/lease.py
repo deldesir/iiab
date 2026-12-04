@@ -395,9 +395,20 @@ def cmd_lease(a, inv):
             scp_to(box, pub_path(), BOX_PUB, "0644")
         code_secret(box["id"])                                       # made once, kept with the signing key
         scp_to(box, codes_dir() / f"{box['id']}.code", BOX_CODE, "0600")
-        for u in ("fleet-lease.service", "fleet-lease.timer"):
+        wanted, timers = ["fleet-lease.service", "fleet-lease.timer"], "fleet-lease.timer"
+        if not is_frappe(box):
+            # the agent on a box without a bench also makes the nightly copy of its data: it needs its
+            # configuration (what to copy) and the backup timer, which deploy-agent would otherwise write
+            from .deploy import agent_conf_text
+            tmp = config.STATE / f"agent-{box['id']}.conf"
+            config.write_private(tmp, agent_conf_text(box))
+            scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
+            tmp.unlink(missing_ok=True)
+            wanted += ["fleet-agent-backup.service", "fleet-agent-backup.timer"]
+            timers += " fleet-agent-backup.timer"
+        for u in wanted:
             scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-        rc, out = run_on(box, "mkdir -p /var/lib/fleet && systemctl daemon-reload && systemctl enable --now fleet-lease.timer && /usr/local/sbin/fleet-agent lease", timeout=120)
+        rc, out = run_on(box, f"mkdir -p /var/lib/fleet && systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent lease", timeout=120)
         log_action(f"lease deploy {box['id']} rc={rc}")
         print(out.strip()[-400:])
         if rc == 0:

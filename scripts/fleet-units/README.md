@@ -37,3 +37,8 @@ so a hosting outage or an account problem never blocks a rebuild. Install the sc
 `/usr/local/sbin/fleet-mirror`, run `gh auth setup-git` once as root for the private
 repositories, then `systemctl enable --now fleet-mirror.timer`. `fleet-mirror --check` reports
 missing or stale mirrors for the nightly check.
+- `fleet-agent-backup.timer` / `.service` (on a box without a bench, installed by `fleet deploy-agent`
+  and `fleet lease deploy`): nightly `fleet-agent backup`, a dated copy of the `data` paths and the
+  databases the box's catalog rows name, under `/library/backups/box/<date>/`, kept seven days; the
+  observer's `fleet-backup-mail` pulls it as a `box=<host>` entry and the hub's `backup-pull` mirrors it.
+
