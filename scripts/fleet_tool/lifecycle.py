@@ -57,6 +57,8 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
         rc, out = run_on(box, f"/usr/local/sbin/fleet-agent lease --suspend {shlex.quote(reason or cause or 'operator')}", timeout=120)
         if rc == 127:
             return False, "the agent is not on this box: fleet lease deploy " + box["id"]
+        if rc == 2:
+            return False, "the agent on this box predates the pause on demand: fleet lease deploy " + box["id"]
         if rc != 0:
             # the agent wrote the pause and nginx did not take it (or nothing on the box reads the file):
             # the pages are unchanged, so the record is not changed either
@@ -89,6 +91,8 @@ def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
         rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))
     else:
         rc, out = run_on(box, "/usr/local/sbin/fleet-agent lease --resume", timeout=120)
+        if rc == 1:
+            return False, "the lift did not take on the box: " + (out.strip().splitlines() or ["the agent said nothing"])[-1][-220:]
     if rc != 0:
         return False, out[-300:]
     set_status(inv, box, "active")
@@ -103,7 +107,9 @@ def cmd_suspend(a, inv):
     print(msg)
     if ok:
         push(inv, quiet=True)
-        print(f"Check: {box['reach']['http']}/ still opens for whoever is signed in; saving anything, and signing in, are refused\nUndo:  fleet resume {box['id']}")
+        print((f"Check: {box['reach']['http']}/ still opens for whoever is signed in; saving anything, and signing in, are refused" if is_frappe(box)
+               else f"Check: {box['reach']['http']}/ still serves the reading; {box['reach']['http']}/admin answers with the paused page")
+              + f"\nUndo:  fleet resume {box['id']}")
     return 0 if ok else 1
 
 
@@ -185,7 +191,8 @@ RESTORE_NOTE = ("Contents: the newest *-database.sql.gz, *-files.tar, *-private-
                 "  bench new-site <site> ; bench --site <site> restore <db>.sql.gz --with-public-files <files.tar> --with-private-files <private.tar>\n")
 
 RESTORE_NOTE_IIAB = ("Restore, on a box that carries the distribution without a bench: stop the services the box's catalog rows name,\n"
-                     "  tar -xzpf box-data-*.tar.gz -C /   (the data paths go back where they were), then for each <db>.sql.gz:\n"
+                     "  for f in box-data-*.tar.gz; do tar -xzpf \"$f\" -C /; done   (oldest first, newest last: the data paths go back\n"
+                     "  where they were, as the newest copy left them), then for each <db>.sql.gz:\n"
                      "  zcat <db>.sql.gz | mysql <db>; start the services again. The content the box serves (library files,\n"
                      "  courses, tiles) is downloaded again, not restored from here.\n")
 

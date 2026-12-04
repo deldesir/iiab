@@ -333,6 +333,8 @@ def judge_lease(raw: dict, f, suspended: bool = False) -> None:
         f("INFO", "lease", "paused at the hub's request: " + ("the box's management paused, the reading continues" if (raw.get("platform") or "frappe") != "frappe" else "the desk and the storefront paused"))
     elif held_beyond:
         f("WARN", "lease", f"the box holds the {enforced} stage while its lease is {state} and the fleet has not paused it: fleet resume {raw.get('id') or ''} lifts a pause nobody lifted".rstrip())
+    elif suspended and (raw.get("platform") or "frappe") != "frappe" and enforced not in ("restricted", "readonly"):
+        f("WARN", "lease", f"the fleet records this box paused, and nothing is held on it: fleet suspend {raw.get('id') or ''} again, or fleet resume to clear the record".rstrip())
     if state == "unleased":
         return
     if state == "notice":

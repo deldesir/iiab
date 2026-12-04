@@ -410,8 +410,9 @@ the content it serves — and keeps seven days; the observer's `fleet-backup-mai
 a `box=<host>` entry in its `BOXES`, bundles and mails it like a shop's, and the hub's `backup-pull`
 mirrors it, so the check reads the copy off the box as it reads a shop's. Until a copy is off the
 box, the check says so: INFO before the first copy, WARN while the only copy is on the box, CRIT when
-even that one is old. Restore: stop the services the rows name, `tar -xzpf box-data-*.tar.gz -C /`,
-`zcat <db>.sql.gz | mysql <db>` for each dump, start the services, `fleet check <id>` — the
+even that one is old. Restore: stop the services the rows name, `for f in box-data-*.tar.gz; do tar -xzpf "$f" -C /;
+done` (oldest first, newest last), `zcat <db>.sql.gz | mysql <db>` for each dump, start the services,
+`fleet check <id>` — the
 `RESTORE.txt` in every mailed bundle says the same. Its lease is the same signed lease every box applies itself
 (`fleet lease issue`, the ladder on for a customer's box), with the second meaning of the three
 stages: the agent writes its file at `/etc/nginx/conf.d/fleet-lease.conf`, which the
@@ -422,16 +423,24 @@ from being dismissed there); `restricted` pauses the institution's half — the 
 USB upload form, the facility, device and coach pages, the file store's settings, the notebooks'
 admin — behind a page that leads back to the reading, which goes on (the USB library itself stays
 readable); `readonly` refuses the writes — uploads, new accounts, saved progress, wiki edits,
-files and their folders, notebook saves — while every sign-in still works, since reading behind a
-login is still reading. The refused request is answered from a named location with its own type,
-so nothing else the box serves changes type; a text nginx will not take is never left on disk,
-and the stage before stays. The reading is never stopped by the clock; the day code lifts a lease's
-stage for the day as on a shop, never a pause the hub asked for; the check says what is enforced. Its pause on demand (`fleet suspend`, and the nightly dunning past
-the grace) is the same restricted stage, applied at once by the box's own agent and held until
-`fleet resume` lifts it, whatever the lease's own date says: the management off, the reading on, the
-bar saying it is at the provider's request. `fleet export` and `fleet offboard` hand over the agent's
+files and their folders, notebook saves, kernels and terminals — while every sign-in still works,
+since reading behind a login is still reading (the notebooks' sign-in makes the account on first
+use, so a newcomer at read-only gets a server where nothing can be saved or run). Paths are
+matched on the path nginx has already normalised; the refused request is rewritten to an internal
+location of the file, with its own type, so nothing else the box serves changes type and an app's
+own 503 stays its own; the bar is kept out of people's own files (the USB library, the file store's
+WebDAV and shares); a text nginx will not take is never left on disk, and the stage before stays.
+The reading is never stopped by the clock; the day code lifts a lease's stage for the day as on a
+shop, never a pause the hub asked for; the check says what is enforced. **The enforcement is
+nginx's**: on the box's own network the apps also answer on their own ports (Kolibri's, for one),
+which the ladder does not cover. Its pause on demand (`fleet suspend`, and the nightly dunning past
+the grace) is at least the restricted stage — a box already read-only past its grace stays
+read-only — applied at once by the box's own agent and held until `fleet resume` lifts it, whatever
+the lease's own date says: the management off, the reading on, the bar saying it is at the
+provider's request. The hub records a pause, or its lifting, only when nginx took it; a pause that
+did not take leaves nothing pending on the box. `fleet export` and `fleet offboard` hand over the agent's
 copy of its data paths and databases, made on the spot and pulled to the hub, with a handover note
-that says how it is put back; the wipe, when its day comes, is the data paths the rows name. What is
+that says how it is put back (each copy of the day in turn, newest last); the wipe, when its day comes, is the data paths the rows name. What is
 not built yet, and refuses rather than pretending: a release that means the distribution rather
 than a bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet

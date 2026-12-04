@@ -203,7 +203,7 @@ backup_plain_box() {
   cat > "$stage/RESTORE.txt" <<EOF2
 Restore of a box without a bench ($label), copy taken ${age_h}h before mailing.
   1. Stop the services the box's catalog rows name (systemctl stop <unit> ...).
-  2. tar -xzpf box-data-*.tar.gz -C /          # the data paths go back where they were
+  2. for f in box-data-*.tar.gz; do tar -xzpf "$f" -C /; done   # oldest first, newest last: the data paths go back where they were
   3. for each <db>.sql.gz:  zcat <db>.sql.gz | mysql <db>
   4. Start the services again; fleet check <id> from the hub reads the box.
 What this copy holds is what the box's people made (settings, accounts, work); the content the

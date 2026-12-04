@@ -800,29 +800,38 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
     st = _school_lease()
     today = dt.date(2026, 11, 25)
     text = agent.render_nginx("restricted", st, today, "iiab")
-    assert "/erp/" not in text and ("la gestion de la bo&#238;te" in text or "la gestion de la boîte" in text)
-    assert "the reading continues" in text and 'if ($request_uri ~ "^/")' in text          # the bar on every page the box serves itself
-    assert "default_type" not in text.split("location @")[0]                                # nothing at server level changes what the box serves
-    assert "error_page 503 @fleet_lease_paused;" in text and "location @fleet_lease_paused { default_type text/html;" in text
+    assert "/erp/" not in text and "the reading continues" in text
+    assert "error_page" not in text and "default_type" not in text.split("location =")[0]   # nothing at server level changes what the box serves
+    assert "location = /__fleet_lease_paused { internal; default_type text/html;" in text and "rewrite ^ /__fleet_lease_paused last;" in text
+    assert 'if ($uri ~ "' in text and "$request_uri" not in text                              # matched on the normalised path
+    bar = re.compile(agent.STAFF_PATHS_IIAB)
+    assert all(bar.search(p) for p in ("/", "/home/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/"))
+    assert not any(bar.search(p) for p in ("/usb", "/usb/doc.html", "/nextcloud/remote.php/dav/files/a/page.html", "/nextcloud/s/abc", "/nextcloud/index.php/s/abc", "/nextcloud/public.php/webdav"))
     paused = re.compile(agent.PAUSED_PATHS_IIAB)
-    assert all(paused.search(p) for p in ("/admin", "/admin/", "/upload2usb/upload-file.php", "/kolibri/en/facility/", "/kolibri/en/device", "/nextcloud/settings/users", "/jupyterhub/hub/admin"))
-    assert not any(paused.search(p) for p in ("/", "/home/", "/usb", "/usb/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/", "/maps/", "/wiki/Accueil", "/nextcloud/apps/files/"))
+    assert all(paused.search(p) for p in ("/admin", "/admin/", "/upload2usb/upload-file.php", "/kolibri/en/facility/", "/kolibri/es-419/device", "/kolibri/en/coach",
+                                          "/nextcloud/settings/users", "/nextcloud/index.php/settings/users", "/jupyterhub/hub/admin"))
+    assert not any(paused.search(p) for p in ("/", "/home/", "/usb", "/usb/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/", "/maps/", "/wiki/Accueil",
+                                              "/nextcloud/apps/files/", "/administrator-guide"))
     writes = re.compile(agent.WRITE_PATHS_IIAB)
-    refused = ("POST /upload2usb/upload-file.php", "POST /kolibri/api/logger/sessionlog/", "POST /kolibri/api/auth/facilityuser/", "PUT /nextcloud/remote.php/dav/files/x",
-               "MKCOL /nextcloud/remote.php/dav/files/x/new", "MOVE /nextcloud/remote.php/dav/files/x/a", "POST /w/index.php?action=submit", "POST /w/api.php",
-               "DELETE /books/admin/book/3", "PUT /jupyterhub/user/alice/api/contents/notes.ipynb", "POST /jupyterhub/hub/api/users")
+    refused = ("POST /upload2usb/upload-file.php?", "POST /kolibri/api/logger/sessionlog/?", "POST /kolibri/api/auth/facilityuser/?", "PUT /nextcloud/remote.php/dav/files/x?",
+               "MKCOL /nextcloud/remote.php/dav/files/x/new?", "MOVE /nextcloud/remote.php/dav/files/x/a?", "POST /w/index.php?action=submit", "POST /w/index.php?",
+               "POST /w/index.php?action=edit&UserLogin=1", "POST /w/api.php?", "POST /w/rest.php/v1/page/X?", "DELETE /books/admin/book/3?",
+               "POST /livres/upload?", "POST /libros/register?", "POST /livres/admin/user/new?",
+               "PUT /jupyterhub/user/alice/api/contents/notes.ipynb?", "POST /jupyterhub/user/alice/api/kernels?", "POST /jupyterhub/user/alice/api/terminals?",
+               "POST /jupyterhub/hub/api/users?")
     assert all(writes.search(w) for w in refused), [w for w in refused if not writes.search(w)]
-    kept = ("GET /kolibri/api/content/", "POST /kolibri/api/auth/session/", "GET /usb/", "POST /nextcloud/login", "POST /nextcloud/index.php/login",
-            "POST /books/login", "POST /w/index.php?title=Special:UserLogin&action=submitlogin", "POST /erp/api/method/login")
+    kept = ("GET /kolibri/api/content/?", "POST /kolibri/api/auth/session/?", "GET /usb/?", "POST /nextcloud/login?", "POST /nextcloud/index.php/login?",
+            "POST /books/login?", "POST /livres/login?", "POST /w/index.php?title=Special:UserLogin&action=submitlogin",
+            "POST /w/index.php?title=Special%3AUserLogin&action=submitlogin", "POST /erp/api/method/login?")
     assert not any(writes.search(w) for w in kept), [w for w in kept if writes.search(w)]      # signing in to read stays
     ro = agent.render_nginx("readonly", st, today, "iiab")
-    assert "location @fleet_lease_readonly { default_type text/plain; charset utf-8;" in ro
-    quoted = agent.readonly_answer(dict(st, provider="O'Brien & Fils"), "iiab")
-    assert "'" not in quoted and "\u2019" in quoted and "&amp;" in quoted                   # plain text, nothing nginx's quotes fear
+    assert "location = /__fleet_lease_readonly { internal; default_type text/plain; charset utf-8;" in ro and 'set $fleet_lease_write "$request_method $uri?$args";' in ro
+    plain = agent.readonly_answer(dict(st, provider="O'Brien & Fils $"), "iiab")
+    assert "'" not in plain and "$" not in plain and "&amp;" not in plain and "&#" not in plain and "O\u2019Brien & Fils \uff04" in plain   # plain text, nothing nginx's quotes fear
     page = agent.paused_page(st, "iiab")
     assert 'href="/"' in page and "Ouvrir la caisse" not in page and "Back to the library" in page
     shop = agent.render_nginx("restricted", st, today)                                      # a shop's ladder is untouched
-    assert "/erp/pos" in shop and "la caisse continue" in shop and "default_type text/html;" in shop
+    assert "/erp/pos" in shop and "la caisse continue" in shop and "default_type text/html;" in shop and "$request_uri" in shop
 
 
 def _nginx_accepts(where, rendered: str, inside_location: bool) -> tuple[bool, str]:
@@ -838,6 +847,102 @@ def _nginx_accepts(where, rendered: str, inside_location: bool) -> tuple[bool, s
     (where / "nginx.conf").write_text(f"pid {where}/nginx.pid; error_log {where}/error.log; events {{}} http {{ access_log off; server {{ listen 127.0.0.1:18089; {body} }} }}\n")
     r = subprocess.run(["nginx", "-t", "-c", str(where / "nginx.conf"), "-p", str(where)], capture_output=True, text=True, timeout=30)
     return r.returncode == 0, r.stderr
+
+
+def test_the_agent_loads_on_the_oldest_python_a_box_may_run():
+    """The agent runs on every box, shops included, with the box's own Python (Ubuntu 22.04 and
+    Debian 12 carry 3.10 and 3.11). An f-string with a backslash in its expression part loads on 3.12
+    and fails on those at load. The token check runs everywhere; the compile check where a 3.10 or
+    3.11 is on the machine."""
+    import shutil
+    import tokenize
+    src = (config.SCRIPTS / "fleet-agent").read_text()
+    depth, bad = 0, []
+    with open(config.SCRIPTS / "fleet-agent", "rb") as fh:
+        for tok in tokenize.tokenize(fh.readline):
+            name = tokenize.tok_name[tok.type]
+            if name == "FSTRING_START":
+                depth += 1
+            elif name == "FSTRING_END":
+                depth -= 1
+            elif depth and name != "FSTRING_MIDDLE" and "\\" in tok.string:
+                bad.append(tok.start[0])
+    assert not bad, f"fleet-agent: a backslash inside an f-string's expression, line(s) {bad}: Python 3.10 and 3.11 cannot load it"
+    olds = [x for x in (shutil.which("python3.10"), shutil.which("python3.11"),
+                        str(Path.home() / ".local/share/uv/python/cpython-3.10-linux-x86_64-gnu/bin/python3.10")) if x and Path(x).exists()]
+    if not olds:
+        pytest.skip("no Python 3.10 or 3.11 on this machine: the token check above stands alone")
+    r = subprocess.run([olds[0], "-c", "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')", str(config.SCRIPTS / "fleet-agent")],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-400:]
+    assert src.count("def ") > 10
+
+
+def _serve(where, rendered: str, port: int):
+    """A scratch nginx on loopback serving a server block shaped like the distribution's, with the
+    rendered file included at server level: what the box would serve, asked over HTTP."""
+    import shutil
+    if not shutil.which("nginx"):
+        pytest.skip("nginx is not installed here")
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "lease.conf").write_text(rendered)
+    conf = f"""pid {where}/nginx.pid; error_log {where}/error.log; daemon on;
+events {{}}
+http {{ access_log off; default_type text/html; client_body_temp_path {where}; proxy_temp_path {where}; fastcgi_temp_path {where}; uwsgi_temp_path {where}; scgi_temp_path {where};
+  server {{ listen 127.0.0.1:{port};
+    include {where}/lease.conf;
+    location = / {{ return 302 /home/; }}
+    location /home/ {{ return 200 '<html><body>home</body></html>'; }}
+    location /usb {{ return 200 '<html><body>a teacher file</body></html>'; }}
+    location /admin {{ return 200 '<html><body>console</body></html>'; }}
+    location /livres/ {{ return 200 'livres'; }}
+    location ^~ /nextcloud {{ return 503 'nextcloud own maintenance'; }}
+    location ~ /\. {{ deny all; }}
+  }}
+}}
+"""
+    (where / "nginx.conf").write_text(conf)
+    r = subprocess.run(["nginx", "-c", str(where / "nginx.conf"), "-p", str(where)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[-300:]
+    return where
+
+
+def _ask(port: int, path: str, method: str = "GET") -> tuple[int, str, str]:
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request(method, path, body=b"x" if method != "GET" else None)
+    r = c.getresponse()
+    return r.status, r.getheader("Content-Type") or "", r.read().decode("utf-8", "replace")
+
+
+def test_a_box_without_a_bench_serves_each_stage_as_written(tmp_path):
+    """nginx itself, serving: the bar on the box's own pages and not in people's files, the
+    management paused with the paused page and its type, the reading answered, the writes refused
+    as plain text, the sign-ins kept, and an app's own 503 left as the app's."""
+    import socket
+    agent = _agent()
+    st = dict(_school_lease(), provider="O'Brien & Fils $")
+    for stage in ("restricted", "readonly"):
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+        where = _serve(tmp_path / stage, agent.render_nginx(stage, st, dt.date(2026, 11, 25), "iiab"), port)
+        try:
+            code, ctype, body = _ask(port, "/home/")
+            assert code == 200 and "fleet-lease-bar" in body and "home" in body
+            code, ctype, body = _ask(port, "/usb/doc.html")
+            assert code == 200 and "fleet-lease-bar" not in body                         # a teacher's file is never written into
+            code, ctype, body = _ask(port, "/nextcloud/status.php")
+            assert code == 503 and body == "nextcloud own maintenance"                   # the app's own 503 is its own
+            if stage == "restricted":
+                for path in ("/admin", "//admin", "/./admin", "/%61dmin"):
+                    code, ctype, body = _ask(port, path)
+                    assert code == 503 and ctype.startswith("text/html") and "Back to the library" in body, path
+            else:
+                code, ctype, body = _ask(port, "/livres/upload", "POST")
+                assert code == 503 and ctype.startswith("text/plain") and "O\u2019Brien" in body
+                code, ctype, body = _ask(port, "/livres/login", "POST")
+                assert code == 200                                                        # signing in to read stays
+        finally:
+            subprocess.run(["nginx", "-s", "stop", "-c", str(where / "nginx.conf"), "-p", str(where)], capture_output=True, timeout=30)
 
 
 def test_every_stage_of_either_ladder_is_nginx_the_box_will_start_with(tmp_path):
@@ -942,6 +1047,111 @@ def test_the_agents_pause_on_demand_is_the_restricted_stage_until_lifted(tmp_pat
     assert json.loads((tmp_path / "state" / "lease-state.json").read_text())["enforced"] == ""
 
 
+def tmp_path_factory_for_restore(note: str) -> str:
+    """Run the handover's own restore line against a day folder holding two copies, into a scratch
+    root, and say which copy's content is left: the line must hold for the normal bundle."""
+    import re as _re
+    import tempfile
+    line = _re.search(r"for f in box-data-\*\.tar\.gz; do tar -xzpf \"\$f\" -C /; done", note).group(0).replace("-C /", '-C "$ROOT"')
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d); day, src, root = d / "day", d / "src", d / "root"
+        for x in (day, src, root):
+            x.mkdir()
+        (src / "data.txt").write_text("oldest")
+        subprocess.run(["tar", "-czf", str(day / "box-data-20261204_013000.tar.gz"), "-C", str(src), "data.txt"], check=True)
+        (src / "data.txt").write_text("newest")
+        subprocess.run(["tar", "-czf", str(day / "box-data-20261204_201500.tar.gz"), "-C", str(src), "data.txt"], check=True)
+        r = subprocess.run(["bash", "-c", line], cwd=day, env={**os.environ, "ROOT": str(root)}, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return (root / "data.txt").read_text()
+
+
+def test_a_pause_that_did_not_take_leaves_nothing_pending_and_a_lift_that_did_not_take_keeps_the_pause(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    monkeypatch.setattr(agent, "STATE", tmp_path / "state")
+    monkeypatch.setattr(agent, "SUSPEND_MARK", tmp_path / "state" / "suspended.json")
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "no-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", tmp_path / "no-lease.pub")
+    monkeypatch.setattr(agent, "LEASE_NGINX_IIAB", tmp_path / "conf.d" / "fleet-lease.conf")
+    (tmp_path / "conf.d").mkdir()
+    monkeypatch.setattr(agent, "NGINX_SERVER_CONF", tmp_path / "server.conf")
+    (tmp_path / "server.conf").write_text("include /etc/nginx/conf.d/*;\n")
+    (tmp_path / "agent.conf").write_text("PLATFORM=iiab\n")
+    monkeypatch.setattr(agent, "CONF", tmp_path / "agent.conf")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)                               # nginx refuses everything
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--suspend", "unpaid"])
+    assert agent.main() == 1
+    assert not (tmp_path / "state" / "suspended.json").exists()                             # nothing left to land on a later run
+    assert "nothing is left pending" in capsys.readouterr().out
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    assert agent.main() == 0 and (tmp_path / "state" / "suspended.json").exists()
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--resume"])
+    assert agent.main() == 1 and (tmp_path / "state" / "suspended.json").exists()            # the pages still show it: it stays recorded
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--suspend", "x"])
+    monkeypatch.setattr(agent, "box_platform", lambda c: "frappe")
+    assert agent.main() == 2                                                                 # a bench's pause is the bench's
+
+
+def test_the_hub_keeps_the_record_when_the_box_did_not_take_the_change(scratch, fake, bench_less, capsys):
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-agent lease --suspend"] = (2, "fleet-agent — the box side of the fleet")           # an agent from before the pause on demand
+    assert cli.main(["suspend", "box-004"]) == 1
+    assert "predates the pause on demand: fleet lease deploy box-004" in capsys.readouterr().out
+    run["fleet-agent lease --suspend"] = (0, "paused")
+    assert cli.main(["suspend", "box-004"]) == 0 and _box(config.load_inventory(), "box-004")["status"] == "suspended"
+    run["fleet-agent lease --resume"] = (1, "the lift did not take (nginx did not take the change): the pause stays")
+    assert cli.main(["resume", "box-004"]) == 1
+    assert _box(config.load_inventory(), "box-004")["status"] == "suspended"
+
+
+def test_the_check_says_a_pause_the_fleet_records_and_nothing_holds(scratch, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    school = dict(_box(inv, "box-004"), status="suspended")
+    said = [x for x in checks.evaluate(school, {"platform": "iiab", "target_names": [], "lease": "valid 2027-02-01 - ok"}, inv, cat)["findings"] if x["code"] == "lease"]
+    assert said and said[0]["level"] == "WARN" and "nothing is held on it" in said[0]["message"]
+    said = [x for x in checks.evaluate(school, {"platform": "iiab", "target_names": [], "lease": "valid 2027-02-01 restricted ok"}, inv, cat)["findings"] if x["code"] == "lease"]
+    assert said and said[0]["level"] == "INFO" and "paused at the hub's request" in said[0]["message"]
+
+
+def test_the_agent_writes_its_files_through_a_name_nginx_never_reads(tmp_path, monkeypatch):
+    agent = _agent()
+    seen = []
+    real = agent.os.replace
+    monkeypatch.setattr(agent.os, "replace", lambda a, b: (seen.append(Path(a).name), real(a, b)))
+    agent.put(tmp_path / "fleet-lease.conf", "x")
+    assert seen == [".fleet-lease.conf.tmp"] and (tmp_path / "fleet-lease.conf").read_text() == "x"
+
+
+def test_a_stage_lifted_stays_lifted_when_nginx_refuses_for_another_reason(tmp_path, monkeypatch):
+    agent = _agent()
+    monkeypatch.setattr(agent, "LEASE_NGINX_IIAB", tmp_path / "conf.d" / "fleet-lease.conf")
+    (tmp_path / "conf.d").mkdir()
+    monkeypatch.setattr(agent, "NGINX_SERVER_CONF", tmp_path / "server.conf")
+    (tmp_path / "server.conf").write_text("include /etc/nginx/conf.d/*;\n")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.apply_stage({}, "", "restricted", agent.render_nginx("restricted", _school_lease(), dt.date(2026, 11, 25), "iiab"), platform="iiab")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)
+    agent.apply_stage({}, "restricted", "", "", platform="iiab")
+    assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == ""                     # the next reload lifts it
+
+
+def test_the_agent_lifts_maintenance_mode_only_from_the_old_form_of_read_only(tmp_path, monkeypatch):
+    agent = _agent()
+    lifted = []
+    monkeypatch.setattr(agent, "maintenance_flag", lambda c: True)
+    monkeypatch.setattr(agent, "maintenance", lambda c, on: lifted.append(on) or 0)
+    monkeypatch.setattr(agent, "LEASE_NGINX", tmp_path / "fleet-lease.conf")
+    monkeypatch.setattr(agent, "nginx_includes", lambda platform="frappe": True)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    (tmp_path / "fleet-lease.conf").write_text("# written by fleet-agent lease: stage readonly (lease expires 2026-11-01)\n")
+    agent.apply_stage({}, "readonly", "readonly", "# written by fleet-agent lease: stage readonly (lease expires 2026-11-01), today\n")
+    assert lifted == []                                                                      # the hub's or an operator's maintenance mode
+    (tmp_path / "fleet-lease.conf").write_text("")
+    agent.apply_stage({}, "readonly", "readonly", "# stage readonly\n")
+    assert lifted == [False]                                                                 # the old form, brought to the new once
+
+
 def test_the_export_and_the_offboarding_of_a_box_without_a_bench_hand_over_its_copy(scratch, fake, bench_less, capsys):
     run = fake.hosts["school.example.test"]["run"]
     run["fleet-agent backup && ls -td"] = (0, "data copied: /library/backups/box/2026-12-04/box-data-20261204_201500.tar.gz\n/library/backups/box/2026-12-04/\n")
@@ -957,7 +1167,10 @@ def test_the_export_and_the_offboarding_of_a_box_without_a_bench_hand_over_its_c
     box = _box(config.load_inventory(), "box-004")
     assert box["status"] == "offboarded" and box.get("wipe_due")
     handover = next((scratch / "offboard" / "box-004").glob("*/HANDOVER.txt"))
-    assert "tar -xzpf box-data-*.tar.gz -C /" in handover.read_text() and "drop-site" not in handover.read_text() and "bench --site" not in handover.read_text()
+    note = handover.read_text()
+    assert 'for f in box-data-*.tar.gz; do tar -xzpf "$f" -C /; done' in note and "drop-site" not in note and "bench --site" not in note
+    two = tmp_path_factory_for_restore(note)
+    assert two == "newest"                                                                 # the loop puts the newest copy last
 
 
 def test_the_agent_reports_a_box_without_a_bench(scratch):
@@ -2155,11 +2368,12 @@ def test_the_agent_survives_an_unreadable_record_and_still_lifts_what_it_set(lea
     assert json.loads(sp.read_text())["enforced"] == "readonly" and not ran
     sp.write_text("")                                                   # a full disk, a power cut
     (tmp_path / "state" / "lease-clock").write_text("not a date\n")
-    _lab_bench(tmp_path, maintenance=1)                                 # and the box is one an older agent left in maintenance mode at this stage
+    _lab_bench(tmp_path, maintenance=1)                                 # and the shop is in maintenance mode: beside a read-only include in the new form, that is the hub's or an operator's
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-20", "expires": "2027-01-19", "grace_days": 15, "ladder": True})))
-    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # the shop renewed: the run goes on, lifts the old maintenance mode and empties the include
+    assert agent.lease(c, dt.date(2026, 12, 21)) == 0                  # the shop renewed: the run goes on and empties the include
     st = json.loads(sp.read_text())
-    assert st["state"] == "valid" and st["enforced"] == "" and "set-maintenance-mode off" in ran[-1] and agent.LEASE_NGINX.read_text() == ""
+    assert st["state"] == "valid" and st["enforced"] == "" and agent.LEASE_NGINX.read_text() == ""
+    assert not any("set-maintenance-mode off" in r for r in ran)        # not the agent's to lift: the hub's resume lifts its own pause
     assert (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-12-21"
     assert "state file was unreadable" in capsys.readouterr().out
     assert not list((tmp_path / "state").glob("*.tmp"))
@@ -2236,9 +2450,9 @@ def test_the_agent_reloads_nginx_again_when_the_record_of_a_refused_reload_is_lo
     assert agent.lease(c, dt.date(2026, 12, 5)) == 0                   # paused
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-12-05", "expires": "2027-01-04", "grace_days": 15, "ladder": True})))
     monkeypatch.setattr(agent, "nginx_reload", lambda: False)
-    assert agent.lease(c, dt.date(2026, 12, 6)) == 0                   # renewed, nginx refuses the emptied include: the pause is still on the pages, and the text that shows it is kept
+    assert agent.lease(c, dt.date(2026, 12, 6)) == 0                   # renewed, the include is emptied, nginx refuses: the pause is still on the pages
     sp = tmp_path / "state" / "lease-state.json"
-    assert json.loads(sp.read_text())["nginx"] == "pending" and "stage restricted" in agent.LEASE_NGINX.read_text()
+    assert json.loads(sp.read_text())["nginx"] == "pending" and agent.LEASE_NGINX.read_text() == ""   # the emptied file stays: the next reload lifts the pause
     sp.write_text("")                                                   # and now the record of that is lost
     monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(2) or True)
     assert agent.lease(c, dt.date(2026, 12, 6)) == 0
