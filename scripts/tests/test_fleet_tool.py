@@ -283,7 +283,7 @@ def test_a_bench_less_box_joins_the_digest_and_the_shops_lines_do_not_change(scr
     digest = (scratch / "state" / "latest-digest.txt").read_text()
     assert "4 ok of 4" in digest
     assert re.search(r"- OK\s+box-002 shop \(A customer shop\): disk 40G, bak \S+, err 3", digest)
-    assert "- OK   box-004 school (A school): disk 120G, bak ?, release 8.3, content 80G" in digest
+    assert "- OK   box-004 school (A school): disk 120G, release 8.3, content 80G" in digest           # no backup age: it has no backup shape
     assert "release 8.3" not in out.split("box-004")[0]                        # the shops keep the bench's numbers
     assert "content 80G" in out.split("box-004")[1]
 
@@ -328,10 +328,10 @@ def test_the_nightly_dunning_never_pauses_a_box_without_a_bench(scratch, fake, b
     assert lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 5}}, apply=True) == ["box-004 school: overdue 5 d -> grace"]
     assert _box(inv, "box-004")["status"] == "grace"
     lines = lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 40}}, apply=True)
-    assert len(lines) == 1 and "without a bench" in lines[0], lines
+    assert len(lines) == 1 and "no bench on this box" in lines[0], lines
     assert _box(config.load_inventory(), "box-004")["status"] == "grace"       # not suspended
     ok, msg = lifecycle.resume_box(inv, _box(inv, "box-004"))
-    assert not ok and "without a bench" in msg
+    assert not ok and "no bench on this box" in msg
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
 
 
@@ -430,6 +430,70 @@ def test_deploy_agent_leaves_the_bench_script_off_a_box_without_a_bench(scratch,
     assert cli.main(["deploy-agent", "box-004"]) == 0
     copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
     assert "/usr/local/sbin/fleet-probe" in copied and "/etc/iiab/fleet-agent.conf" in copied and "/root/bench-upgrade.sh" not in copied
+
+
+def test_the_vars_store_is_a_setting_and_a_test_cannot_reach_the_hubs(scratch, fake, capsys):
+    """`fleet vars pull` keeps the hub's private copies under a path the tests redirect, so no
+    test can ever write into the hub's own store."""
+    import fleet_tool.deploy as deploy
+    assert deploy.VARS_DIR == scratch / "vars" and not str(deploy.VARS_DIR).startswith("/etc/")
+    fake.hosts["shop.example.test"]["run"]["cat /etc/iiab/local_vars.yml"] = (0, "iiab_hostname: box-002\n")
+    assert cli.main(["vars", "pull", "box-002"]) == 0
+    assert (scratch / "vars" / "box-002.local_vars.yml").read_text().strip() == "iiab_hostname: box-002"
+
+
+def test_the_inventory_file_keeps_no_empty_bench_for_a_box_without_one(scratch, bench_less):
+    inv = config.load_inventory()
+    config.save_inventory(inv)
+    school = (scratch / "fleet.yml").read_text().split("box-004")[1]
+    assert "bench:" not in school and "site:" not in school and "platform: iiab" in school
+    assert _box(config.load_inventory(), "box-004")["bench"] == ""              # and reads back blank, as before
+
+
+def test_the_lease_words_and_the_content_words_fit_the_box(scratch, bench_less):
+    inv, cat = config.load_inventory(), config.load_catalog()
+    school, shop = _box(inv, "box-004"), _box(inv, "box-002")
+    said = lambda box, raw: [x["message"] for x in checks.evaluate(box, raw, inv, cat)["findings"] if x["code"] in ("lease", "content")]  # noqa: E731
+    assert said(school, {"platform": "iiab", "lease": "restricted 2026-11-20 - ok"}) == ["lease expired 2026-11-20; nothing is paused on this box (a box without a bench has no stage to show yet)"]
+    assert said(school, {"platform": "iiab", "lease": "readonly 2026-11-01 - ok"}) == ["lease past its grace (expired 2026-11-01); nothing is enforced on this box (a box without a bench has no stage to show yet)"]
+    assert said(shop, {"platform": "frappe", "lease": "readonly 2026-11-01 readonly!absent ok"})[0].endswith("maintenance mode (not enforced on the box)")   # read-only never claims what nginx did not take
+    assert said(school, {"platform": "iiab", "content_root": "/library", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library: free 6 GB"]
+    assert said(school, {"platform": "iiab", "content_root": "/library/zims", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library/zims on /library: free 6 GB"]
+
+
+def test_apps_on_a_box_without_a_bench_names_what_needs_one(scratch, fake, bench_less, capsys):
+    assert cli.main(["apps", "box-004"]) == 0
+    out = capsys.readouterr().out
+    assert "needs a bench" in out and "release manifest" not in out
+    with pytest.raises(SystemExit, match="needs a bench, which box-004 school does not carry"):
+        cli.main(["apps", "box-004", "enable", "erp"])
+
+
+def test_the_digest_line_of_a_box_without_a_bench_claims_no_backup_age(scratch, fake, bench_less, capsys):
+    assert cli.main(["check", "--all", "--no-push"]) == 0
+    digest = (scratch / "state" / "latest-digest.txt").read_text()
+    assert "- OK   box-004 school (A school): disk 120G, release 8.3, content 80G" in digest
+    assert re.search(r"- OK\s+box-002 shop \(A customer shop\): disk 40G, bak \S+, err 3", digest)
+
+
+def test_onboarding_without_a_bench_takes_no_profile_and_gives_no_backup_mail_advice(scratch, fake, capsys):
+    fake.hosts["library.example.test"] = {"run": {}, "http": {}}
+    assert cli.main(["onboard", "--host", "library.example.test", "--business", "A library", "--alias", "library", "--platform", "iiab"]) == 0
+    out = capsys.readouterr().out
+    assert "do not add it to fleet-backup-mail" in out and "BOXES in /etc/iiab/fleet-backup.conf on the box" not in out
+    assert _box(config.load_inventory(), "box-004")["profile"] == ""
+    fake.hosts["shop2.example.test"] = {"run": {}, "http": {}}
+    assert cli.main(["onboard", "--host", "shop2.example.test", "--business", "Shop two", "--alias", "shop-two"]) == 0
+    assert "add shop2.example.test to BOXES" in capsys.readouterr().out and _box(config.load_inventory(), "box-005")["profile"] == "retail"
+
+
+def test_the_probe_measures_the_box_before_it_asks_the_bench(tmp_path):
+    """The cheap readings come first, so a bench whose database hangs still leaves a measured box
+    behind it, and the database questions each run under a timeout."""
+    text = checks.PROBE.read_text()
+    first = {k: text.index(f'echo "{k}=') for k in ("uptime_s", "disk_free_gb", "root_keys", "lease", "units", "iiab_release", "errorlog_rows_today", "open_shifts", "box_backup_age_h")}
+    assert max(first[k] for k in ("uptime_s", "disk_free_gb", "root_keys", "lease", "units", "iiab_release")) < min(first[k] for k in ("errorlog_rows_today", "open_shifts", "box_backup_age_h"))
+    assert text.count("timeout 20 mysql") == 3 and "mysql -N" not in text.replace("timeout 20 mysql -N", "")
 
 
 def test_the_agent_reports_a_box_without_a_bench(scratch):

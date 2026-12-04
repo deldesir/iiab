@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from .config import ALIAS_RE, ID_RE, PUSH_CONF, SCRIPTS, STATE, label, load_inventory, log_action, read_conf, save_inventory, select_boxes
+from .config import ALIAS_RE, ID_RE, PUSH_CONF, SCRIPTS, STATE, VARS_DIR, label, load_inventory, log_action, read_conf, save_inventory, select_boxes
 from .deploy import cmd_vars
 from .site import load_push_conf, push, site_call
 from .transport import run_local, run_on
@@ -52,7 +52,8 @@ def cmd_onboard(a, inv):
     new = a.id or next_box_id(inv)
     rank = a.rank if a.rank is not None else max([b["canary_rank"] for b in inv["boxes"]] + [0]) + 1
     box = {"id": new, "alias": a.alias, "host": a.host, "business": a.business, "role": a.role, "owner": a.owner,
-           "profile": a.profile, "plan": a.plan or inv["defaults"].get("plan", "standard"), "status": "active",
+           "profile": a.profile if a.profile is not None else ("retail" if getattr(a, "platform", "frappe") == "frappe" else ""),
+           "plan": a.plan or inv["defaults"].get("plan", "standard"), "status": "active",
            "canary_rank": rank, "contacts": {"billing": a.billing or "", "technical": a.technical or ""}}
     if a.connectivity:
         box["connectivity"] = a.connectivity
@@ -81,8 +82,10 @@ def cmd_onboard(a, inv):
         print(f"not reachable yet over ssh ({box['ssh_user']}@{box['reach']['ssh']}): install this machine's key there, then `fleet vars pull {new}`")
     print(f"\nlocal_vars.yml on the box (before or after its install):\n  iiab_hostname: {new}\n"
           + (f"  erpnext_business_name: \"{a.business}\"\n" if box.get("platform", "frappe") == "frappe" else "")
-          + f"next: fleet check {new}; fleet hostname {new} (inside its window); add {a.host} to BOXES in /etc/iiab/fleet-backup.conf"
-          f" on the box that runs fleet-backup-mail" + (f"; fleet deploy-agent {new} (push mode)" if box["mode"] == "push" else ""))
+          + f"next: fleet check {new}; fleet hostname {new} (inside its window)"
+          + (f"; add {a.host} to BOXES in /etc/iiab/fleet-backup.conf on the box that runs fleet-backup-mail" if box.get("platform", "frappe") == "frappe"
+             else "; no backup shape for a box without a bench yet: do not add it to fleet-backup-mail's BOXES")
+          + (f"; fleet deploy-agent {new} (push mode)" if box["mode"] == "push" else ""))
     print(f"Check: fleet check {new} once the box is installed; its monitors are in Uptime Kuma ({read_conf(PUSH_CONF).get('KUMA_URL') or 'KUMA_URL unset'})")
     return 0
 
@@ -124,7 +127,7 @@ def cmd_rename(a, inv):
                     p.write_text(json.dumps(d, indent=1))
                 except Exception as e:
                     print(f"   could not rewrite {p.name}: {e.__class__.__name__}")
-        v = Path("/etc/iiab/fleet-vars") / f"{old}.local_vars.yml"
+        v = VARS_DIR / f"{old}.local_vars.yml"
         if v.exists():
             v.rename(v.with_name(f"{new}.local_vars.yml"))
         (STATE / f"agent-{old}.conf").unlink(missing_ok=True)

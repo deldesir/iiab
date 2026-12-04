@@ -252,7 +252,7 @@ def collect(c: dict) -> dict:
             raw["http"][path] = code
             raw["probes"].append({"url": f"local{path}", "code": code, "expect": "200", "critical": critical, "service": svc})
     else:
-        code = sh("curl -s -o /dev/null -m 20 -w '%{http_code}' http://127.0.0.1/") or "000"
+        code = sh("curl -s -L -o /dev/null -m 20 -w '%{http_code}' http://127.0.0.1/") or "000"     # -L: the home page is a redirect
         raw["http"]["/"] = code
         raw["probes"].append({"url": "local/", "code": code, "expect": "200", "critical": True, "service": "box"})
     return raw
