@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import shlex
 import sys
+from zoneinfo import ZoneInfo
 
 from .checks import judge_receivables
 from .config import OFFBOARD_DIR, label, log_action, save_inventory, select_boxes
@@ -202,6 +203,11 @@ def cmd_export(a, inv):
     return 0
 
 
+def fleet_today(inv: dict) -> dt.date:
+    """Today in the fleet's zone (inventory defaults): the date the digest counts from."""
+    return dt.datetime.now(ZoneInfo(inv["defaults"].get("timezone") or "UTC")).date()
+
+
 def cmd_offboard(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
     if box["owner"] == "self":
@@ -212,7 +218,7 @@ def cmd_offboard(a, inv):
     if rc != 0:
         print(out)
         return 1
-    today = dt.date.today()
+    today = fleet_today(inv)
     wipe_due, copy_kept_until = today + dt.timedelta(days=WIPE_DAYS), today + dt.timedelta(days=COPY_KEPT_DAYS)
     (dest / "HANDOVER.txt").write_text(
         f"Offboarding backup for {box['business']} ({box['host']}) taken {stamp}.\n"
@@ -235,7 +241,7 @@ def cmd_offboard(a, inv):
 def retention_lines(inv: dict, today: dt.date | None = None) -> list[str]:
     """What the digest says about offboarded boxes still in the inventory: the wipe due, or
     overdue, until the box is removed. Nothing for a fleet with no such box."""
-    today = today or dt.date.today()
+    today = today or fleet_today(inv)
     rows = []
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
         if b.get("status") != "offboarded":
