@@ -247,14 +247,16 @@ services:
     switches: {maps_install: True, maps_enabled: True}
     units: []
     probes:
-      - { path: /maps/, expect: 200, critical: false, monitor: { name: maps } }
+      - { path: /maps/maps-catalog-global-orig.json, expect: 200, critical: false }   # a file only the maps role writes: /maps/ alone also answers from the older viewer
     data: []
     content: [/library/www/maps, /library/maps]
     footprint_mb: 200   # estimate: the viewer and the world map; a full-quality region is content
     billing_item: CONTENT-DELIVERY
     notes: >-
       on a customer's request only, never switched on by default: the default world map is half
-      satellite, and the satellite layer's licence is non-commercial (50-plans/maps-on-the-box.md)
+      satellite, and the satellite layer's licence is non-commercial (50-plans/maps-on-the-box.md).
+      The older osm-vector-maps role, on by default, writes the same maps-nginx.conf: switching this
+      row off removes the file the default viewer uses too
   wiki:
     title: Wiki (MediaWiki)
     kind: box
@@ -287,9 +289,12 @@ services:
     maturity: beta
     role: jupyterhub
     switches: {jupyterhub_install: True, jupyterhub_enabled: True}
-    units: [jupyterhub, configurable-http-proxy]
+    units: [jupyterhub]   # the hub spawns its own proxy; there is no unit for it
     probes:
       - { path: /jupyterhub/, expect: 200, critical: true, monitor: { name: notebooks } }
-    data: [/opt/iiab/jupyterhub/jupyterhub.sqlite, /home]
+    data: [/opt/iiab/jupyterhub/jupyterhub.sqlite, /opt/iiab/jupyterhub/etc/passwords.dbm]   # the hub's state and every user's password
     footprint_mb: 1200   # estimate
     billing_item: CONTENT-DELIVERY
+    notes: >-
+      the notebooks themselves live where the spawner puts each user (systemd dynamic users, under
+      /var/lib): to be confirmed on a box and added to data before this row is sold
