@@ -419,11 +419,12 @@ stages: the agent writes its file at `/etc/nginx/conf.d/fleet-lease.conf`, which
 distribution's `server.conf` reads at server level, so no role has to include it. `notice` puts
 the bar on every page the box's nginx serves itself (the home page; a page an app serves
 compressed through its proxy cannot carry it, and the file store's own page policy keeps the bar
-from being dismissed there); `restricted` pauses the institution's half — the admin console, the
-USB upload form, the facility, device and coach pages, the file store's settings, the notebooks'
-admin — behind a page that leads back to the reading, which goes on (the USB library itself stays
-readable); `readonly` refuses the writes — uploads, new accounts, saved progress, wiki edits,
-files and their folders, notebook saves, kernels and terminals — while every sign-in still works,
+from being dismissed there); `restricted` pauses the institution's half — the admin console and its
+command interface, the statistics pages, the facility, device and coach pages, the file store's
+settings, the notebooks' admin — behind a page that leads back to the reading, which goes on, and
+refuses the USB upload (the USB library itself stays readable, its form shows and does not take); `readonly` keeps all of that paused and refuses the writes — uploads, new accounts, saved
+progress, wiki edits and forms, files and their folders, notebook saves, kernels and terminals,
+running ones included — while every sign-in still works,
 since reading behind a login is still reading (the notebooks' sign-in makes the account on first
 use, so a newcomer at read-only gets a server where nothing can be saved or run). Paths are
 matched on the path nginx has already normalised; the refused request is rewritten to an internal
@@ -431,9 +432,10 @@ location of the file, with its own type, so nothing else the box serves changes 
 own 503 stays its own; the bar is kept out of people's own files (the USB library, the file store's
 WebDAV and shares); a text nginx will not take is never left on disk, and the stage before stays.
 The reading is never stopped by the clock; the day code lifts a lease's stage for the day as on a
-shop, never a pause the hub asked for; the check says what is enforced. **The enforcement is
-nginx's**: on the box's own network the apps also answer on their own ports (Kolibri's, for one),
-which the ladder does not cover. Its pause on demand (`fleet suspend`, and the nightly dunning past
+shop, never a pause the hub asked for; the check says what is enforced. **The ladder is leverage,
+not a lock, and its enforcement is nginx's**: on the box's own network the apps also answer on their
+own ports (Kolibri's, for one), which it does not cover, and nginx cannot read a request's body, so
+a form crafted to name a login page in its address and an edit in its body still reaches the wiki. Its pause on demand (`fleet suspend`, and the nightly dunning past
 the grace) is at least the restricted stage — a box already read-only past its grace stays
 read-only — applied at once by the box's own agent and held until `fleet resume` lifts it, whatever
 the lease's own date says: the management off, the reading on, the bar saying it is at the

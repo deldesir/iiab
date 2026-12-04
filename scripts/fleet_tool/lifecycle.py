@@ -57,8 +57,12 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
         rc, out = run_on(box, f"/usr/local/sbin/fleet-agent lease --suspend {shlex.quote(reason or cause or 'operator')}", timeout=120)
         if rc == 127:
             return False, "the agent is not on this box: fleet lease deploy " + box["id"]
-        if rc == 2:
+        if rc == 2 or (rc == 0 and "paused at the hub's request" not in out):
             return False, "the agent on this box predates the pause on demand: fleet lease deploy " + box["id"]
+        if rc == 3:
+            return False, "the box's agent says it carries a bench: its record says otherwise (platform in the inventory, then fleet lease deploy " + box["id"] + ")"
+        if rc in (124, 255):
+            return False, f"the box did not answer in time (or ssh failed): whether the pause took is not known; fleet check {box['id']} says what it holds"
         if rc != 0:
             # the agent wrote the pause and nginx did not take it (or nothing on the box reads the file):
             # the pages are unchanged, so the record is not changed either
@@ -91,6 +95,8 @@ def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
         rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))
     else:
         rc, out = run_on(box, "/usr/local/sbin/fleet-agent lease --resume", timeout=120)
+        if rc in (124, 255):
+            return False, f"the box did not answer in time (or ssh failed): whether the lift took is not known; fleet check {box['id']} says what it holds"
         if rc == 1:
             return False, "the lift did not take on the box: " + (out.strip().splitlines() or ["the agent said nothing"])[-1][-220:]
     if rc != 0:

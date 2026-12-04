@@ -92,16 +92,25 @@ STAFF_PATHS_IIAB = r"^/(?!usb(/|$)|nextcloud/(remote|public)\.php|nextcloud/(ind
 # Matched against $uri, which nginx has already decoded and normalised (no //, no /./, no %61), so a
 # spelling of a path cannot slip past what the locations then serve. /usb is the reading of the USB
 # library; its upload form posts to /upload2usb/, which is paused.
-PAUSED_PATHS_IIAB = (r"^/(admin|upload2usb|awstats|munin|kolibri/[A-Za-z0-9-]+/(facility|device|coach)"
-                     r"|nextcloud/(index\.php/)?settings|jupyterhub/hub/admin)($|/)")
+PAUSED_PATHS_IIAB = (r"^/((admin|kolibri/[A-Za-z0-9-]+/(facility|device|coach)|nextcloud/(index\.php/)?settings|jupyterhub/hub/admin)($|/)"
+                     r"|munin|awstats|cgi-bin/awstats|iiab-cmd-service)")
+# What the restricted stage refuses besides the pages it pauses: the USB upload (its form shows, it
+# does not take). The read-only stage refuses that and every write below.
+UPLOAD_PATHS_IIAB = r"^(POST|PUT) /upload2usb/"
 # Writes, matched against "$request_method $uri?$args", with every sign-in left alone (reading behind
 # a login is still reading): Kolibri's session, Nextcloud's login, Calibre-Web's login on each of its
 # three doors, MediaWiki's login form and nothing else under that name. WebDAV's own writing methods
 # too, and the notebooks' kernels and terminals (code that runs writes files).
-WRITE_PATHS_IIAB = (r"^(POST|PUT|PATCH|DELETE|MKCOL|MOVE|COPY|PROPPATCH|LOCK|UNLOCK) /("
-                    r"upload2usb/|kolibri/api/(?!auth/session)|nextcloud/(?!(index\.php/)?login)"
-                    r"|w/index\.php(?!\?(.*&)?title=Special(:|%3[Aa])UserLogin(&|$))|w/api\.php|w/rest\.php"
-                    r"|(books|libros|livres)/(?!login)|jupyterhub/user/[^/]+/api/(contents|kernels|terminals|sessions)|jupyterhub/hub/api)")
+# The wiki's own pretty paths (/wiki/...) are rewritten to index.php inside their location, after
+# this check: a POST to them is refused here, its login page excepted. A login exemption on index.php
+# holds only when the query names one title. The notebooks' running kernels and terminals are refused
+# on their websockets too, for a named server as for the default one.
+WRITE_PATHS_IIAB = (r"^((POST|PUT|PATCH|DELETE|MKCOL|MOVE|COPY|PROPPATCH|LOCK|UNLOCK) /("
+                    r"upload2usb/|kolibri/api/(?!auth/session(/|\?))|nextcloud/(?!(index\.php/)?login(/|\?))"
+                    r"|w/index\.php(?!\?(?!.*title=.*title=)(.*&)?title=Special(:|%3[Aa])UserLogin(&|$))|w/api\.php|w/rest\.php"
+                    r"|wiki/(?!Special(:|%3[Aa])UserLogin(/|\?))|(books|libros|livres)/(?!login(/|\?))"
+                    r"|jupyterhub/user/[^/]+(/[^/]+)?/api/(contents|kernels|terminals|sessions)|jupyterhub/hub/api|iiab-cmd-service)"
+                    r"|GET /jupyterhub/user/[^/]+(/[^/]+)?/(api/kernels/[^/]+/channels|terminals/websocket))")
 WRITE_PATHS = (r"^(POST|PUT|PATCH|DELETE) /erp/(api/resource/|api/v2/document/|api/method/("
                r"frappe\.desk\.form\.save\.savedocs|frappe\.client\.(insert|insert_many|save|submit|cancel|delete|set_value|rename_doc|bulk_update)"
                r"|frappe\.desk\.doctype\.bulk_update\.|frappe\.model\.workflow\.apply_workflow|frappe\.desk\.form\.utils\.|frappe\.desk\.reportview\.delete_items"
@@ -314,12 +323,14 @@ def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe")
         lines = [head, "set $fleet_lease_bar '';",
                  f'if ($uri ~ "{STAFF_PATHS_IIAB}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
                  "sub_filter '</body>' '$fleet_lease_bar</body>';"]
-        if stage == "restricted":
+        if stage in ("restricted", "readonly"):
             lines += [f"location = /__fleet_lease_paused {{ internal; default_type text/html; return 503 '{paused_page(st, platform)}'; }}",
-                      f'if ($uri ~ "{PAUSED_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}']
+                      f'if ($uri ~ "{PAUSED_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}',
+                      'set $fleet_lease_write "$request_method $uri?$args";']
+        if stage == "restricted":
+            lines.append(f'if ($fleet_lease_write ~ "{UPLOAD_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}')
         if stage == "readonly":
             lines += [f"location = /__fleet_lease_readonly {{ internal; default_type text/plain; charset utf-8; return 503 '{readonly_answer(st, platform)}'; }}",
-                      'set $fleet_lease_write "$request_method $uri?$args";',
                       f'if ($fleet_lease_write ~ "{WRITE_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_readonly last; }}']
         return "\n".join(lines) + "\n"
     lines = [head,
@@ -694,7 +705,7 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
     # mode; a box that is still in that mode under this agent's own readonly is brought to the
     # new form, whatever the lease now says. An operator's own maintenance mode outside a
     # readonly stage is never touched.
-    if old == "readonly" and platform == "frappe" and "stage readonly" not in current_nginx(platform) and maintenance_flag(c):
+    if old == "readonly" and platform == "frappe" and "$fleet_lease_write" not in current_nginx(platform) and maintenance_flag(c):
         # only the old form: once the include holds the read-only stage, a maintenance mode is the hub's or an operator's
         rc = maintenance(c, False)
         if rc:
@@ -717,10 +728,13 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
             notes.append(what + " (written; this box's nginx does not read the lease include, so its pages do not change)")
             return "; ".join(notes), new, "absent"
         served = "ok" if nginx_reload() else "pending"
-        if served != "ok" and text:
+        rolled_back = served != "ok" and bool(text)
+        if rolled_back:
             put(lease_nginx_path(platform), before)   # never a file nginx refused left where its next start would read it
         # (an empty text — a stage lifted — stays even when nginx refused for another reason: its next reload lifts it)
         notes.append(what if served == "ok" else what + " (nginx did not take it: the pages are still the stage before, and that text is kept; tried again on the next run)")
+        if rolled_back:
+            return "; ".join(notes), old, served       # what is enforced is still the stage before
     return "; ".join(notes), new, served
 
 
@@ -890,13 +904,23 @@ def main() -> int:
         if len(argv) == 3 and argv[1] == "--suspend":
             if box_platform(c) != "iiab":
                 print("this box carries a bench: its pause is the bench's maintenance mode (fleet suspend from the hub), not the lease's stage")
-                return 2
+                return 3
             STATE.mkdir(parents=True, exist_ok=True)
             had = SUSPEND_MARK.read_text() if SUSPEND_MARK.exists() else None
-            put(SUSPEND_MARK, json.dumps({"reason": argv[2][:200], "since": dt.date.today().isoformat()}))
-            print(f"paused at the hub's request ({argv[2][:80]}): at least the restricted stage, until the hub lifts it")
-            lease(c)
-            if enforced_now() in ("restricted", "readonly"):
+            since = dt.date.today().isoformat()
+            try:
+                since = json.loads(had).get("since") or since if had else since   # a second suspend keeps the first one's date
+            except ValueError:
+                pass
+            put(SUSPEND_MARK, json.dumps({"reason": argv[2][:200], "since": since}))
+            try:
+                lease(c)
+                took = enforced_now() in ("restricted", "readonly")
+            except Exception as e:                     # whatever stopped the run, the box is as it was
+                print(f"the lease run stopped: {e.__class__.__name__}: {str(e)[:120]}")
+                took = False
+            if took:
+                print(f"paused at the hub's request ({argv[2][:80]}): at least the restricted stage, until the hub lifts it")
                 return 0
             # not taken: the box is as it was, so no pause is left to land on a later run
             if had is None:
@@ -907,14 +931,25 @@ def main() -> int:
             return 1
         if len(argv) == 2 and argv[1] == "--resume":
             had = SUSPEND_MARK.read_text() if SUSPEND_MARK.exists() else None
+            text_before = current_nginx("iiab")
+            state_before = (STATE / "lease-state.json").read_text() if (STATE / "lease-state.json").exists() else None
             SUSPEND_MARK.unlink(missing_ok=True)
-            print("the hub's pause lifted: the lease's own stage applies")
-            lease(c)
-            if nginx_pending() and had is not None:
-                put(SUSPEND_MARK, had)                # the pages still show the pause: it stays recorded, and the hub keeps it
-                print("the lift did not take (nginx did not take the change): the pause stays")
-                return 1
-            return 0
+            try:
+                lease(c)
+                took = not nginx_pending()
+            except Exception as e:
+                print(f"the lease run stopped: {e.__class__.__name__}: {str(e)[:120]}")
+                took = False
+            if took or had is None:
+                print("the hub's pause lifted: the lease's own stage applies")
+                return 0
+            # not taken: the pause stays, on the pages and in the record, as the hub keeps it
+            put(SUSPEND_MARK, had)
+            put(lease_nginx_path("iiab"), text_before)
+            if state_before is not None:
+                put(STATE / "lease-state.json", state_before)
+            print("the lift did not take (nginx did not take the change): the pause stays")
+            return 1
         if len(argv) != 1:
             print(__doc__)
             return 2
