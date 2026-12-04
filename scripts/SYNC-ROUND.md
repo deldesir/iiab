@@ -182,7 +182,12 @@ a release manifest instead; `RESTORE=0` keeps the current database (code-only). 
   check that `location.pathname` keeps the prefix after `frappe.set_route(...)`
   (a list, a workspace, a form, a cross-shell route), that no `a[href^="/desk"]`
   is left on the page, and that no 30x hops are seen for `/api/method` or
-  `/website_script.js` during a desk session. Builder page data scripts run in
+  `/website_script.js` during a desk session. The kept check for the requests:
+  `uv run --with playwright scripts/subpath-browser-check.py <box>/erp login ""`
+  as a visitor, and with `SUBPATH_CHECK_USER`/`SUBPATH_CHECK_PASSWORD` set for desk
+  pages (`desk`, `desk/item`, ...); it lists every request outside the prefix and
+  fails when there is one. `scripts/subpath-scan.py` (printed by the sync) says
+  where upstream added addresses from the root. Builder page data scripts run in
   Builder's own sandbox (no `frappe.call`); the storefront's `/store` script
   uses the sandbox helpers and lives in the storefront repo as
   `data_script.py`.
