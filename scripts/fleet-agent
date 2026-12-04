@@ -41,6 +41,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -395,6 +396,21 @@ def bench_cmd(c: dict, args: str) -> str:
 
 BOX_BACKUPS = Path(os.environ.get("FLEET_BOX_BACKUPS", "/library/backups/box"))
 KEEP_COPIES_DAYS = 7
+# What a copy leaves out: what an app can rebuild (thumbnails, caches), its bin and its old versions,
+# and logs. Matched against each file's path inside the tar.
+BACKUP_EXCLUDES = ("*/appdata_*/preview/*", "*/appdata_*/preview", "*/files_trashbin/*", "*/files_versions/*", "*/cache/*", "*.log", "*.log.*")
+
+
+def sqlite_copy(src: Path, stage: Path) -> Path | None:
+    """A consistent copy of a live SQLite database, through the engine's own backup, placed in
+    `stage` under the same path; None when sqlite3 is not there (the live file is taken instead)."""
+    dest = stage / src.relative_to("/")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(["sqlite3", str(src), f".backup '{dest}'"], capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return dest if r.returncode == 0 and dest.exists() else None
 
 
 def backup(c: dict, today: dt.date | None = None) -> int:
@@ -402,8 +418,11 @@ def backup(c: dict, today: dt.date | None = None) -> int:
     the DBS databases its configuration names (from the catalog rows of the services it carries),
     under BOX_BACKUPS/<date>/ — box-data-<stamp>.tar.gz and one <db>.sql.gz per database — kept
     seven days. A path that does not exist is noted and skipped: a service switched off leaves no
-    data, and that is not a failed backup. The copy is this box's only one until the observer's
-    fleet-backup-mail pulls it (a `box=<host>` entry there); the hub's check says which it is."""
+    data, and that is not a failed backup. Caches, trash, old versions and logs are left out; a
+    live SQLite database is copied through its own engine. The copy is not made when the disk
+    holds less than twice the last copy's size: a backup must not be what fills the partition the
+    content lives on. The copy is this box's only one until the observer's fleet-backup-mail pulls
+    it (a `box=<host>` entry there); the hub's check says which it is."""
     paths = [x for x in (c.get("DATA") or "").split() if x]
     dbs = [x for x in (c.get("DBS") or "").split() if x]
     if not paths and not dbs:
@@ -415,6 +434,11 @@ def backup(c: dict, today: dt.date | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(BOX_BACKUPS, 0o700)
     os.chmod(out, 0o700)
+    last = max((p.stat().st_size for p in BOX_BACKUPS.glob("20??-??-??/box-data-*.tar.gz")), default=0)
+    free = shutil.disk_usage(BOX_BACKUPS).free
+    if last and free < 2 * last:
+        print(f"not copied: {free // 2**20} MB free where the copies live, the last copy took {last // 2**20} MB; a backup must not fill the content's partition")
+        return 1
     have = [x for x in paths if os.path.exists(x)]
     for x in paths:
         if x not in have:
@@ -422,13 +446,27 @@ def backup(c: dict, today: dt.date | None = None) -> int:
     rc = 0
     if have:
         tarball = out / f"box-data-{stamp}.tar.gz"
-        r = subprocess.run(["tar", "-czpf", str(tarball) + ".new", "-C", "/", *[x.lstrip("/") for x in have]], capture_output=True, text=True, timeout=3600)
-        if r.returncode in (0, 1):                     # 1: a file changed while it was read; the archive is whole
+        stage = Path(tempfile.mkdtemp(prefix="fleet-backup-", dir=str(out)))
+        live, staged = [], []
+        for x in have:
+            copy = sqlite_copy(Path(x), stage) if Path(x).is_file() and Path(x).suffix in (".sqlite", ".sqlite3", ".db") else None
+            (staged if copy else live).append(x.lstrip("/"))
+        argv = ["tar", "-czpf", str(tarball) + ".new", *[f"--exclude={e}" for e in BACKUP_EXCLUDES], "-C", "/", *live]
+        if staged:
+            argv += ["-C", str(stage), *staged]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=3600)
+            code, err = r.returncode, r.stderr
+        except subprocess.TimeoutExpired:
+            code, err = 124, "tar ran over an hour and was stopped"
+        shutil.rmtree(stage, ignore_errors=True)
+        if code in (0, 1):                             # 1: a file changed while it was read; the archive is whole
             os.replace(str(tarball) + ".new", tarball)
-            print(f"data copied: {tarball} ({tarball.stat().st_size} bytes, {len(have)} path{'s' if len(have) != 1 else ''})")
+            print(f"data copied: {tarball} ({tarball.stat().st_size} bytes, {len(have)} path{'s' if len(have) != 1 else ''}"
+                  + (f", {len(staged)} database{'s' if len(staged) != 1 else ''} copied through sqlite" if staged else "") + ")")
         else:
             Path(str(tarball) + ".new").unlink(missing_ok=True)
-            print(f"tar failed (rc={r.returncode}): {r.stderr.strip()[-200:]}")
+            print(f"tar failed (rc={code}): {err.strip()[-200:]}")
             rc = 1
     for db in dbs:
         if not re.fullmatch(r"[A-Za-z0-9_]+", db):
@@ -449,7 +487,7 @@ def backup(c: dict, today: dt.date | None = None) -> int:
             when = dt.date.fromisoformat(d.name)
         except ValueError:
             continue
-        if (today - when).days > KEEP_COPIES_DAYS:
+        if (today - when).days >= KEEP_COPIES_DAYS:      # seven dated copies stay: today's and the six before
             subprocess.run(["rm", "-rf", str(d)], check=False)
             print(f"old copy removed: {d.name}")
     return rc

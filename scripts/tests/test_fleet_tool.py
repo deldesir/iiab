@@ -4,6 +4,7 @@ FLEET_NO_NETWORK (conftest.py)."""
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -619,6 +620,79 @@ def test_the_agent_copies_the_data_its_rows_name_and_keeps_a_week(tmp_path, monk
     back = restore / str(data).lstrip("/")
     assert (back / "db.sqlite3").read_bytes() == b"the learners' progress" and (back / "options.ini").read_text() == "[Deployment]\n"
     assert agent.backup({"DATA": "", "DBS": ""}) == 0 and "nothing to copy" in capsys.readouterr().out
+
+
+def test_the_copy_leaves_out_what_an_app_rebuilds_and_stops_when_the_disk_is_short(tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    data = tmp_path / "nextcloud" / "data"; (data / "appdata_x" / "preview").mkdir(parents=True); (data / "files_trashbin").mkdir()
+    (data / "appdata_x" / "preview" / "big.png").write_bytes(b"0" * 5000); (data / "files_trashbin" / "old.txt").write_bytes(b"1" * 5000)
+    (data / "alice" / "files").mkdir(parents=True); (data / "alice" / "files" / "notes.txt").write_text("kept")
+    (data / "nextcloud.log").write_text("log")
+    argv = {}
+    real = agent.subprocess.run
+
+    def run(cmd, **kw):
+        if cmd[0] == "tar":
+            argv["tar"] = cmd
+        return real(cmd, **kw)
+    monkeypatch.setattr(agent.subprocess, "run", run)
+    assert agent.backup({"DATA": str(data), "DBS": ""}, today=dt.date(2026, 12, 4)) == 0
+    assert any(a.startswith("--exclude=") and "files_trashbin" in a for a in argv["tar"]) and "--exclude=*.log" in argv["tar"]
+    tarball = next((tmp_path / "backups" / "2026-12-04").glob("box-data-*.tar.gz"))
+    names = subprocess.run(["tar", "-tzf", str(tarball)], capture_output=True, text=True).stdout
+    assert "alice/files/notes.txt" in names and "preview/big.png" not in names and "old.txt" not in names and "nextcloud.log" not in names
+    # the disk is short: no copy, and said
+    monkeypatch.setattr(agent.shutil, "disk_usage", lambda p: type("u", (), {"free": 10})())
+    assert agent.backup({"DATA": str(data), "DBS": ""}, today=dt.date(2026, 12, 5)) == 1
+    assert "a backup must not fill the content's partition" in capsys.readouterr().out
+    assert not (tmp_path / "backups" / "2026-12-05").glob("box-data-*")  or not list((tmp_path / "backups" / "2026-12-05").glob("box-data-*"))
+
+
+def test_a_tar_that_runs_over_an_hour_is_a_failed_copy_not_a_traceback(tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    (tmp_path / "d").mkdir(); (tmp_path / "d" / "f").write_text("x")
+
+    def slow(cmd, **kw):
+        if cmd[0] == "tar":
+            raise agent.subprocess.TimeoutExpired(cmd, 3600)
+        return agent.subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(agent.subprocess, "run", slow)
+    assert agent.backup({"DATA": str(tmp_path / "d"), "DBS": ""}, today=dt.date(2026, 12, 4)) == 1
+    assert "ran over an hour" in capsys.readouterr().out
+    assert not list((tmp_path / "backups" / "2026-12-04").glob("*.new"))
+
+
+def test_a_live_sqlite_database_is_copied_through_its_own_engine(tmp_path, monkeypatch, capsys):
+    import datetime as dt, sqlite3
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    db = tmp_path / "kolibri" / "db.sqlite3"; db.parent.mkdir()
+    con = sqlite3.connect(db); con.execute("create table t(x)"); con.execute("insert into t values ('progress')"); con.commit(); con.close()
+    assert agent.backup({"DATA": str(db), "DBS": ""}, today=dt.date(2026, 12, 4)) == 0
+    out = capsys.readouterr().out
+    if shutil.which("sqlite3"):
+        assert "1 database copied through sqlite" in out
+    tarball = next((tmp_path / "backups" / "2026-12-04").glob("box-data-*.tar.gz"))
+    restore = tmp_path / "restore"; restore.mkdir()
+    subprocess.run(["tar", "-xzpf", str(tarball), "-C", str(restore)], check=True)
+    back = sqlite3.connect(restore / str(db).lstrip("/"))
+    assert back.execute("select x from t").fetchone() == ("progress",)
+
+
+def test_seven_copies_stay(tmp_path, monkeypatch, capsys):
+    import datetime as dt
+    agent = _agent()
+    monkeypatch.setattr(agent, "BOX_BACKUPS", tmp_path / "backups")
+    (tmp_path / "d").mkdir(); (tmp_path / "d" / "f").write_text("x")
+    for days in (1, 2, 6, 7, 8):
+        d = tmp_path / "backups" / (dt.date(2026, 12, 4) - dt.timedelta(days=days)).isoformat(); d.mkdir(parents=True); (d / "box-data-x.tar.gz").write_bytes(b"x")
+    assert agent.backup({"DATA": str(tmp_path / "d"), "DBS": ""}, today=dt.date(2026, 12, 4)) == 0
+    kept = sorted(p.name for p in (tmp_path / "backups").iterdir())
+    assert kept == ["2026-11-28", "2026-12-02", "2026-12-03", "2026-12-04"]          # today and the six days before; the 27th and 26th gone
 
 
 def test_a_database_name_that_is_not_one_is_never_run(tmp_path, monkeypatch, capsys):
