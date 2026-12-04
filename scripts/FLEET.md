@@ -41,9 +41,12 @@ and contacts live in the hub's private inventory, never in this repository.
   not a box nothing is known about). The units held to active come from the services the box
   carries, not from the bench's three targets; the probe leaves the bench's questions unasked
   where there is none and reads instead the distribution's release (`IIAB_RELEASE` in
-  `/etc/iiab/iiab.env`) and the free space of a content partition of its own. Commands that only
-  mean something on a bench (`upgrade`, `rollback`, `suspend`, `resume`, `export`, `offboard`)
-  refuse such a box and say what will serve it instead.
+  `/etc/iiab/iiab.env`) and the free space of the box's content root — its own `content_base`
+  where it records one, else the distribution's default — which the probe names beside the
+  reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `suspend`,
+  `resume`, `export`, `offboard`, `manifest capture --from`, `assistant`) refuse such a box and
+  say what will serve it instead, and the nightly dunning refuses the pause itself: the record
+  still follows the money (active → grace), and only the pause waits for the lease's own stage.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
 - **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
@@ -389,7 +392,10 @@ reading, the distribution's release and its content partition), its digest line,
 `fleet runrole`, `fleet reboot`, `fleet keys`, `fleet vars`, `fleet hostname`, and its record on
 the fleet site. What is not built yet, and refuses rather than pretending: a backup shape of its
 own (the check says so in one INFO line instead of a false CRIT), the pause and the export, and
-a release that means the distribution rather than a bench manifest. An offline box of this kind
+a release that means the distribution rather than a bench manifest. Its monitors are what its
+services declare, so a box of this kind should carry its `services` list from the day it joins: a
+record that declares none is seeded as a classic shop box (two monitors it cannot answer). An
+offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 
