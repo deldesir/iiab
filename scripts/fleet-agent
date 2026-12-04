@@ -30,6 +30,9 @@ SITE, BENCH, MAINTENANCE_WINDOW, FREEZE_WINDOWS, TIMEZONE). Stdlib only. Runs as
 The metrics come from fleet-probe, installed beside this script: the same file the hub sends over
 ssh to the boxes it can reach, so a report and a pull check measure the same things the same way.
 
+fleet-agent lease --suspend REASON | --resume
+                     — on a box without a bench: the hub's pause on demand (fleet suspend / resume),
+                       applied as the restricted stage until lifted
 fleet-agent backup   — on a box without a bench: the nightly copy of the DATA paths and DBS databases
                        its configuration names, under /library/backups/box/<date>/, kept seven days
 """
@@ -97,6 +100,19 @@ PAGE_STYLE = ("body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Rob
               "h1{font-size:1.35rem;margin:0 0 .75rem}h1+p{margin-top:0}p{margin:.5rem 0}a{color:#1d4ed8}.en{color:#4b5563}hr{border:0;border-top:1px solid #e5e7eb;margin:1.5rem 0}")
 
 
+SUSPEND_MARK = STATE / "suspended.json"        # the hub's pause on demand (fleet suspend), on a box without a bench
+
+
+def suspended() -> dict | None:
+    """The pause the hub asked for, or None: {"reason", "since"}. Read by the lease run, which
+    then enforces the restricted stage whatever the lease's own date says."""
+    try:
+        d = json.loads(SUSPEND_MARK.read_text())
+        return d if isinstance(d, dict) and d.get("since") else None
+    except (OSError, ValueError):
+        return None
+
+
 def box_platform(c: dict) -> str:
     """What this box carries: the configuration's PLATFORM, else read off the box itself — the
     distribution's environment file with no bench directory is a box without a bench."""
@@ -128,8 +144,18 @@ def date_en(d: dt.date) -> str:
 def lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
     """The words of a stage, French then English, with the dates and the provider's contact
     from the lease: the bar on every staff page, and the paused page's two paragraphs. On a box
-    without a bench the stages mean the second ladder, and say so."""
-    expires = dt.date.fromisoformat(st["expires"])
+    without a bench the stages mean the second ladder, and say so; a pause the provider asked for
+    (st["suspended"]) says that instead of a date the lease ran out."""
+    if stage == "restricted" and st.get("suspended") and platform == "iiab":
+        since = dt.date.fromisoformat(st["suspended"]["since"])
+        contact, provider = nginx_text(st.get("contact") or ""), nginx_text(st.get("provider") or "")
+        who = f"{provider} : {contact}" if provider and contact else (contact or provider)
+        return {"contact_fr": f"Contact : {who}." if who else "Contactez votre fournisseur de service.",
+                "contact_en": f"Contact: {who}." if who else "Please contact your service provider.",
+                "fr": f"Service en pause depuis le {date_fr(since)} à la demande du fournisseur : la gestion de la boîte (console, dépôts, comptes) est suspendue, la lecture continue.",
+                "en": f"Service paused since {date_en(since)} at the provider's request: the box's management (console, uploads, accounts) is off, the reading continues.",
+                "color": "#7f1d1d"}
+    expires = dt.date.fromisoformat(st["expires"]) if st.get("expires") else dt.date.today()
     grace_end = expires + dt.timedelta(days=int(st.get("grace_days") or 0))
     left = int(st.get("days_left") or 0)
     contact, provider = nginx_text(st.get("contact") or ""), nginx_text(st.get("provider") or "")
@@ -174,7 +200,7 @@ def bar_html(stage: str, st: dict, today: dt.date, platform: str = "frappe") -> 
     a single-quoted nginx string, and nothing in it starts with '="/' (the site's own
     sub_filters would prefix it)."""
     t = lease_texts(stage, st, platform)
-    key = f"{stage}-{st['expires']}-{today.isoformat()}"
+    key = f"{stage}-{st.get('expires') or 'paused'}-{today.isoformat()}"
     return (f'<div id="fleet-lease-bar" role="status" style="{BAR_STYLE};background:{t["color"]}">'
             f'<span lang="fr">{t["fr"]} {t["contact_fr"]}</span> <span style="opacity:.6">&middot;</span> '
             f'<span lang="en">{t["en"]} {t["contact_en"]}</span>'
@@ -227,7 +253,7 @@ def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe")
         return ""
     staff, paused, writes = (STAFF_PATHS_IIAB, PAUSED_PATHS_IIAB, WRITE_PATHS_IIAB) if platform == "iiab" else (STAFF_PATHS, PAUSED_PATHS, WRITE_PATHS)
     body_type = ("text/plain;charset=utf-8" if platform == "iiab" else "application/json") if stage == "readonly" else "text/html"
-    lines = [f"# written by fleet-agent lease: stage {stage} (lease expires {st['expires']}, checked {today}). Rewritten daily; empty once a valid lease arrives.",
+    lines = [f"# written by fleet-agent lease: stage {stage} (lease expires {st.get('expires') or '-'}, checked {today}). Rewritten daily; empty once a valid lease arrives.",
              f"default_type {body_type};",
              "set $fleet_lease_bar '';",
              f'if ($request_uri ~ "{staff}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
@@ -647,6 +673,10 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         st["unlocked"] = today.isoformat()
     platform = box_platform(c)
     st["platform"] = platform
+    forced = suspended() if platform == "iiab" else None
+    if forced:
+        want = "restricted"                       # the hub's pause on demand: the restricted stage, until the hub lifts it
+        st["suspended"] = forced
     text = render_nginx(want, st, today, platform) if want else ""
     retry = prev.get("nginx") == "pending"
     if want != (prev.get("enforced") or "") or (want and text != current_nginx(platform)) or retry:
@@ -740,6 +770,15 @@ def main() -> int:
             return unlock(c, argv[2])
         if len(argv) == 3 and argv[1] == "--apply":
             return apply_line(c, sys.stdin.read() if argv[2] == "-" else argv[2])
+        if len(argv) == 3 and argv[1] == "--suspend":
+            STATE.mkdir(parents=True, exist_ok=True)
+            put(SUSPEND_MARK, json.dumps({"reason": argv[2][:200], "since": dt.date.today().isoformat()}))
+            print(f"paused at the hub's request ({argv[2][:80]}): the restricted stage, until the hub lifts it")
+            return lease(c)
+        if len(argv) == 2 and argv[1] == "--resume":
+            SUSPEND_MARK.unlink(missing_ok=True)
+            print("the hub's pause lifted: the lease's own stage applies")
+            return lease(c)
         if len(argv) != 1:
             print(__doc__)
             return 2

@@ -290,7 +290,7 @@ def test_a_bench_less_box_joins_the_digest_and_the_shops_lines_do_not_change(scr
 
 
 def test_a_command_that_needs_a_bench_refuses_a_box_without_one(scratch, fake, bench_less):
-    for argv in (["suspend", "box-004"], ["resume", "box-004"], ["upgrade", "box-004"], ["rollback", "box-004"], ["export", "box-004"], ["offboard", "box-004"]):
+    for argv in (["upgrade", "box-004"], ["rollback", "box-004"]):
         with pytest.raises(SystemExit, match="carries the distribution without a bench"):
             cli.main(argv)
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]     # nothing was sent to the box
@@ -321,19 +321,21 @@ def test_the_mirror_sends_what_each_box_carries(scratch, fake, bench_less, monke
     assert {b["box_id"]: b["platform"] for b in sent["boxes"]} == {"box-001": "frappe", "box-002": "frappe", "box-003": "frappe", "box-004": "iiab"}
 
 
-def test_the_nightly_dunning_never_pauses_a_box_without_a_bench(scratch, fake, bench_less):
-    """The record still follows the money, but the pause does not: a box with no bench is paused
-    by its lease, not by the bench's maintenance mode, so the nightly run says so and sends
-    nothing to the box."""
+def test_the_nightly_dunning_pauses_a_box_without_a_bench_through_its_agent(scratch, fake, bench_less):
+    """The record follows the money, and past the grace the pause is the lease's restricted stage,
+    applied by the box's own agent: the management off, the reading on. Never the bench."""
     inv = config.load_inventory()
     assert lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 5}}, apply=True) == ["box-004 school: overdue 5 d -> grace"]
     assert _box(inv, "box-004")["status"] == "grace"
+    fake.hosts["school.example.test"]["run"]["fleet-agent lease --suspend"] = (0, "paused at the hub's request")
+    fake.hosts["school.example.test"]["run"]["fleet-agent lease --resume"] = (0, "the hub's pause lifted")
     lines = lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 40}}, apply=True)
-    assert len(lines) == 1 and "no bench on this box" in lines[0], lines
-    assert _box(config.load_inventory(), "box-004")["status"] == "grace"       # not suspended
-    ok, msg = lifecycle.resume_box(inv, _box(inv, "box-004"))
-    assert not ok and "no bench on this box" in msg
-    assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
+    assert len(lines) == 1 and "its management is off, the reading continues" in lines[0], lines
+    assert _box(config.load_inventory(), "box-004")["status"] == "suspended"
+    sent = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "flock" not in c[2]]      # the release lock is looked at first
+    assert sent == ["/usr/local/sbin/fleet-agent lease --suspend 'unpaid 40 d past due, grace 14 d'"]       # the agent, never the bench
+    assert lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 0}}, apply=True) == ["box-004 school: paid -> box-004 school resumed"]
+    assert _box(config.load_inventory(), "box-004")["status"] == "active"
 
 
 def test_the_retail_line_and_a_manifest_refuse_a_box_without_a_bench(scratch, fake, bench_less):
@@ -741,6 +743,68 @@ def test_the_agent_writes_where_the_distribution_reads_and_says_so(tmp_path, mon
     (tmp_path / "server.conf").write_text("server {\n}\n")                      # a server.conf that reads nothing: said, not pretended
     said, enforced, served = agent.apply_stage({"PLATFORM": "iiab"}, "restricted", "readonly", agent.render_nginx("readonly", _school_lease(), dt.date(2026, 12, 25), "iiab"), platform="iiab")
     assert served == "absent" and "does not read the lease include" in said
+
+
+# ---- pause, export and leave, for a box without a bench -------------------------------------------
+
+def test_a_box_without_a_bench_is_paused_and_resumed_through_its_agent(scratch, fake, bench_less, capsys):
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-agent lease --suspend"] = (0, "paused at the hub's request (unpaid): the restricted stage, until the hub lifts it")
+    run["fleet-agent lease --resume"] = (0, "the hub's pause lifted: the lease's own stage applies")
+    assert cli.main(["suspend", "box-004", "--reason", "unpaid"]) == 0
+    out = capsys.readouterr().out
+    assert "its management is off, the reading continues" in out and _box(config.load_inventory(), "box-004")["status"] == "suspended"
+    assert [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "flock" not in c[2]] == ["/usr/local/sbin/fleet-agent lease --suspend unpaid"]
+    assert cli.main(["resume", "box-004"]) == 0
+    assert _box(config.load_inventory(), "box-004")["status"] == "active"
+    run["fleet-agent lease --suspend"] = (127, "bash: /usr/local/sbin/fleet-agent: No such file or directory")
+    assert cli.main(["suspend", "box-004"]) == 1                                   # refused, and said why
+    assert "the agent is not on this box: fleet lease deploy box-004" in capsys.readouterr().out
+    assert _box(config.load_inventory(), "box-004")["status"] == "active"
+
+
+def test_the_agents_pause_on_demand_is_the_restricted_stage_until_lifted(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    monkeypatch.setattr(agent, "STATE", tmp_path / "state")
+    monkeypatch.setattr(agent, "SUSPEND_MARK", tmp_path / "state" / "suspended.json")
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "no-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", tmp_path / "no-lease.pub")
+    monkeypatch.setattr(agent, "LEASE_NGINX_IIAB", tmp_path / "conf.d" / "fleet-lease.conf")
+    (tmp_path / "conf.d").mkdir()
+    monkeypatch.setattr(agent, "NGINX_SERVER_CONF", tmp_path / "server.conf")
+    (tmp_path / "server.conf").write_text("include /etc/nginx/conf.d/*;\n")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    (tmp_path / "agent.conf").write_text("PLATFORM=iiab\n")
+    monkeypatch.setattr(agent, "CONF", tmp_path / "agent.conf")
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--suspend", "unpaid 40 d"])
+    assert agent.main() == 0
+    text = (tmp_path / "conf.d" / "fleet-lease.conf").read_text()
+    assert "stage restricted" in text and "at the provider&#39;s request" in text or "at the provider's request" in text
+    assert "la lecture continue" in text and "/erp/" not in text
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert st["state"] == "unleased" and st["enforced"] == "restricted" and st["suspended"]["reason"] == "unpaid 40 d"
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--resume"])
+    assert agent.main() == 0
+    assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == "" and not (tmp_path / "state" / "suspended.json").exists()
+    assert json.loads((tmp_path / "state" / "lease-state.json").read_text())["enforced"] == ""
+
+
+def test_the_export_and_the_offboarding_of_a_box_without_a_bench_hand_over_its_copy(scratch, fake, bench_less, capsys):
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-agent backup && ls -td"] = (0, "data copied: /library/backups/box/2026-12-04/box-data-20261204_201500.tar.gz\n/library/backups/box/2026-12-04/\n")
+    assert cli.main(["export", "box-004"]) == 0
+    out = capsys.readouterr().out
+    assert "of its data paths and databases" in out
+    pulled = [c for c in fake.calls if c[0] == "rsync"]
+    assert pulled and pulled[0][1] == "root@school.example.test:/library/backups/box/2026-12-04/"
+    assert not [c for c in fake.calls if c[0] == "run_on" and "bench" in c[2]]
+    assert cli.main(["offboard", "box-004"]) == 0
+    out = capsys.readouterr().out
+    assert "marked offboarded" in out and "drop-site" not in out and "remove the data paths they name" in out
+    box = _box(config.load_inventory(), "box-004")
+    assert box["status"] == "offboarded" and box.get("wipe_due")
+    handover = next((scratch / "offboard" / "box-004").glob("*/HANDOVER.txt"))
+    assert "tar -xzpf box-data-*.tar.gz -C /" in handover.read_text() and "drop-site" not in handover.read_text() and "bench --site" not in handover.read_text()
 
 
 def test_the_agent_reports_a_box_without_a_bench(scratch):

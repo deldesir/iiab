@@ -51,12 +51,10 @@ and contacts live in the hub's private inventory, never in this repository.
   where there is none and reads instead the distribution's release (`IIAB_RELEASE` in
   `/etc/iiab/iiab.env`) and the free space of the box's content root — its own `content_base`
   where it records one, else the distribution's default — which the probe names beside the
-  reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `suspend`,
-  `resume`, `export`, `offboard`, `manifest capture --from`, `assistant`) refuse such a box and
-  say what will serve it instead; in a rollout (`upgrade --all`, or several boxes named) it is
-  skipped with a line and the shops go on. The nightly dunning refuses the pause itself: the
-  record still follows the money (active → grace), and only the pause waits for the lease's own
-  stage. A lease issued to such a box carries the ladder in its second meaning (the box's
+  reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `manifest capture
+  --from`, `assistant`) refuse such a box and say what will serve it instead; in a rollout
+  (`upgrade --all`, or several boxes named) it is skipped with a line and the shops go on. The
+  pause, the export and the offboarding go through the box's own agent (below). A lease issued to such a box carries the ladder in its second meaning (the box's
   management pauses, the reading never stops; see below); a reboot waits for the box's own home page, not for an ERP it
   does not have; the agent on an offline box of this kind applies no bench release and is not
   given the bench's upgrade script.
@@ -424,8 +422,13 @@ admin console, the uploads, the facility, device and coach pages, the file store
 notebooks' admin — behind a page that leads back to the reading, which goes on; `readonly` refuses
 the writes — uploads, new accounts, saved progress, wiki edits, files, notebooks — while signing in
 to read still works. The reading is never stopped by the clock; the day code lifts a stage for the
-day as on a shop; the check says what is enforced. What is not built yet, and refuses rather than
-pretending: the pause on demand and the export, and a release that means the distribution rather
+day as on a shop; the check says what is enforced. Its pause on demand (`fleet suspend`, and the nightly dunning past
+the grace) is the same restricted stage, applied at once by the box's own agent and held until
+`fleet resume` lifts it, whatever the lease's own date says: the management off, the reading on, the
+bar saying it is at the provider's request. `fleet export` and `fleet offboard` hand over the agent's
+copy of its data paths and databases, made on the spot and pulled to the hub, with a handover note
+that says how it is put back; the wipe, when its day comes, is the data paths the rows name. What is
+not built yet, and refuses rather than pretending: a release that means the distribution rather
 than a bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
