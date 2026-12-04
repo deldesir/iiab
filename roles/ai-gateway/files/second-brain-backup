@@ -187,6 +187,7 @@ for f in /opt/iiab/ai-gateway/.env.local \
          /etc/iiab/fleet-backup.conf \
          /etc/iiab/address-scan.names \
          /etc/iiab/forks.local.tsv \
+         /etc/iiab/second-brain-backup.dirs \
          /etc/iiab/fleet-backup.passphrase; do
     [ -f "$f" ] && cp -a "$f" "$DEST/$STAMP/$(echo "${f#/}" | tr / _)"
 done
@@ -220,6 +221,35 @@ if [ -f /etc/iiab/fleet.yml ]; then
         sudo -u postgres pg_dump -Fc semaphore > "$DEST/$STAMP/fleet/semaphore.pgdump" 2>/dev/null && echo "semaphore db ok"
     fi
     echo "fleet control plane ok"
+fi
+
+# ── Folders the operator names ─────────────────────────────────────────────────────────────
+# /etc/iiab/second-brain-backup.dirs lists, one absolute path per line (# starts a comment),
+# folders kept on this box that none of the stores above covers: a working folder of
+# hand-made files, a repository that lives only here. Each is tarred whole, its git history
+# included, into extra/<path>.tar.gz, so a new folder needs a line there and no change here.
+if [ -f /etc/iiab/second-brain-backup.dirs ]; then
+    mkdir -p "$DEST/$STAMP/extra"
+    while IFS= read -r dir || [ -n "$dir" ]; do
+        dir=${dir%%#*}
+        dir=${dir#"${dir%%[![:space:]]*}"}
+        dir=${dir%"${dir##*[![:space:]]}"}
+        dir=${dir%/}
+        [ -n "$dir" ] || continue
+        case "$dir" in
+            /?*) ;;
+            *) echo "WARN: '$dir' in second-brain-backup.dirs is not an absolute folder; skipped" >&2
+               continue ;;
+        esac
+        if [ ! -d "$dir" ]; then
+            echo "WARN: $dir (second-brain-backup.dirs) does not exist" >&2
+            continue
+        fi
+        name=$(echo "${dir#/}" | tr '/ ' '__')
+        tar -czf "$DEST/$STAMP/extra/$name.tar.gz" --exclude=__pycache__ \
+            -C "$(dirname "$dir")" "$(basename "$dir")" \
+            && echo "folder ok: $dir" || echo "WARN: $dir backup failed" >&2
+    done < /etc/iiab/second-brain-backup.dirs
 fi
 
 chmod 700 "$DEST"
