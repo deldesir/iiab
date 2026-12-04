@@ -10,11 +10,14 @@ never printed). Then:
   1. first-run database setup (SQLite) and the admin account, if still needed
   2. server settings: operator timezone, primary base URL, no update checks
   3. one default notification: webhook -> email bridge /send-json -> operator mailbox
-  4. per box, from the services it carries (all of them when it declares none):
+  4. per box, from the services it carries and the catalog's `monitor` marks (fleet_tool/monitors.py):
               "<id> <alias> ERP api"     erp:           keyword 'pong' on /erp/api/method/ping, TLS expiry on
               "<id> <alias> storefront"  storefront:    HTTP 200 on /
+              "<id> <alias> <name>"      any probe the catalog marks `monitor: {name, keyword?}`
+              "<id> <alias> home"        a box without a bench: its home page, through its redirect
               "<id> <alias> fleet site"  control-plane: keyword 'pong' on FLEET_PUBLIC_URL/api/method/ping
-              (just "<id> …" when alias = id)
+              (just "<id> …" when alias = id; a box with a bench that declares no services is a classic
+              shop box: ERP api and storefront)
   5. one push monitor "fleet-check" that `fleet check` feeds (down = a box failed)
   6. with --status-page, a status page /status/fleet listing the ERP api monitors (the
      monitor shows a status page without sign-in)
@@ -36,7 +39,15 @@ import requests
 import socketio
 import yaml
 
+# The planning of a box's monitors is the fleet tool's (fleet_tool/monitors.py): installed beside the
+# tool under /usr/local/lib, or in the repository this script runs from.
+for _p in (str(Path(__file__).resolve().parent), "/usr/local/lib", "/opt/iiab/iiab/scripts"):
+    if _p not in sys.path:
+        sys.path.append(_p)
+from fleet_tool.monitors import monitor_kind, monitor_name, planned_monitors  # noqa: E402
+
 INVENTORY = Path("/etc/iiab/fleet.yml")
+CATALOG = Path(os.environ.get("FLEET_CATALOG") or ("/etc/iiab/fleet-catalog.yml" if Path("/etc/iiab/fleet-catalog.yml").exists() else "/opt/iiab/iiab/scripts/fleet-catalog.yml"))
 CONF = Path("/etc/iiab/fleet.conf")
 BACKUP_CONF = Path("/etc/iiab/fleet-backup.conf")
 BRIDGE_ENV = Path("/opt/iiab/email-bridge/.env")
@@ -81,22 +92,10 @@ def parse_args():
     ap.add_argument("--prune", action="store_true", help="delete a box's monitors of kinds its services no longer warrant")
     ap.add_argument("--rename", nargs=2, metavar=("OLD", "NEW"), help="rename one box's monitors (old id -> new id) and exit")
     ap.add_argument("--alias", help="alias to show in the renamed monitors' names")
+    ap.add_argument("--old-alias", help="the alias the monitors carried before the rename (default: none, the id alone)")
     return ap.parse_args()
 
 
-KINDS = ("ERP api", "storefront", "fleet site", "check")
-
-
-def monitor_name(box_id: str, alias: str | None, kind: str) -> str:
-    return f"{box_id} {alias} {kind}" if alias and alias != box_id else f"{box_id} {kind}"
-
-
-def monitor_kind(name: str, box_id: str) -> str | None:
-    """Which kind a monitor named for box_id is ('<id> [alias] <kind>'), else None."""
-    for k in KINDS:
-        if name == f"{box_id} {k}" or (name.startswith(f"{box_id} ") and name.endswith(f" {k}") and " " not in name[len(box_id) + 1:-len(k) - 1]):
-            return k
-    return None
 
 
 def main() -> int:
@@ -191,7 +190,7 @@ def main() -> int:
         new_tok = __import__("hmac").new(push_token.encode(), f"box:{new}".encode(), __import__("hashlib").sha256).hexdigest()[:32]
         n = 0
         for m in list(state["monitors"].values()):
-            kind = monitor_kind(m.get("name", ""), old)
+            kind = monitor_kind(m.get("name", ""), old, args.old_alias)
             if not kind:
                 continue
             m = dict(m)
@@ -271,7 +270,7 @@ def main() -> int:
         if not args.prune:
             return
         for m in list(state["monitors"].values()):
-            kind = monitor_kind(m.get("name", ""), box_id)
+            kind = monitor_kind(m.get("name", ""), box_id, alias)
             if kind and kind not in keep:
                 r = sio.call("deleteMonitor", m["id"], timeout=30)
                 print(("monitor deleted: " if r.get("ok") else "monitor delete FAILED: ") + m["name"])
@@ -304,40 +303,21 @@ def main() -> int:
 
     import hmac, hashlib
     wanted = set(args.boxes.split(",")) if args.boxes else None
+    catalog = yaml.safe_load(CATALOG.read_text()) if CATALOG.exists() else {"services": {}}
     for b in sorted(inv["boxes"], key=lambda b: (b.get("canary_rank", 99), b["id"])):
         if wanted and b["id"] not in wanted:
             continue
-        host = b["host"]
-        conn = b.get("connectivity") or inv.get("defaults", {}).get("connectivity") or "public"
-        reach = b.get("reach") or {}
-        url_base = reach.get("http") or (f"https://{host}" if conn == "public" else f"http://{reach.get('ssh', host)}")
         alias = b.get("alias") or b["id"]
-        on_bench = (b.get("platform") or inv.get("defaults", {}).get("platform") or "frappe") == "frappe"
-        services = set(b.get("services") or (["erp", "storefront"] if on_bench else []))   # no declaration on a bench = a classic shop box
+        # what this box is owed, from the services it carries and the catalog's monitor marks
+        # (offline boxes are never polled; their push monitor below carries them)
         keep = {"check"}
-        if conn != "offline" and not on_bench:
-            # a box without a bench: its home page, followed through its redirect, is what its readers reach
-            keep.add("home")
-            ensure({"type": "http", "name": monitor_name(b["id"], alias, "home"), "url": f"{url_base}/", "interval": 120, "maxredirects": 5,
-                    "expiryNotification": conn == "public", "ignoreTls": conn != "public"})
-        if conn != "offline":   # offline boxes are never polled; their push monitor below carries them
-            if "erp" in services:
-                keep.add("ERP api")
-                mid = ensure({"type": "keyword", "name": monitor_name(b["id"], alias, "ERP api"), "url": f"{url_base}/erp/api/method/ping",
-                              "keyword": "pong", "interval": 60, "expiryNotification": conn == "public", "ignoreTls": conn != "public"},
-                             legacy=f"{b['id']} ERP api")
-                if mid:
-                    api_ids.append(mid)
-            if "storefront" in services:
-                keep.add("storefront")
-                ensure({"type": "http", "name": monitor_name(b["id"], alias, "storefront"), "url": f"{url_base}/", "interval": 120,
-                        "expiryNotification": conn == "public", "ignoreTls": conn != "public"}, legacy=f"{b['id']} storefront")
-            if "control-plane" in services and fleet_public:   # the hub: what matters is the fleet site, not a shop
-                keep.add("fleet site")
-                mid = ensure({"type": "keyword", "name": monitor_name(b["id"], alias, "fleet site"), "url": f"{fleet_public}/api/method/ping",
-                              "keyword": "pong", "interval": 60, "expiryNotification": False, "ignoreTls": True})
-                if mid:
-                    site_ids.append(mid)
+        for want in planned_monitors(b, catalog, inv, fleet_public):
+            keep.add(want["kind"])
+            mid = ensure(want["spec"], legacy=want.get("legacy"))
+            if mid and want.get("group") == "api":
+                api_ids.append(mid)
+            elif mid and want.get("group") == "site":
+                site_ids.append(mid)
         prune(b["id"], keep)
         if not args.no_push_monitors:
             # per-box push monitor: `fleet check` (or fleet-agent) feeds it; down = CRIT or STALE
