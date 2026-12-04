@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from . import config
-from .config import label, log_action, save_inventory
+from .config import label, log_action, require_bench, save_inventory
 from .transport import bench, refresh_checkout, run_on, scp_to
 
 KEYS_DIR = Path(os.environ.get("FLEET_ASSISTANT_KEYS", str(config.STATE / "assistant")))
@@ -33,6 +33,7 @@ def digits(number: str) -> str:
 def find_box(inv: dict, ref: str) -> dict:
     for b in inv["boxes"]:
         if ref in (b["id"], b.get("alias")):
+            require_bench(b, "the retail line is an assistant user on the box's own bench")
             return b
     sys.exit(f"fleet: no box {ref}")
 

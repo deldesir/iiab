@@ -70,9 +70,9 @@ def hub_backup_age_hours(host: str) -> float | None:
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
               "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
-              "iiab_release", "content_mount", "content_free_gb")
+              "iiab_release", "content_root", "content_mount", "content_free_gb")
 PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": "",
-                  "iiab_release": "", "content_mount": "", "content_free_gb": ""}
+                  "iiab_release": "", "content_root": "", "content_mount": "", "content_free_gb": ""}
 
 
 def probe_command(bench: str, site: str, since: str, units: list[str], targets: list[str]) -> str:
@@ -201,10 +201,11 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     cmount, cfree = raw.get("content_mount") or "", raw.get("content_free_gb", "")
     if cmount and cmount != "/" and str(cfree).isdigit():
         # a partition of its own for the content: the root disk finding above says nothing about it
+        where = f"{raw.get('content_root') or cmount} on {cmount}" if raw.get("content_root") else cmount
         if int(cfree) < 2:
-            f("CRIT", "content", f"content partition {cmount} free {cfree} GB")
+            f("CRIT", "content", f"content partition {where}: free {cfree} GB")
         elif int(cfree) < 10:
-            f("WARN", "content", f"content partition {cmount} free {cfree} GB")
+            f("WARN", "content", f"content partition {where}: free {cfree} GB")
     for u, st in (raw.get("monitor_units") or {}).items():
         if st != "active":
             f("CRIT", "unit", f"{u} is {st}")

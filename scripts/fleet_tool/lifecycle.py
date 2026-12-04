@@ -7,7 +7,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from .checks import judge_receivables
-from .config import OFFBOARD_DIR, label, log_action, require_bench, save_inventory, select_boxes
+from .config import OFFBOARD_DIR, is_frappe, label, log_action, require_bench, save_inventory, select_boxes
 from .site import push, site_get
 from .transport import bench, release_run_on, rsync, run_on
 
@@ -46,6 +46,8 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
     sign-ins and saves are refused."""
     if box["owner"] == "self":
         return False, "refusing to suspend one of our own boxes"
+    if not is_frappe(box):
+        return False, "a box without a bench carries the distribution without a bench: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
     if box["mode"] == "push":
         return False, "an offline box cannot be suspended from the hub (the agent does not apply status yet)"
     if release_run_on(box):
@@ -68,6 +70,8 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
 
 
 def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
+    if not is_frappe(box):
+        return False, "a box without a bench carries the distribution without a bench: its pause is the lease's restricted stage, not the bench's maintenance mode, and that stage is not built yet"
     if release_run_on(box):
         return False, BUSY
     rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))

@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from .config import RELEASES, save_inventory, select_boxes
+from .config import RELEASES, require_bench, save_inventory, select_boxes
 from .transport import run_on
 
 
@@ -66,6 +66,7 @@ def cmd_manifest(a, inv):
             if not hubs:
                 sys.exit("fleet: no box with role hub in the inventory: name the box to read with --from")
             box = hubs[0]
+        require_bench(box, "a release of the distribution is not a bench manifest (fleet manifest capture reads a bench's apps)")
         heads = heads_of(box)
         bad = [k for k, v in heads.items() if v == "?"]
         if not heads or bad:

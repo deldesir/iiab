@@ -8,12 +8,15 @@
 # without one, and then the questions only a bench can answer are left unasked), S (the site),
 # SINCE (the day's start, for the error log), TARGETS (the systemd targets to hold active,
 # space-separated, empty where there is no bench), UNITS (the box's monitored units,
-# space-separated, may be empty), IIAB_ENV and CONTENT (where the distribution records its
-# release and keeps its content).
+# space-separated, may be empty), IIAB_ENV and LOCAL_VARS (where the distribution records its
+# release and its own variables), CONTENT (where it keeps its content: unset, the box's own
+# content_base is read, and failing that the distribution's default).
 B=${B-/home/frappe/frappe-bench}; S=${S:-site.local}
 SINCE=${SINCE:-$(date +%F) 00:00:00}
 TARGETS=${TARGETS-frappe-bench-frappe-schedule frappe-bench-web.target frappe-bench-workers.target}
-IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}; CONTENT=${CONTENT:-/library}
+IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}; LOCAL_VARS=${LOCAL_VARS:-/etc/iiab/local_vars.yml}
+CONTENT=${CONTENT:-$(awk -F: '/^content_base:/{gsub(/["[:space:]]/,"",$2); print $2; exit}' "$LOCAL_VARS" 2>/dev/null)}
+CONTENT=${CONTENT:-/library}
 # shellcheck disable=SC2086   # the targets and the units are lists
 echo "targets=$([ -n "$TARGETS" ] && systemctl is-active $TARGETS 2>/dev/null | tr '\n' ' ')"
 echo "failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
@@ -49,5 +52,6 @@ echo "kernel_newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's/.*vmlinuz-//' | so
 echo "units=$([ -n "$UNITS" ] && systemctl is-active $UNITS 2>/dev/null | tr '\n' ',')"
 # the distribution's own release, and the content partition when the content has one of its own
 echo "iiab_release=$(grep -m1 '^IIAB_RELEASE=' "$IIAB_ENV" 2>/dev/null | cut -d= -f2- | tr -d '\"')"
+echo "content_root=$CONTENT"
 echo "content_mount=$(stat -c %m "$CONTENT" 2>/dev/null)"
 echo "content_free_gb=$([ -d "$CONTENT" ] && df -BG --output=avail "$CONTENT" 2>/dev/null | awk 'NR==2{print $1+0}')"

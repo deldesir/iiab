@@ -320,6 +320,46 @@ def test_the_mirror_sends_what_each_box_carries(scratch, fake, bench_less, monke
     assert {b["box_id"]: b["platform"] for b in sent["boxes"]} == {"box-001": "frappe", "box-002": "frappe", "box-003": "frappe", "box-004": "iiab"}
 
 
+def test_the_nightly_dunning_never_pauses_a_box_without_a_bench(scratch, fake, bench_less):
+    """The record still follows the money, but the pause does not: a box with no bench is paused
+    by its lease, not by the bench's maintenance mode, so the nightly run says so and sends
+    nothing to the box."""
+    inv = config.load_inventory()
+    assert lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 5}}, apply=True) == ["box-004 school: overdue 5 d -> grace"]
+    assert _box(inv, "box-004")["status"] == "grace"
+    lines = lifecycle.apply_dunning(inv, {"box-004": {"overdue_days": 40}}, apply=True)
+    assert len(lines) == 1 and "without a bench" in lines[0], lines
+    assert _box(config.load_inventory(), "box-004")["status"] == "grace"       # not suspended
+    ok, msg = lifecycle.resume_box(inv, _box(inv, "box-004"))
+    assert not ok and "without a bench" in msg
+    assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
+
+
+def test_the_retail_line_and_a_manifest_refuse_a_box_without_a_bench(scratch, fake, bench_less):
+    for argv in (["assistant", "setup", "box-004"], ["assistant", "bind", "box-004", "50912345678"],
+                 ["manifest", "capture", "--id", "2026.12-r1", "--from", "box-004"]):
+        with pytest.raises(SystemExit, match="carries the distribution without a bench"):
+            cli.main(argv)
+    assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
+
+
+def test_the_probe_reads_the_content_root_the_box_itself_records(tmp_path):
+    """Where the content lives is the box's own `content_base`, which is not always /library: the
+    probe reads it from the box's variables, says which root it used, and falls back to the
+    distribution's default when the box records none."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "local_vars.yml").write_text(f"kiwix_install: True\ncontent_base: {tmp_path / 'elsewhere'}\n")
+    env = {**os.environ, "B": "", "S": "", "TARGETS": "", "UNITS": "", "IIAB_ENV": "/nonexistent",
+           "LOCAL_VARS": str(tmp_path / "local_vars.yml")}
+    env.pop("CONTENT", None)
+    raw = checks.parse_probe(subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout, [])
+    assert raw["content_root"] == str(tmp_path / "elsewhere") and raw["content_free_gb"].isdigit() and raw["content_mount"]
+    assert raw["iiab_release"] == ""                       # no environment file: unknown, not invented
+    env["LOCAL_VARS"] = "/nonexistent"
+    raw = checks.parse_probe(subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout, [])
+    assert raw["content_root"] == "/library"               # the distribution's default, read or not
+
+
 def test_the_agent_reports_a_box_without_a_bench(scratch):
     agent = _agent()
     raw = agent.collect({"PLATFORM": "iiab", "UNITS": "no-such.service"})
