@@ -333,17 +333,17 @@ def judge_lease(raw: dict, f) -> None:
             left = ""
         f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
     elif state == "restricted" and (raw.get("platform") or "frappe") != "frappe":
-        f("CRIT", "lease", f"lease expired {expires}; nothing is paused on this box (a box without a bench has no stage to show yet)")
+        f("CRIT", "lease", f"lease expired {expires}; the box's management paused, the reading continues" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "restricted":
         f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "readonly" and (raw.get("platform") or "frappe") != "frappe":
-        f("CRIT", "lease", f"lease past its grace (expired {expires}); nothing is enforced on this box (a box without a bench has no stage to show yet)")
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: uploads, accounts and progress refused, the reading continues" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
     if lagging == "absent" and (raw.get("platform") or "frappe") != "frappe":
-        f("WARN", "lease", "the box's nginx does not read the lease include (a box without a bench has no include point for it yet): the notice and the pause are not shown on this box")
+        f("WARN", "lease", "the box's nginx does not read /etc/nginx/conf.d (the distribution's server.conf includes it; nginx -t on the box): the notice and the pause are not shown on this box")
     elif lagging == "absent":
         f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
     elif lagging:

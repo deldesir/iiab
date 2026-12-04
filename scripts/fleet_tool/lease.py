@@ -234,12 +234,6 @@ def issue(box: dict, inv: dict, days: int | None, grace: int | None, ladder: boo
     if blocked:
         raise Blocked(f"fleet: {label(box)} does not meet its obligations: " + "; ".join(blocked) + "\n  (renew anyway with --anyway)")
     d_days, d_grace = DAYS.get(box["connectivity"]) or (fleet_term(inv), int(box.get("grace_days") or 15))
-    if ladder and not is_frappe(box):
-        # Blocked, not a bare exit: the nightly renewal reports it for this box and goes on with the others
-        raise Blocked(f"fleet: {label(box)} carries the distribution without a bench: its nginx has no include for the lease yet, "
-                      "so a ladder would be recorded and never shown; issue without --ladder on until the box can hold one")
-    if ladder is None and not is_frappe(box):
-        ladder = False                                  # the lease is a record and a digest line here, until the box can enforce it
     today = today_for(box)
     lease = {"v": 1, "box": box["id"], "issued": today.isoformat(), "expires": (expires or today + dt.timedelta(days=days or d_days)).isoformat(),
              "grace_days": d_grace if grace is None else grace, "ladder": (box["owner"] != "self") if ladder is None else ladder}

@@ -56,8 +56,8 @@ and contacts live in the hub's private inventory, never in this repository.
   say what will serve it instead; in a rollout (`upgrade --all`, or several boxes named) it is
   skipped with a line and the shops go on. The nightly dunning refuses the pause itself: the
   record still follows the money (active → grace), and only the pause waits for the lease's own
-  stage. A lease issued to such a box carries no ladder (`--ladder on` is refused until the box's
-  nginx has an include for it); a reboot waits for the box's own home page, not for an ERP it
+  stage. A lease issued to such a box carries the ladder in its second meaning (the box's
+  management pauses, the reading never stops; see below); a reboot waits for the box's own home page, not for an ERP it
   does not have; the agent on an offline box of this kind applies no bench release and is not
   given the bench's upgrade script.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
@@ -414,9 +414,19 @@ mirrors it, so the check reads the copy off the box as it reads a shop's. Until 
 box, the check says so: INFO before the first copy, WARN while the only copy is on the box, CRIT when
 even that one is old. Restore: stop the services the rows name, `tar -xzpf box-data-*.tar.gz -C /`,
 `zcat <db>.sql.gz | mysql <db>` for each dump, start the services, `fleet check <id>` — the
-`RESTORE.txt` in every mailed bundle says the same. What is not built yet, and refuses rather than
-pretending: the pause and the export, and a release that means the distribution rather than a
-bench manifest. An offline box of this kind
+`RESTORE.txt` in every mailed bundle says the same. Its lease is the same signed lease every box applies itself
+(`fleet lease issue`, the ladder on for a customer's box), with the second meaning of the three
+stages: the agent writes its file at `/etc/nginx/conf.d/fleet-lease.conf`, which the
+distribution's `server.conf` reads at server level, so no role has to include it. `notice` puts
+the bar on every page the box's nginx serves itself (the home page; a page an app serves
+compressed through its proxy cannot carry it); `restricted` pauses the institution's half — the
+admin console, the uploads, the facility, device and coach pages, the file store's settings, the
+notebooks' admin — behind a page that leads back to the reading, which goes on; `readonly` refuses
+the writes — uploads, new accounts, saved progress, wiki edits, files, notebooks — while signing in
+to read still works. The reading is never stopped by the clock; the day code lifts a stage for the
+day as on a shop; the check says what is enforced. What is not built yet, and refuses rather than
+pretending: the pause on demand and the export, and a release that means the distribution rather
+than a bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 

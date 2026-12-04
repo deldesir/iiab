@@ -57,6 +57,11 @@ LEASE = Path(os.environ.get("FLEET_LEASE", "/etc/iiab/fleet-lease.json"))
 LEASE_PUB = Path(os.environ.get("FLEET_LEASE_PUB", "/etc/iiab/fleet-lease.pub"))
 LEASE_CODE = Path(os.environ.get("FLEET_LEASE_CODE", "/etc/iiab/fleet-lease.code"))    # this box's day-code secret, from the hub (fleet lease deploy)
 LEASE_NGINX = Path(os.environ.get("FLEET_LEASE_NGINX", "/etc/nginx/fleet-lease.conf"))   # included by the site's nginx file (erpnext role)
+# A box without a bench: the distribution's server.conf includes /etc/nginx/conf.d/* at server level,
+# so the agent's file goes straight there and needs no role to include it.
+LEASE_NGINX_IIAB = Path(os.environ.get("FLEET_LEASE_NGINX_IIAB", "/etc/nginx/conf.d/fleet-lease.conf"))
+NGINX_SERVER_CONF = Path(os.environ.get("FLEET_NGINX_SERVER_CONF", "/etc/nginx/server.conf"))
+IIAB_ENV_FILE = Path(os.environ.get("FLEET_IIAB_ENV", "/etc/iiab/iiab.env"))
 NOTICE_DAYS = 14
 # Where the lease speaks to the people who run the shop: the desk, the login page, the till and
 # the staff apps. Never the storefront: the shop's customers are not party to the subscription.
@@ -68,6 +73,15 @@ PAUSED_PATHS = r"^/erp/(app($|/)|$|shop|products|item/|category/|categories|coll
 # the client API's writes, the REST interfaces' writes, the till's own methods, the storefront's
 # order. Reading, reports, exports and sign-in are not here, so they keep working. Written the
 # same for Python's re (the tests) and nginx's PCRE (the include).
+# The second ladder, for a box that carries the distribution and sells nothing (D-036 in the
+# blueprint): the bar on every page the box's nginx serves itself (a page an app serves compressed
+# through a proxy cannot carry it); `restricted` pauses the institution's half — the admin console,
+# the uploads, the facility, device and coach pages, the file store's settings, the notebooks' admin —
+# and the reading goes on; `readonly` refuses the writes — uploads, new accounts, saved progress,
+# wiki edits, files, notebooks — while signing in to read still works.
+STAFF_PATHS_IIAB = r"^/"
+PAUSED_PATHS_IIAB = r"^/(admin|usb|awstats|munin|kolibri/[a-z-]+/(facility|device|coach)|nextcloud/settings|jupyterhub/hub/admin)($|[/?#])"
+WRITE_PATHS_IIAB = r"^(POST|PUT|PATCH|DELETE) /(usb|kolibri/api/(?!auth/session)|nextcloud/|wiki/|w/|books/|jupyterhub/hub/api)"
 WRITE_PATHS = (r"^(POST|PUT|PATCH|DELETE) /erp/(api/resource/|api/v2/document/|api/method/("
                r"frappe\.desk\.form\.save\.savedocs|frappe\.client\.(insert|insert_many|save|submit|cancel|delete|set_value|rename_doc|bulk_update)"
                r"|frappe\.desk\.doctype\.bulk_update\.|frappe\.model\.workflow\.apply_workflow|frappe\.desk\.form\.utils\.|frappe\.desk\.reportview\.delete_items"
@@ -81,6 +95,20 @@ CLOSE_STYLE = "position:absolute;right:6px;top:4px;background:none;border:0;colo
 PAGE_STYLE = ("body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f4f6;color:#111827}"
               "main{max-width:36rem;margin:8vh auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.12)}"
               "h1{font-size:1.35rem;margin:0 0 .75rem}h1+p{margin-top:0}p{margin:.5rem 0}a{color:#1d4ed8}.en{color:#4b5563}hr{border:0;border-top:1px solid #e5e7eb;margin:1.5rem 0}")
+
+
+def box_platform(c: dict) -> str:
+    """What this box carries: the configuration's PLATFORM, else read off the box itself — the
+    distribution's environment file with no bench directory is a box without a bench."""
+    p = (c.get("PLATFORM") or "").strip().lower()
+    if p in ("frappe", "iiab"):
+        return p
+    bench = Path(c.get("BENCH") or "/home/frappe/frappe-bench")
+    return "iiab" if IIAB_ENV_FILE.exists() and not bench.exists() else "frappe"
+
+
+def lease_nginx_path(platform: str) -> Path:
+    return LEASE_NGINX_IIAB if platform == "iiab" else LEASE_NGINX
 
 
 def nginx_text(s: str) -> str:
@@ -97,9 +125,10 @@ def date_en(d: dt.date) -> str:
     return f"{d.day} {MONTHS_EN[d.month - 1]} {d.year}"
 
 
-def lease_texts(stage: str, st: dict) -> dict:
+def lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
     """The words of a stage, French then English, with the dates and the provider's contact
-    from the lease: the bar on every staff page, and the paused page's two paragraphs."""
+    from the lease: the bar on every staff page, and the paused page's two paragraphs. On a box
+    without a bench the stages mean the second ladder, and say so."""
     expires = dt.date.fromisoformat(st["expires"])
     grace_end = expires + dt.timedelta(days=int(st.get("grace_days") or 0))
     left = int(st.get("days_left") or 0)
@@ -111,11 +140,23 @@ def lease_texts(stage: str, st: dict) -> dict:
         t["fr"] = f"Renouvellement du service dû le {date_fr(expires)}" + (f" (dans {left} j)." if left else " (aujourd&#39;hui).")
         t["en"] = f"Service renewal due by {date_en(expires)}" + (f" ({left} d)." if left else " (today).")
         t["color"] = "#1f2937"
+    elif stage == "restricted" and platform == "iiab":
+        t["fr"] = (f"Service en pause depuis le {date_fr(expires)} : la gestion de la boîte (console, dépôts, comptes) est suspendue, la lecture continue."
+                   f" Renouvelez avant le {date_fr(grace_end)}.")
+        t["en"] = (f"Service paused since {date_en(expires)}: the box's management (console, uploads, accounts) is off, the reading continues."
+                   f" Renew by {date_en(grace_end)}.")
+        t["color"] = "#7f1d1d"
     elif stage == "restricted":
         t["fr"] = (f"Service en pause depuis le {date_fr(expires)} : bureau et boutique en ligne suspendus, la caisse continue."
                    f" Renouvelez avant le {date_fr(grace_end)}.")
         t["en"] = (f"Service paused since {date_en(expires)}: the desk and the online shop are off, the till keeps working."
                    f" Renew by {date_en(grace_end)}.")
+        t["color"] = "#7f1d1d"
+    elif platform == "iiab":
+        t["fr"] = (f"Service en lecture seule : abonnement échu le {date_fr(expires)}, délai dépassé le {date_fr(grace_end)}."
+                   " Rien ne peut être déposé ni enregistré ; lire reste possible.")
+        t["en"] = (f"Service read-only: the subscription ended on {date_en(expires)}, the grace ran out on {date_en(grace_end)}."
+                   " Nothing can be uploaded or saved; reading still works.")
         t["color"] = "#7f1d1d"
     else:
         t["fr"] = (f"Service en lecture seule : abonnement échu le {date_fr(expires)}, délai dépassé le {date_fr(grace_end)}."
@@ -126,13 +167,13 @@ def lease_texts(stage: str, st: dict) -> dict:
     return t
 
 
-def bar_html(stage: str, st: dict, today: dt.date) -> str:
+def bar_html(stage: str, st: dict, today: dt.date, platform: str = "frappe") -> str:
     """The bar nginx appends to every staff page (sub_filter on the closing body tag): one line in
     French and one in English, the contact, a close button that hides it for the day (the
     browser's local storage; it is back tomorrow). Double quotes only: the whole thing sits in
     a single-quoted nginx string, and nothing in it starts with '="/' (the site's own
     sub_filters would prefix it)."""
-    t = lease_texts(stage, st)
+    t = lease_texts(stage, st, platform)
     key = f"{stage}-{st['expires']}-{today.isoformat()}"
     return (f'<div id="fleet-lease-bar" role="status" style="{BAR_STYLE};background:{t["color"]}">'
             f'<span lang="fr">{t["fr"]} {t["contact_fr"]}</span> <span style="opacity:.6">&middot;</span> '
@@ -142,15 +183,18 @@ def bar_html(stage: str, st: dict, today: dt.date) -> str:
             f'<script>try{{if(localStorage.getItem("fleet-lease-bar")==="{key}")document.getElementById("fleet-lease-bar").remove()}}catch(e){{}}</script>')
 
 
-def paused_page(st: dict) -> str:
+def paused_page(st: dict, platform: str = "frappe") -> str:
     """The page the desk and the storefront answer with during the restricted stage. It ends
     without a closing body tag (HTML allows it) so the bar is not appended to it as well; its
-    till link is absolute under /erp/, which the site's sub_filters leave alone."""
-    t = lease_texts("restricted", st)
+    till link is absolute under /erp/, which the site's sub_filters leave alone. On a box without
+    a bench the link leads back to the reading, which goes on."""
+    t = lease_texts("restricted", st, platform)
+    link_fr, link_en = ('<a href="/">Retour à la bibliothèque</a>', '<a href="/">Back to the library</a>') if platform == "iiab" else \
+        ('<a href="/erp/pos">Ouvrir la caisse</a>', '<a href="/erp/pos">Open the till</a>')
     return (f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Service en pause / Service paused</title><style>{PAGE_STYLE}</style></head><body><main>'
-            f'<h1>Service en pause</h1><p>{t["fr"]} <a href="/erp/pos">Ouvrir la caisse</a>.</p><p>{t["contact_fr"]}</p>'
-            f'<hr><h1 class="en">Service paused</h1><p class="en">{t["en"]} <a href="/erp/pos">Open the till</a>.</p><p class="en">{t["contact_en"]}</p></main>')
+            f'<h1>Service en pause</h1><p>{t["fr"]} {link_fr}.</p><p>{t["contact_fr"]}</p>'
+            f'<hr><h1 class="en">Service paused</h1><p class="en">{t["en"]} {link_en}.</p><p class="en">{t["contact_en"]}</p></main>')
 
 
 def nginx_json(obj) -> str:
@@ -159,33 +203,40 @@ def nginx_json(obj) -> str:
     return json.dumps(obj, ensure_ascii=True).replace("\\", "\\\\").replace("'", "\\'")
 
 
-def readonly_answer(st: dict) -> str:
+def readonly_answer(st: dict, platform: str = "frappe") -> str:
     """What a refused write gets at the read-only stage: the error the desk and the till show as
-    a message (Frappe reads `_server_messages`), in French then English, with the contact."""
-    t = lease_texts("readonly", st)
+    a message (Frappe reads `_server_messages`), in French then English, with the contact. On a
+    box without a bench, the same sentence as plain text: the apps there show what they get."""
+    t = lease_texts("readonly", st, platform)
     text = html.unescape(f"{t['fr']} {t['contact_fr']} / {t['en']} {t['contact_en']}")
+    if platform == "iiab":
+        return nginx_text(text).replace("'", "&#39;")
     return nginx_json({"exc_type": "ValidationError", "exception": text,
                        "_server_messages": json.dumps([json.dumps({"message": text, "title": "Lecture seule / Read-only", "indicator": "red"})])})
 
 
-def render_nginx(stage: str, st: dict, today: dt.date) -> str:
-    """The include the site's nginx file reads inside its /erp/ location, for the stage the lease
-    asks for: the bar on the staff pages (notice, restricted, readonly); when restricted, the
-    pause on the desk and the storefront; when read-only, the writes refused with a message
-    (`default_type` names the body of a `return`, nothing else: proxied answers keep their own
-    type). Empty when nothing is enforced."""
+def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe") -> str:
+    """The include the site's nginx file reads inside its /erp/ location (a shop), or the file the
+    distribution's server.conf reads at server level (a box without a bench), for the stage the
+    lease asks for: the bar on the staff pages — on every page of a box without a bench — (notice,
+    restricted, readonly); when restricted, the pause on the desk and the storefront — on the
+    box's management; when read-only, the writes refused with a message (`default_type` names
+    the body of a `return`, nothing else: proxied answers keep their own type). Empty when
+    nothing is enforced."""
     if not stage:
         return ""
+    staff, paused, writes = (STAFF_PATHS_IIAB, PAUSED_PATHS_IIAB, WRITE_PATHS_IIAB) if platform == "iiab" else (STAFF_PATHS, PAUSED_PATHS, WRITE_PATHS)
+    body_type = ("text/plain;charset=utf-8" if platform == "iiab" else "application/json") if stage == "readonly" else "text/html"
     lines = [f"# written by fleet-agent lease: stage {stage} (lease expires {st['expires']}, checked {today}). Rewritten daily; empty once a valid lease arrives.",
-             "default_type application/json;" if stage == "readonly" else "default_type text/html;",
+             f"default_type {body_type};",
              "set $fleet_lease_bar '';",
-             f'if ($request_uri ~ "{STAFF_PATHS}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today)}\'; }}',
+             f'if ($request_uri ~ "{staff}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
              "sub_filter '</body>' '$fleet_lease_bar</body>';"]
     if stage == "restricted":
-        lines.append(f'if ($request_uri ~ "{PAUSED_PATHS}") {{ return 503 \'{paused_page(st)}\'; }}')
+        lines.append(f'if ($request_uri ~ "{paused}") {{ return 503 \'{paused_page(st, platform)}\'; }}')
     if stage == "readonly":
         lines.append('set $fleet_lease_write "$request_method $request_uri";')
-        lines.append(f'if ($fleet_lease_write ~ "{WRITE_PATHS}") {{ return 503 \'{readonly_answer(st)}\'; }}')
+        lines.append(f'if ($fleet_lease_write ~ "{writes}") {{ return 503 \'{readonly_answer(st, platform)}\'; }}')
     return "\n".join(lines) + "\n"
 
 
@@ -490,11 +541,12 @@ def put(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def current_nginx() -> str:
-    return LEASE_NGINX.read_text() if LEASE_NGINX.exists() else ""
+def current_nginx(platform: str = "frappe") -> str:
+    p = lease_nginx_path(platform)
+    return p.read_text() if p.exists() else ""
 
 
-def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> tuple[str, str, str]:
+def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, platform: str = "frappe") -> tuple[str, str, str]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
     what is enforced afterwards. Only what this agent set is ever undone: an operator's own
     maintenance mode is not touched. A bench failure changes nothing that was enforced before
@@ -510,20 +562,23 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> 
     # mode; a box that is still in that mode under this agent's own readonly is brought to the
     # new form, whatever the lease now says. An operator's own maintenance mode outside a
     # readonly stage is never touched.
-    if old == "readonly" and maintenance_flag(c):
+    if old == "readonly" and platform == "frappe" and maintenance_flag(c):
         rc = maintenance(c, False)
         if rc:
             return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old, "pending" if retry else "ok"
         notes.append("maintenance mode off")
     served = "ok"
-    if text != current_nginx() or retry:
-        put(LEASE_NGINX, text)
-        what = {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
-                "readonly": "read-only: writes refused, the notice on the staff pages"}.get(new, "notice and pause removed")
-        if not nginx_includes():
+    if text != current_nginx(platform) or retry:
+        put(lease_nginx_path(platform), text)
+        words = ({"notice": "renewal notice shown on the box's pages", "restricted": "the box's management paused (console, uploads, accounts), the reading continues",
+                  "readonly": "read-only: uploads, accounts and progress refused, the reading continues"} if platform == "iiab"
+                 else {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
+                       "readonly": "read-only: writes refused, the notice on the staff pages"})
+        what = words.get(new, "notice and pause removed")
+        if not nginx_includes(platform):
             # Nothing was ever shown or paused on this box, so nothing is left behind either:
             # this is a box to finish installing, not a renewed shop that may still be paused.
-            print(f"nginx does not include {LEASE_NGINX} yet (the erpnext role adds it): the stage is recorded, not shown")
+            print(f"nginx does not read {lease_nginx_path(platform)} yet ({'the distribution\'s server.conf includes conf.d/*' if platform == 'iiab' else 'the erpnext role adds it'}): the stage is recorded, not shown")
             notes.append(what + " (written; this box's nginx does not read the lease include, so its pages do not change)")
             return "; ".join(notes), new, "absent"
         served = "ok" if nginx_reload() else "pending"
@@ -531,7 +586,14 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False) -> 
     return "; ".join(notes), new, served
 
 
-def nginx_includes() -> bool:
+def nginx_includes(platform: str = "frappe") -> bool:
+    """Whether this box's nginx reads the agent's file: a shop's site file includes it (the erpnext
+    role); on a box without a bench the distribution's server.conf includes conf.d/*, where it is."""
+    if platform == "iiab":
+        try:
+            return "conf.d/*" in NGINX_SERVER_CONF.read_text()
+        except OSError:
+            return False
     return subprocess.run(["grep", "-rqs", str(LEASE_NGINX), "/etc/nginx/conf.d"], capture_output=True).returncode == 0
 
 
@@ -549,7 +611,7 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     if not isinstance(prev, dict):
         # An unreadable record must not stop the lease check for good (a shop that renewed would
         # stay paused), nor make the agent forget what it set: the include it wrote names its stage.
-        head = (current_nginx().splitlines() or [""])[0]
+        head = (current_nginx(box_platform(c)).splitlines() or [""])[0]
         m = re.search(r"lease: stage (notice|restricted|readonly)\b", head)
         prev = {"enforced": m[1] if m else "", "nginx": "pending"}   # whether nginx took the last change went with the record: reload once more
         print(f"lease: the state file was unreadable; taking the enforced stage from the nginx include ({prev['enforced'] or 'none'})")
@@ -583,13 +645,15 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     if want and unlocked == today:
         want = ""                                 # the day code was given today: nothing enforced until tomorrow's run
         st["unlocked"] = today.isoformat()
-    text = render_nginx(want, st, today) if want else ""
+    platform = box_platform(c)
+    st["platform"] = platform
+    text = render_nginx(want, st, today, platform) if want else ""
     retry = prev.get("nginx") == "pending"
-    if want != (prev.get("enforced") or "") or (want and text != current_nginx()) or retry:
-        st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry)
+    if want != (prev.get("enforced") or "") or (want and text != current_nginx(platform)) or retry:
+        st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry, platform)
         if served != "ok":
             st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
-    elif st["enforced"] and not nginx_includes():
+    elif st["enforced"] and not nginx_includes(platform):
         st["nginx"] = "absent"                    # still true on a run that had nothing to change
     put(sp, json.dumps(st, indent=1))
     print(f"lease: {st['state']}" + (f" (expires {st['expires']}, {st['days_left']:+d} d, ladder {'on' if st['ladder'] else 'off'})" if "expires" in st else "")
