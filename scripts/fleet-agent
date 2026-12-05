@@ -88,12 +88,12 @@ PAUSED_PATHS = r"^/erp/(app($|/)|$|shop|products|item/|category/|categories|coll
 # wiki edits, files, notebooks — while signing in to read still works.
 # The bar goes on every page nginx serves itself, except people's own files: the USB library's
 # listing and what it holds, the file store's WebDAV and its shares.
-STAFF_PATHS_IIAB = r"^/(?!usb(/|$)|nextcloud/(remote|public)\.php|nextcloud/(index\.php/)?s/)"
+STAFF_PATHS_IIAB = r"^/(?!usb(/|$)|local_content(/|$)|nextcloud/(remote|public)\.php|nextcloud/(index\.php/)?s/)"
 # Matched against $uri, which nginx has already decoded and normalised (no //, no /./, no %61), so a
 # spelling of a path cannot slip past what the locations then serve. /usb is the reading of the USB
 # library; its upload form posts to /upload2usb/, which is paused.
 PAUSED_PATHS_IIAB = (r"^/((admin|kolibri/[A-Za-z0-9-]+/(facility|device|coach)|nextcloud/(index\.php/)?settings|jupyterhub/hub/admin)($|/)"
-                     r"|munin|awstats|cgi-bin/awstats|iiab-cmd-service)")
+                     r"|munin|awstats|cgi-bin/awstats|matomo|iiab-cmd-service)")
 # What the restricted stage refuses besides the pages it pauses: the USB upload (its form shows, it
 # does not take). The read-only stage refuses that and every write below.
 UPLOAD_PATHS_IIAB = r"^(POST|PUT) /upload2usb/"
@@ -107,10 +107,10 @@ UPLOAD_PATHS_IIAB = r"^(POST|PUT) /upload2usb/"
 # on their websockets too, for a named server as for the default one.
 WRITE_PATHS_IIAB = (r"^((POST|PUT|PATCH|DELETE|MKCOL|MOVE|COPY|PROPPATCH|LOCK|UNLOCK) /("
                     r"upload2usb/|kolibri/api/(?!auth/session(/|\?))|nextcloud/(?!(index\.php/)?login(/|\?))"
-                    r"|w/index\.php(?!\?(?!.*title=.*title=)(.*&)?title=Special(:|%3[Aa])UserLogin(&|$))|w/api\.php|w/rest\.php"
-                    r"|wiki/(?!Special(:|%3[Aa])UserLogin(/|\?))|(books|libros|livres)/(?!login(/|\?))"
+                    r"|w/index\.php(?!\?(?!.*title=.*title=)(.*&)?title=Special(:|%3[Aa])User(Login|Logout)(&|$))|w/api\.php|w/rest\.php"
+                    r"|wiki/(?!Special(:|%3[Aa])User(Login|Logout)(/|\?))|(books|libros|livres)/(?!(login|advsearch|ajax/view)(/|\?))"
                     r"|jupyterhub/user/[^/]+(/[^/]+)?/api/(contents|kernels|terminals|sessions)|jupyterhub/hub/api|iiab-cmd-service)"
-                    r"|GET /jupyterhub/user/[^/]+(/[^/]+)?/(api/kernels/[^/]+/channels|terminals/websocket))")
+                    r"|GET /jupyterhub/user/[^/]+(/[^/]+)?/(api/kernels/[^/]+/(channels|iopub|shell|stdin)|terminals/websocket))")
 WRITE_PATHS = (r"^(POST|PUT|PATCH|DELETE) /erp/(api/resource/|api/v2/document/|api/method/("
                r"frappe\.desk\.form\.save\.savedocs|frappe\.client\.(insert|insert_many|save|submit|cancel|delete|set_value|rename_doc|bulk_update)"
                r"|frappe\.desk\.doctype\.bulk_update\.|frappe\.model\.workflow\.apply_workflow|frappe\.desk\.form\.utils\.|frappe\.desk\.reportview\.delete_items"
@@ -134,6 +134,25 @@ def nginx_pending() -> bool:
         return json.loads((STATE / "lease-state.json").read_text()).get("nginx") == "pending"
     except (OSError, ValueError):
         return False
+
+
+_HELD: dict = {}   # one lock handle per lock file, kept open for the process's life
+
+
+def lease_lock():
+    """An exclusive lock on the lease's state, held until the process ends: a pause asked from the hub
+    and the daily run never write the include and the state at the same moment. Taken once per
+    process: a second request for the same file returns the handle already held (two flocks on one
+    file would wait on each other even inside one process)."""
+    import fcntl
+    STATE.mkdir(parents=True, exist_ok=True)
+    path = STATE / ".lease.lock"
+    if path in _HELD:
+        return _HELD[path]
+    fh = open(path, "w")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    _HELD[path] = fh
+    return fh
 
 
 def enforced_now() -> str:
@@ -208,15 +227,19 @@ def lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
 
 
 def _lease_texts(stage: str, st: dict, platform: str = "frappe") -> dict:
-    if stage == "restricted" and st.get("suspended") and platform == "iiab":
+    if stage in ("restricted", "readonly") and st.get("suspended") and platform == "iiab":
         since = dt.date.fromisoformat(st["suspended"]["since"])
         contact, provider = nginx_text(st.get("contact") or ""), nginx_text(st.get("provider") or "")
         who = f"{provider} : {contact}" if provider and contact else (contact or provider)
-        return {"contact_fr": f"Contact : {who}." if who else "Contactez votre fournisseur de service.",
-                "contact_en": f"Contact: {who}." if who else "Please contact your service provider.",
-                "fr": f"Service en pause depuis le {date_fr(since)} à la demande du fournisseur : la gestion de la boîte (console, dépôts, comptes) est suspendue, la lecture continue.",
-                "en": f"Service paused since {date_en(since)} at the provider's request: the box's management (console, uploads, accounts) is off, the reading continues.",
-                "color": "#7f1d1d"}
+        t = {"contact_fr": f"Contact : {who}." if who else "Contactez votre fournisseur de service.",
+             "contact_en": f"Contact: {who}." if who else "Please contact your service provider.", "color": "#7f1d1d"}
+        if stage == "restricted":
+            t["fr"] = f"Service en pause depuis le {date_fr(since)} à la demande du fournisseur : la gestion de la boîte (console, dépôts, comptes) est suspendue, la lecture continue."
+            t["en"] = f"Service paused since {date_en(since)} at the provider's request: the box's management (console, uploads, accounts) is off, the reading continues."
+        else:
+            t["fr"] = f"Service en lecture seule depuis le {date_fr(since)} à la demande du fournisseur : rien ne peut être déposé ni enregistré, la gestion est suspendue ; la lecture continue."
+            t["en"] = f"Service read-only since {date_en(since)} at the provider's request: nothing can be uploaded or saved, the management is off; the reading continues."
+        return t
     expires = dt.date.fromisoformat(st["expires"]) if st.get("expires") else dt.date.today()
     grace_end = expires + dt.timedelta(days=int(st.get("grace_days") or 0))
     left = int(st.get("days_left") or 0)
@@ -271,12 +294,13 @@ def bar_html(stage: str, st: dict, today: dt.date, platform: str = "frappe") -> 
             f'<script>try{{if(localStorage.getItem("fleet-lease-bar")==="{key}")document.getElementById("fleet-lease-bar").remove()}}catch(e){{}}</script>')
 
 
-def paused_page(st: dict, platform: str = "frappe") -> str:
+def paused_page(st: dict, platform: str = "frappe", stage: str = "restricted") -> str:
     """The page the desk and the storefront answer with during the restricted stage. It ends
     without a closing body tag (HTML allows it) so the bar is not appended to it as well; its
     till link is absolute under /erp/, which the site's sub_filters leave alone. On a box without
-    a bench the link leads back to the reading, which goes on."""
-    t = lease_texts("restricted", st, platform)
+    a bench the link leads back to the reading, which goes on; at the read-only stage the page says
+    read-only, not a renewal date already past."""
+    t = lease_texts(stage, st, platform)
     link_fr, link_en = ('<a href="/">Retour à la bibliothèque</a>', '<a href="/">Back to the library</a>') if platform == "iiab" else \
         ('<a href="/erp/pos">Ouvrir la caisse</a>', '<a href="/erp/pos">Open the till</a>')
     return (f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -324,7 +348,7 @@ def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe")
                  f'if ($uri ~ "{STAFF_PATHS_IIAB}") {{ set $fleet_lease_bar \'{bar_html(stage, st, today, platform)}\'; }}',
                  "sub_filter '</body>' '$fleet_lease_bar</body>';"]
         if stage in ("restricted", "readonly"):
-            lines += [f"location = /__fleet_lease_paused {{ internal; default_type text/html; return 503 '{paused_page(st, platform)}'; }}",
+            lines += [f"location = /__fleet_lease_paused {{ internal; default_type text/html; return 503 '{paused_page(st, platform, stage)}'; }}",
                       f'if ($uri ~ "{PAUSED_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}',
                       'set $fleet_lease_write "$request_method $uri?$args";']
         if stage == "restricted":
@@ -705,12 +729,10 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
     # mode; a box that is still in that mode under this agent's own readonly is brought to the
     # new form, whatever the lease now says. An operator's own maintenance mode outside a
     # readonly stage is never touched.
-    if old == "readonly" and platform == "frappe" and "$fleet_lease_write" not in current_nginx(platform) and maintenance_flag(c):
-        # only the old form: once the include holds the read-only stage, a maintenance mode is the hub's or an operator's
-        rc = maintenance(c, False)
-        if rc:
-            return f"maintenance mode not lifted (bench rc={rc}); retried on the next run", old, "pending" if retry else "ok"
-        notes.append("maintenance mode off")
+    # only the old form (its include holds no write refusal): once nginx holds the new form, a
+    # maintenance mode is the hub's or an operator's. Lifted after nginx has taken the new text,
+    # never before, so a refused reload leaves the shop read-only as it was.
+    migrate = old == "readonly" and platform == "frappe" and "$fleet_lease_write" not in current_nginx(platform) and maintenance_flag(c)
     served = "ok"
     if text != current_nginx(platform) or retry:
         before = current_nginx(platform)
@@ -735,6 +757,9 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
         notes.append(what if served == "ok" else what + " (nginx did not take it: the pages are still the stage before, and that text is kept; tried again on the next run)")
         if rolled_back:
             return "; ".join(notes), old, served       # what is enforced is still the stage before
+    if migrate and served == "ok":
+        rc = maintenance(c, False)
+        notes.append("maintenance mode off" if not rc else f"maintenance mode not lifted (bench rc={rc}); retried on the next run")
     return "; ".join(notes), new, served
 
 
@@ -807,7 +832,7 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         st["suspended"] = forced
     text = render_nginx(want, st, today, platform) if want else ""
     retry = prev.get("nginx") == "pending"
-    if want != (prev.get("enforced") or "") or (want and text != current_nginx(platform)) or retry:
+    if want != (prev.get("enforced") or "") or text != current_nginx(platform) or retry:
         st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry, platform)
         if served != "ok":
             st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
@@ -897,6 +922,7 @@ def main() -> int:
     elif argv[0] != "lease":
         sys.exit(f"fleet-agent: {CONF} missing (the hub's `fleet deploy-agent <id>` writes it)")
     if argv[0] == "lease":
+        lease_lock()                                   # one lease run at a time: the hub's word and the daily timer never interleave
         if len(argv) == 3 and argv[1] == "--unlock":
             return unlock(c, argv[2])
         if len(argv) == 3 and argv[1] == "--apply":
@@ -912,21 +938,27 @@ def main() -> int:
                 since = json.loads(had).get("since") or since if had else since   # a second suspend keeps the first one's date
             except ValueError:
                 pass
+            text_before = current_nginx("iiab")
+            state_before = (STATE / "lease-state.json").read_text() if (STATE / "lease-state.json").exists() else None
             put(SUSPEND_MARK, json.dumps({"reason": argv[2][:200], "since": since}))
             try:
                 lease(c)
                 took = enforced_now() in ("restricted", "readonly")
-            except Exception as e:                     # whatever stopped the run, the box is as it was
+            except Exception as e:                     # whatever stopped the run, the box is put back as it was
                 print(f"the lease run stopped: {e.__class__.__name__}: {str(e)[:120]}")
                 took = False
             if took:
                 print(f"paused at the hub's request ({argv[2][:80]}): at least the restricted stage, until the hub lifts it")
                 return 0
-            # not taken: the box is as it was, so no pause is left to land on a later run
+            # not taken: the box as it was — no marker, no include, no state — so nothing lands on a later run
             if had is None:
                 SUSPEND_MARK.unlink(missing_ok=True)
             else:
                 put(SUSPEND_MARK, had)
+            if current_nginx("iiab") != text_before:
+                put(lease_nginx_path("iiab"), text_before)
+            if state_before is not None:
+                put(STATE / "lease-state.json", state_before)
             print("the pause did not take (nginx did not take the stage): nothing is left pending")
             return 1
         if len(argv) == 2 and argv[1] == "--resume":

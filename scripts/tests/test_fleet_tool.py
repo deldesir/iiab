@@ -806,11 +806,13 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
     assert 'if ($uri ~ "' in text and "$request_uri" not in text                              # matched on the normalised path
     bar = re.compile(agent.STAFF_PATHS_IIAB)
     assert all(bar.search(p) for p in ("/", "/home/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/"))
-    assert not any(bar.search(p) for p in ("/usb", "/usb/doc.html", "/nextcloud/remote.php/dav/files/a/page.html", "/nextcloud/s/abc", "/nextcloud/index.php/s/abc", "/nextcloud/public.php/webdav"))
+    assert not any(bar.search(p) for p in ("/usb", "/usb/doc.html", "/local_content/doc.html", "/nextcloud/remote.php/dav/files/a/page.html", "/nextcloud/s/abc",
+                                           "/nextcloud/index.php/s/abc", "/nextcloud/public.php/webdav"))
     paused = re.compile(agent.PAUSED_PATHS_IIAB)
     assert all(paused.search(p) for p in ("/admin", "/admin/", "/kolibri/en/facility/", "/kolibri/es-419/device", "/kolibri/en/coach",
                                           "/nextcloud/settings/users", "/nextcloud/index.php/settings/users", "/jupyterhub/hub/admin",
-                                          "/munin", "/muninindex.html", "/awstats.pl", "/awstatsx", "/cgi-bin/awstats.pl", "/iiab-cmd-service/cmd"))
+                                          "/munin", "/muninindex.html", "/awstats.pl", "/awstatsx", "/cgi-bin/awstats.pl", "/iiab-cmd-service/cmd",
+                                          "/matomo", "/matomo/index.php"))
     assert not any(paused.search(p) for p in ("/", "/home/", "/usb", "/usb/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/", "/maps/", "/wiki/Accueil",
                                               "/nextcloud/apps/files/", "/administrator-guide",
                                               "/upload2usb/upload-simple.php"))        # the form the USB listing pulls in: shown; the upload itself is refused
@@ -826,12 +828,14 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
                "GET /jupyterhub/user/alice/api/kernels/k1/channels?", "GET /jupyterhub/user/alice/terminals/websocket/1?",
                "POST /wiki/Main_Page?action=submit", "POST /wiki/Special:CreateAccount?", "POST /wiki/Special:Upload?",
                "POST /w/index.php?title=Special:UserLogin&title=Main_Page&action=submit",
-               "POST /nextcloud/loginx?", "POST /books/loginx?", "POST /iiab-cmd-service/cmd?")
+               "POST /nextcloud/loginx?", "POST /books/loginx?", "POST /iiab-cmd-service/cmd?",
+               "GET /jupyterhub/user/alice/api/kernels/k1/iopub?", "GET /jupyterhub/user/alice/api/kernels/k1/shell?")
     assert all(writes.search(w) for w in refused), [w for w in refused if not writes.search(w)]
     kept = ("GET /kolibri/api/content/?", "POST /kolibri/api/auth/session/?", "GET /usb/?", "POST /nextcloud/login?", "POST /nextcloud/index.php/login?",
             "POST /books/login?", "POST /livres/login?", "POST /w/index.php?title=Special:UserLogin&action=submitlogin",
             "POST /w/index.php?title=Special%3AUserLogin&action=submitlogin", "POST /wiki/Special:UserLogin?returnto=Main_Page",
-            "GET /jupyterhub/user/alice/api/contents/x?", "POST /erp/api/method/login?")
+            "GET /jupyterhub/user/alice/api/contents/x?", "POST /erp/api/method/login?",
+            "POST /books/advsearch?", "POST /livres/ajax/view?", "POST /w/index.php?title=Special:UserLogout", "POST /wiki/Special:UserLogout?")
     assert not any(writes.search(w) for w in kept), [w for w in kept if writes.search(w)]      # signing in to read stays
     ro = agent.render_nginx("readonly", st, today, "iiab")
     assert "location = /__fleet_lease_readonly { internal; default_type text/plain; charset utf-8;" in ro and 'set $fleet_lease_write "$request_method $uri?$args";' in ro
@@ -906,6 +910,9 @@ http {{ access_log off; default_type text/html; client_body_temp_path {where}; p
     location /home/ {{ return 200 '<html><body>home</body></html>'; }}
     location /usb {{ add_before_body /upload2usb/upload-simple.php; return 200 '<html><head><title>teacher</title></head><body>a teacher file</body></html>'; }}
     location /upload2usb/ {{ return 200 '<form>upload</form>'; }}
+    location /local_content/ {{ add_before_body /upload2usb/upload-simple.php; return 200 '<html><body>a teacher file</body></html>'; }}
+    location /matomo {{ return 200 'matomo'; }}
+    location /books/ {{ return 200 '<html><body>books</body></html>'; }}
     location /munin {{ return 200 'munin'; }}
     location /wiki/ {{ return 200 'wiki'; }}
     location /iiab-cmd-service {{ return 200 'cmd'; }}
@@ -948,7 +955,9 @@ def test_a_box_without_a_bench_serves_each_stage_as_written(tmp_path):
             assert "Service paused" not in body and "<form>upload</form>" in body           # the listing's form shows; the page is not the paused one
             code, ctype, body = _ask(port, "/upload2usb/upload-file.php", "POST")
             assert code == 503                                                              # the upload itself does not take
-            for path in ("/admin", "/muninindex.html", "/cgi-bin/awstats.pl"):
+            code, ctype, body = _ask(port, "/local_content/doc.html")
+            assert code == 200 and "fleet-lease-bar" not in body and "Service paused" not in body
+            for path in ("/admin", "/muninindex.html", "/cgi-bin/awstats.pl", "/matomo/index.php"):
                 code, ctype, body = _ask(port, path)
                 assert code == 503 and ctype.startswith("text/html"), (stage, path)          # the management stays paused at read-only too
             code, ctype, body = _ask(port, "/iiab-cmd-service/cmd", "POST")
@@ -970,6 +979,8 @@ def test_a_box_without_a_bench_serves_each_stage_as_written(tmp_path):
                 assert code == 503 and ctype.startswith("text/plain")                       # the wiki's own paths, before its location rewrites them
                 code, ctype, body = _ask(port, "/wiki/Special:UserLogin?returnto=Main_Page", "POST")
                 assert code == 200
+                code, ctype, body = _ask(port, "/books/advsearch", "POST")
+                assert code == 200                                                          # searching the book library is reading
         finally:
             subprocess.run(["nginx", "-s", "stop", "-c", str(where / "nginx.conf"), "-p", str(where)], capture_output=True, timeout=30)
 
@@ -1185,6 +1196,60 @@ def test_a_pause_through_every_exit_and_a_lift_that_did_not_take(tmp_path, monke
     assert json.loads((tmp_path / "state" / "lease-state.json").read_text())["enforced"] == "restricted"
 
 
+def test_a_file_left_by_a_run_that_stopped_is_put_right_on_the_next(tmp_path, monkeypatch):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / "conf.d" / "fleet-lease.conf").write_text(agent.render_nginx("restricted", _school_lease(), dt.date(2026, 11, 25), "iiab"))
+    (tmp_path / "state" / "lease-state.json").write_text(json.dumps({"state": "unleased", "enforced": ""}))   # nothing recorded, a pause on disk
+    assert agent.lease({"PLATFORM": "iiab"}, dt.date(2026, 12, 5)) == 0
+    assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == ""
+
+
+def test_a_suspend_whose_reload_raises_puts_the_box_back_as_it_was(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
+
+    def boom():
+        raise OSError(12, "Cannot allocate memory")
+    monkeypatch.setattr(agent, "nginx_reload", boom)
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease", "--suspend", "unpaid"])
+    assert agent.main() == 1
+    assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == "" if (tmp_path / "conf.d" / "fleet-lease.conf").exists() else True
+    assert not (tmp_path / "state" / "suspended.json").exists()
+    assert "the lease run stopped: OSError" in capsys.readouterr().out
+
+
+def test_the_read_only_page_says_read_only_and_a_hub_pause_says_whose(tmp_path):
+    agent = _agent()
+    st = _school_lease(expires="2026-11-01", days_left=-34)
+    ro = agent.render_nginx("readonly", st, dt.date(2026, 12, 5), "iiab")
+    paused = next(line for line in ro.splitlines() if line.startswith("location = /__fleet_lease_paused"))
+    assert "lecture seule" in paused and "Renew by" not in paused and "Renouvelez avant" not in paused
+    held = agent.render_nginx("readonly", dict(st, suspended={"reason": "unpaid", "since": "2026-11-20"}), dt.date(2026, 12, 5), "iiab")
+    assert "at the provider&#x27;s request" in held and "read-only since" in held
+
+
+def test_the_lease_runs_one_at_a_time(tmp_path, monkeypatch):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
+    taken = []
+    monkeypatch.setattr(agent, "lease_lock", lambda: taken.append(1) or object())
+    monkeypatch.setattr(agent, "lease", lambda c: 0)
+    monkeypatch.setattr(agent.sys, "argv", ["fleet-agent", "lease"])
+    assert agent.main() == 0 and taken == [1]
+    import fcntl
+    monkeypatch.undo()
+    _pause_lab(agent, tmp_path, monkeypatch)
+    held = agent.lease_lock()
+    assert agent.lease_lock() is held                                                        # taken once per process
+    other = open(tmp_path / "state" / ".lease.lock", "w")
+    with pytest.raises(BlockingIOError):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)                                   # another process's run waits for this one
+    agent._HELD.pop(tmp_path / "state" / ".lease.lock").close(); other.close()
+
+
 def test_a_change_rolled_back_leaves_the_stage_before_as_enforced(tmp_path, monkeypatch):
     agent = _agent()
     _pause_lab(agent, tmp_path, monkeypatch)
@@ -1234,8 +1299,12 @@ def test_the_agent_lifts_maintenance_mode_only_from_the_old_form_of_read_only(tm
     assert lifted == []                                                                      # the hub's or an operator's maintenance mode
     old_form = "# written by fleet-agent lease: stage readonly (lease expires 2026-11-01, checked 2026-12-02).\ndefault_type text/html;\nset $fleet_lease_bar '';\n"
     (tmp_path / "fleet-lease.conf").write_text(old_form)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)                                # nginx refuses the new form
     agent.apply_stage({}, "readonly", "readonly", new_form)
-    assert lifted == [False]                                                                 # the old form, brought to the new once
+    assert lifted == [] and (tmp_path / "fleet-lease.conf").read_text() == old_form           # read-only still held by maintenance mode
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.apply_stage({}, "readonly", "readonly", new_form)
+    assert lifted == [False]                                                                 # the old form, brought to the new once, after nginx took it
 
 
 def test_the_export_and_the_offboarding_of_a_box_without_a_bench_hand_over_its_copy(scratch, fake, bench_less, capsys):
