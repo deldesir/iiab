@@ -46,6 +46,7 @@ for k in EDITION:iiab_edition LINE:edition_line UNTIL:edition_until COMMIT:editi
   echo "${k#*:}=$(grep -m1 "^${k%%:*}=" "$EDITION_STAMP" 2>/dev/null | cut -d= -f2-)"
 done
 echo "edition_moving=$([ -e "$EDITION_STAMP.moving" ] && echo 1)"   # a move under way, or one that stopped half way
+echo "iiab_commit=$(git -C "${IIAB_DIR:-/opt/iiab/iiab}" log -1 --format=%H 2>/dev/null)"   # where the box's install checkout stands
 # the Python the box's agent runs on (it needs 3.10 or newer)
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"
 # The bench's questions last, each database query under a timeout: a wedged database must not take

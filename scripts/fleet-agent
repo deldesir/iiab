@@ -554,10 +554,11 @@ def upgrade_edition(c: dict, res: dict) -> int:
             k, _, v = line.partition("=")
             have[k] = v.strip()
     applied = STATE / "agent-applied-edition"
-    said = " ".join(f"{k}={want[k]}" for k in ("EDITION", "COMMIT", "LINE", "UNTIL"))
+    said = f"EDITION={want['EDITION']} COMMIT={want['COMMIT']}"
     # What the agent applied is its record, as a shop's release is: a box moved back by hand (or by the
-    # hub) stays where it was put until the hub publishes something new for its line.
-    if applied.exists() and applied.read_text().strip() == said:
+    # hub) stays where it was put until its line has a new edition or a new patch. A promotion changes
+    # only the line and the end of patching: the box standing on that commit has its stamp rewritten.
+    if applied.exists() and applied.read_text().strip() == said and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
         print(f"edition {eid} already applied")
         return 0
     if all(have.get(k) == v for k, v in want.items()):

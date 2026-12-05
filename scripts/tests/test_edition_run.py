@@ -66,10 +66,12 @@ class Lab:
         return [dict(line.split("=", 1) for line in f.read_text().splitlines() if "=" in line) for f in sorted(d.glob("[0-9]*"))] if d.exists() else []
 
     def manifest(self, name="iiab-2026.12", commit=None, extra="", line="current", until="2027-06-30", os_ver="ubuntu-2404", run="kiwix",
-                 reinstall="") -> Path:
+                 reinstall="", previous="none", from_="none") -> Path:
+        """An edition's manifest as the hub sends it: by default a copy for a box on no edition (from=none)."""
         p = self.tmp / f"{name}.manifest"
         p.write_text(f"# a lab edition\nrelease={name}\nkind=edition\nline={line}\ncaptured=2026-12-05T00:00:00Z\ncommit={commit or self.c1}\n"
-                     f"base=8.3\nos={os_ver}\nuntil={until}\nrun={run}\nreinstall={reinstall}\n{extra}")
+                     f"base=8.3\nos={os_ver}\nuntil={until}\nrun={run}\nreinstall={reinstall}\nprevious={previous}\n"
+                     + (f"from={from_}\n" if from_ is not None else "") + extra)
         return p
 
     def run(self, mode, manifest=None, **env):
@@ -327,3 +329,67 @@ def test_a_box_installed_at_an_editions_tag_takes_it_and_returns_to_it(lab):
     assert lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security a\n"))[0] == 0
     assert lab.run("rollback")[0] == 0 and lab.run("rollback")[0] == 0
     assert lab.head() == (lab.c1, "HEAD") and not lab.stamp.exists()
+
+
+def test_a_box_on_no_edition_takes_the_plain_manifest_only_at_its_tag(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None))
+    assert rc == 1 and "a box on no edition is moved by the hub" in verdict and lab.head() == (lab.c0, "master")
+    _git(lab.box, "fetch", "-q", "origin")
+    _git(lab.box, "checkout", "-q", "--detach", lab.c1)                      # installed at the tag
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None))
+    assert rc == 0 and lab.stamped()["COMMIT"] == lab.c1, log
+
+
+def test_a_copy_made_for_another_box_is_refused(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_="iiab-2026.09"))
+    assert rc == 1 and "this copy of iiab-2026.12 is for a box on iiab-2026.09" in verdict and lab.head() == (lab.c0, "master")
+
+
+def test_the_editions_own_record_says_which_box_it_moves(lab):
+    assert lab.run("upgrade", lab.manifest("iiab-2026.09"))[0] == 0              # the box now on iiab-2026.09 at c1
+    lab.ran()
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, previous="iiab-2026.06", from_=None, run="kolibri"))
+    assert rc == 1 and "records no move from iiab-2026.09" in verdict           # not the edition its line had before
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, previous="iiab-2026.09", from_=None, run="kolibri"))
+    assert rc == 0 and lab.ran() == [f"kolibri {lab.c2[:7]}"], log
+    rc, verdict, log = lab.run("upgrade", lab.manifest("iiab-2026.06", commit=lab.c2, previous="none", from_=None))
+    assert rc == 3 and verdict.startswith("EDITION-AHEAD: this box runs iiab-2026.12, newer than iiab-2026.06")
+
+
+def test_the_long_lines_jump_runs_its_own_lists(lab):
+    assert lab.run("upgrade", lab.manifest("iiab-2025.06", line="long"))[0] == 0
+    lab.ran()
+    jump = lab.manifest(commit=lab.c2, line="long", previous="iiab-2026.09", from_=None, run="nginx",
+                        extra="previous.long=iiab-2025.06\nrun.long=kiwix kolibri\nreinstall.long=\n")
+    rc, verdict, log = lab.run("upgrade", jump)
+    assert rc == 0 and lab.ran() == [f"kiwix {lab.c2[:7]}", f"kolibri {lab.c2[:7]}"], log
+
+
+def test_a_reinstall_that_failed_half_way_is_finished_by_the_next_rollback(lab):
+    rr = lab.tmp / "runrole"
+    rr.write_text('#!/bin/bash\nstate="%s"\nflag=""; [ "$1" = --reinstall ] && { flag=1; shift; }\nv=$1\n'      # runrole's own handling of the state file
+                  'echo "${flag:+--reinstall }$1 $(git rev-parse --short HEAD)" >> "%s"\n'
+                  'if [ -n "$flag" ]; then grep -q "^${v}_" "$state" || { echo "has no line(s)"; exit 1; }; sed -i "/^${v}_/d" "$state"; fi\n'
+                  'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\n'
+                  'grep -q "^${v}_installed" "$state" || echo "${v}_installed: True" >> "$state"\nexit 0\n' % (lab.etc / "iiab_state.yml", lab.calls))
+    rc, verdict, log = lab.run("upgrade", lab.manifest(reinstall="kiwix"), FAIL_ROLES="kiwix")   # fails under the edition and on the way back
+    assert rc == 1 and "failed too" in verdict, log
+    lab.ran()
+    rc, verdict, log = lab.run("rollback")                                      # mended: a plain run installs it again, its lines being gone
+    assert rc == 0 and lab.ran() == [f"kiwix {lab.c0[:7]}"] and "kiwix_installed: True" in (lab.etc / "iiab_state.yml").read_text(), log
+
+
+def test_the_way_back_returns_to_where_the_box_stood(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0                            # on the edition at c1
+    _git(lab.box, "checkout", "-q", "master")
+    _git(lab.box, "reset", "-q", "--hard", lab.c2)                               # then kept by hand on master, a commit further on
+    c3 = lab.commit({"roles/kiwix/tasks/main.yml": "kiwix: 3\n"}, "c3")
+    assert lab.run("upgrade", lab.manifest(commit=c3, extra=f"patch.1={c3} 2026-12-28 security x\n"))[0] == 0
+    assert lab.run("rollback")[0] == 0
+    assert lab.head() == (lab.c2, "master") and lab.stamped()["COMMIT"] == lab.c1     # where it stood, with the stamp it had
+
+
+def test_a_stage_named_to_be_installed_again_is_run(lab):
+    c3 = lab.commit({"roles/2-common/tasks/main.yml": "x: 1\n"}, "c3")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix", reinstall="2-common"))
+    assert rc == 0 and lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}"], log

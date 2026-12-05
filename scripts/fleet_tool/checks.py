@@ -72,10 +72,10 @@ PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's c
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
               "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
               "iiab_release", "content_root", "content_mount", "content_free_gb", "iiab_edition", "edition_line", "edition_until", "edition_commit",
-              "edition_moving", "python_version")
+              "edition_moving", "iiab_commit", "python_version")
 PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": "",
                   "iiab_release": "", "content_root": "", "content_mount": "", "content_free_gb": "", "iiab_edition": "", "edition_line": "",
-                  "edition_until": "", "edition_commit": "", "edition_moving": "", "python_version": ""}
+                  "edition_until": "", "edition_commit": "", "edition_moving": "", "iiab_commit": "", "python_version": ""}
 
 
 def probe_command(bench: str, site: str, since: str, units: list[str], targets: list[str]) -> str:

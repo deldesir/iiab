@@ -84,7 +84,7 @@ def cmd_upgrade(a, inv):
     catalog = load_catalog()
     require_targets(a)
     boxes = select_boxes(inv, a.ids, a.all)
-    from .editions import edition_for, heads, is_edition_id, line_of, read_edition, run_edition
+    from .editions import edition_for, heads, is_edition_id, line_of, plan_move, read_edition, run_edition
     named_edition = is_edition_id(a.release)
     if len(boxes) == 1 and named_edition and is_frappe(boxes[0]):
         sys.exit(f"fleet: {a.release} is an edition of the distribution: a box with a bench takes a bench release")
@@ -135,7 +135,14 @@ def cmd_upgrade(a, inv):
             return 1
         print(f"== {b['id']} {b['host']}" + (f" -> {eid}" if eid else ""))
         if eid:
-            outcome = run_edition(b, eid, "preflight" if a.preflight else "upgrade")
+            sent, how = plan_move(b, inv, eid)
+            if sent is None:
+                print(f"== {b['id']}: skipped ({how})")
+                past.append(b["id"]) if "newer than" in how else waiting.append(b["id"])
+                continue
+            if how:
+                print(f"   {how}")
+            outcome = run_edition(b, eid, "preflight" if a.preflight else "upgrade", sent)
             if outcome == "ahead":
                 print(f"   {b['id']} is past {eid}: nothing to do")
                 past.append(b["id"])
@@ -163,7 +170,7 @@ def cmd_upgrade(a, inv):
                 print(f"   post-upgrade check {r['status']}: {'; '.join(r['problems'])} — stopping the rollout")
                 return 1
             print(f"   post-upgrade check {r['status']}")
-    tail = "".join(f"; {what}: {', '.join(ids)}" for what, ids in (("frozen, to catch up", frozen_boxes), ("outside their windows", waiting),
+    tail = "".join(f"; {what}: {', '.join(ids)}" for what, ids in (("frozen, to catch up", frozen_boxes), ("waiting (their window, or a hand)", waiting),
                                                                        ("past their edition", past)) if ids)
     if failed:
         print(f"UPGRADE-FAILED (the editions' rollout stopped at {editions_stopped}){tail}")

@@ -44,12 +44,13 @@ sval() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2);
 mval() { sval "$1" "$MANIFEST"; }
 # the commit an edition puts a box on: its newest patch that carries a commit, else the cut itself
 target_of() {
-  awk -F= '/^commit=/ { c = $2 } /^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); if (a[1] ~ /^[0-9a-f]{40}$/) t = a[1] }
-           END { print (t != "" ? t : c) }' "$1"
+  awk -F= '/^commit=/ { c = $2 } /^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); if (length(a[1]) == 40 && a[1] ~ /^[0-9a-f]+$/) t = a[1] }
+           END { print (t != "" ? t : c) }' "$1"   # no {40}: the mawk of Debian 12 and Raspberry Pi OS has no such interval
 }
 # runrole's own name for a role's lines in the state file (runrole: calibre-web -> calibreweb, the rest - -> _)
 role_var() { case "$1" in calibre-web) echo calibreweb ;; *) echo "${1//-/_}" ;; esac; }
 installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_STATE" 2>/dev/null; }
+has_state() { grep -q "^$(role_var "$1")_" "$IIAB_STATE" 2>/dev/null; }
 # write a key=value file whole (never sed over it: a value from a manifest is data, not a command)
 write_file() { local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
 newest() { ls "$HISTORY" 2>/dev/null | grep -E '^[0-9]{4}$' | sort | tail -1; }
@@ -74,7 +75,23 @@ else
   [[ "$LINE" =~ ^(current|long)$ ]] || fail "the manifest's line is neither current nor long"
   [[ "$UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "the manifest names no end of patching (until=YYYY-MM-DD) for $EDITION"
   [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || fail "the manifest names no full commit for $EDITION"
-  read -r -a NAMED_RUN <<< "$(mval run)"; read -r -a NAMED_REINSTALL <<< "$(mval reinstall)"
+  FROM_EDITION=$(sval EDITION "$STAMP")
+  if grep -q '^from=' "$MANIFEST"; then          # a copy the hub made for this box: the lists cover its whole path
+    WANT_FROM=$(mval from); LISTS=""
+    [ "$WANT_FROM" = "${FROM_EDITION:-none}" ] || [ "$FROM_EDITION" = "$EDITION" ] \
+      || fail "this copy of $EDITION is for a box on ${WANT_FROM}; this box runs ${FROM_EDITION:-no edition}: nothing was touched"
+  elif [ "$FROM_EDITION" = "$EDITION" ] || [ "${FROM_EDITION:-none}" = "$(mval previous)" ]; then
+    LISTS=""                                    # a patch of its own edition, or the edition its line had before
+    [ -z "$FROM_EDITION" ] && AT_TAG=1          # from no edition without the hub's copy: only a box installed at the edition's tag
+  elif [ "$LINE" = long ] && [ -n "$FROM_EDITION" ] && [ "$FROM_EDITION" = "$(mval previous.long)" ]; then
+    LISTS=".long"                               # the long line's jump, from its head before
+  elif [ -n "$FROM_EDITION" ] && [[ "$FROM_EDITION" > "$EDITION" ]]; then
+    echo "EDITION-AHEAD: this box runs $FROM_EDITION, newer than $EDITION: nothing to do"
+    exit 3
+  else
+    fail "$EDITION records no move from ${FROM_EDITION:-no edition} (its previous: $(mval previous)): the hub moves such a box over its whole path, or it is installed again at the edition's tag; nothing was touched"
+  fi
+  read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
@@ -87,6 +104,9 @@ HEAD_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 # installed at an edition's tag (a detached checkout)
 case "$HEAD_BRANCH" in master|"$BRANCH"|HEAD) ;; *) fail "the checkout is on branch $HEAD_BRANCH, neither master nor $BRANCH: nothing was touched" ;; esac
 HEAD_NOW=$(git rev-parse HEAD)
+if [ -n "${AT_TAG:-}" ] && [ "$HEAD_NOW" != "$TARGET" ]; then
+  fail "a box on no edition is moved by the hub, which reads the roles its jump reaches, or installed at $EDITION's tag: nothing was touched"
+fi
 if [ "$MODE" != rollback ] && [ -r "$STAMP.moving" ]; then
   fail "a move stopped half way on this box ($STAMP.moving): fleet rollback finishes it, back to where it started; nothing was touched"
 fi
@@ -99,6 +119,9 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
   RAN=()
   for r in "$@"; do
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
+    # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
+    # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)
+    [ -n "$flag" ] && ! has_state "$r" && flag="" && echo "   ($r has no line in the state file: a plain run installs it again)"
     echo "-- role $r${flag:+ (installed again)}"
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
@@ -115,7 +138,7 @@ checkout_to() {   # checkout_to <commit> <branch the box was on there>
 pop() {   # pop <slot>: the stamp the box had before the move recorded in that slot, back in place
   [ -n "$1" ] && [ -r "$HISTORY/$1" ] || return 0
   if [ -n "$(sval EDITION "$HISTORY/$1")" ]; then
-    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
+    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
   else
     rm -f "$STAMP"                          # back where it was before its first edition
   fi
@@ -136,7 +159,7 @@ if [ "$MODE" = rollback ]; then
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
   elif [ -n "$(newest)" ]; then
     POP=$(newest)
-    BACK=$(sval COMMIT "$HISTORY/$POP"); BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
+    BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
     read -r -a ROLES <<< "$(sval RUN "$HISTORY/$POP")"; AGAIN=$(sval REINSTALL "$HISTORY/$POP")
   else
     fail "this box records no move to return from ($HISTORY is empty)"
@@ -165,13 +188,13 @@ if [ "$HEAD_NOW" = "$TARGET" ]; then
   echo "the checkout is at $EDITION's commit already"
 elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   # the roles the edition names: the stages first, as named; then the others this box installed
-  for r in "${NAMED_RUN[@]}"; do case "$r" in [0-9]-*) ROLES+=("$r") ;; esac; done
+  for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) [[ " ${ROLES[*]:-} " == *" $r "* ]] || ROLES+=("$r") ;; esac; done
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
     if installed "$r"; then ROLES+=("$r"); else echo "role $r, named by $EDITION, is not installed here: not run"; fi
   done
-  for r in "${NAMED_REINSTALL[@]}"; do [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
+  for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
   AGAIN=${AGAIN# }
   changed=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- roles/ | cut -d/ -f2 | sort -u | tr '\n' ' ')
   outside=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- . ':(exclude)roles/' | wc -l)
@@ -183,7 +206,8 @@ else
   fi
   fail "the checkout ($(git rev-parse --short HEAD)) and $EDITION have diverged: no fast-forward reaches the edition (it does not carry what this box runs)"
 fi
-root_floor
+ALREADY=""; [ "$HEAD_NOW" = "$TARGET" ] && ALREADY=1   # nothing moves: no room and no content to weigh
+[ -n "$ALREADY" ] || root_floor
 # The content set, weighed: what the box does not hold yet (a file missing, or of another size),
 # against the free space where it would go. The run does not fetch content; it refuses an edition
 # the box could not hold.
@@ -197,7 +221,7 @@ while IFS= read -r line; do
   mnt=$(stat -c %m "$dir")
   NEED[$mnt]=$(( ${NEED[$mnt]:-0} + size )); missing=$((missing + 1))
   [ -n "${FREE[$mnt]:-}" ] || FREE[$mnt]=$(df -B1 --output=avail "$dir" | awk 'NR==2 { print $1 + 0 }')
-done < <(grep '^content\./' "$MANIFEST")
+done < <([ -n "$ALREADY" ] || grep '^content\./' "$MANIFEST")
 for mnt in "${!NEED[@]}"; do
   if [ "${NEED[$mnt]}" -gt "${FREE[$mnt]}" ]; then
     fail "$EDITION's content set needs $(( NEED[$mnt] / 1073741824 )) GB more on $mnt, which has $(( FREE[$mnt] / 1073741824 )) GB free: nothing was touched"
@@ -248,7 +272,7 @@ fi
 # the roles this move ran: the way back runs them again
 mkdir -p "$HISTORY"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' "$STAMP"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; } > "$HISTORY/$SLOT.new"
 else
   printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" > "$HISTORY/$SLOT.new"
 fi

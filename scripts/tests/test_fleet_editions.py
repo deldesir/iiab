@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -29,7 +30,7 @@ def _our_own(scratch):
 
 
 def _edition(scratch, eid=THIS, commit=C1, line="current", until=None, captured=None, extra="", published=False):
-    extra += f"published={TODAY} {line}\n" if published else ""
+    extra += (f"published={TODAY} {line}\n" + ("" if "previous=" in extra else "previous=none\n")) if published else ""   # as publish records it
     until = until or (dt.date.today() + dt.timedelta(days=200)).isoformat()
     captured = captured or f"{dt.date.today()}T00:00:00Z"
     (scratch / "releases" / f"{eid}.manifest").write_text(
@@ -46,6 +47,12 @@ def _head(scratch, current="", long=""):
 def _no_sleep(monkeypatch):
     monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
     monkeypatch.setattr(editions.time, "sleep", lambda s: None)
+
+
+def _checked(box="box-004", edition="", commit="0" * 40):
+    """The box's last check as the new probe reports it: the edition it runs and its checkout's commit."""
+    from fleet_tool import state
+    state.write_check({"id": box, "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": edition, "iiab_commit": commit, "findings": []})
 
 
 CUT_READ = (0, "\n".join([f"commit={C1}", "branch=master", "on_fork=yes", "base=8.3", "revision=0", "os=ubuntu-2404", "apt.nginx=1.24.0-2ubuntu7", "==CONTENT==",
@@ -110,6 +117,7 @@ def test_an_edition_is_published_only_once_it_installed_over_the_one_before(scra
     _our_own(scratch)
     run = fake.hosts["school.example.test"]["run"]
     run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_commit="0" * 40)                         # a box installed before the cut
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 0
     out = capsys.readouterr().out
@@ -140,6 +148,7 @@ def test_a_rehearsal_that_fails_or_loses_data_is_not_publishable(scratch, fake, 
     _edition(scratch)
     run = fake.hosts["school.example.test"]["run"]
     run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_commit="0" * 40)                         # a box installed before the cut
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-FAILED: role kiwix failed under it; the box is back")
     assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
     assert "REHEARSAL-FAILED" in capsys.readouterr().out and "failed preflight failed" in releases.read_manifest(THIS)["rehearsed.current"]
@@ -158,6 +167,7 @@ def test_a_rehearsal_that_fails_or_loses_data_is_not_publishable(scratch, fake, 
 
 def test_the_rollout_moves_a_box_without_a_bench_to_its_lines_edition(scratch, fake, bench_less, monkeypatch, capsys):
     _no_sleep(monkeypatch)
+    _checked()
     _edition(scratch, published=True)
     _head(scratch, current=THIS)
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
@@ -168,6 +178,7 @@ def test_the_rollout_moves_a_box_without_a_bench_to_its_lines_edition(scratch, f
     assert sent == ["/root/edition-run.sh", "/root/edition.manifest"]
     started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "systemd-run" in c[2]]
     assert "--setenv=MODE=upgrade" in started[0] and "--setenv=MANIFEST=/root/edition.manifest" in started[0]
+    _checked(edition=THIS, commit=C1)                                             # the box reports the edition it now runs
     assert cli.main(["upgrade", "box-004", "--preflight"]) == 0
     assert "--setenv=MODE=preflight" in [c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]][-1]
     # a bench release moves the shops and leaves the box without a bench where it is; an edition the reverse
@@ -204,6 +215,7 @@ def test_an_edition_never_published_reaches_no_customer(scratch, fake, bench_les
 
 def test_a_failed_edition_never_holds_the_shops_back(scratch, fake, bench_less, monkeypatch, capsys):
     _no_sleep(monkeypatch)
+    _checked()
     _edition(scratch, published=True)
     _head(scratch, current=THIS)
     p = scratch / "fleet.yml"
@@ -421,7 +433,9 @@ def test_an_offline_box_without_a_bench_takes_its_edition_itself(tmp_path, monke
     assert agent.upgrade(c) == 0 and ran == [] and "already applied" in capsys.readouterr().out   # what it applied is its record: not moved forward again
     promoted = text.replace("until=2027-06-30", "until=2028-06-30").replace("line=current", "line=long")
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "iiab-2026.12", "kind": "edition", "manifest": promoted}})
-    assert agent.upgrade(dict(c, MAINTENANCE_WINDOW="25:00-25:01")) == 0 and ran == []      # something new for its line, but a window nobody can read is closed
+    assert agent.upgrade(c) == 0 and ran == [] and "already applied" in capsys.readouterr().out   # a promotion is not something new for a box put back
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.12\nLINE=current\nUNTIL=2027-06-30\nCOMMIT={C1}\n")   # a box standing on the commit
+    assert agent.upgrade(dict(c, MAINTENANCE_WINDOW="25:00-25:01")) == 0 and ran == []      # its stamp is due a rewrite, in its window
     assert "pending" in capsys.readouterr().out
     agent.EDITION_STAMP.with_name("fleet-edition.moving").write_text("DIRECTION=forward\n")
     assert agent.upgrade(c) == 1 and ran == [] and "stopped half way" in capsys.readouterr().out
@@ -502,6 +516,7 @@ def test_a_rehearsal_that_ends_crit_puts_the_box_back(scratch, fake, bench_less,
     _edition(scratch)
     run = fake.hosts["school.example.test"]["run"]
     run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_commit="0" * 40)                         # a box installed before the cut
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     statuses = iter(["OK", "OK", "OK", "CRIT"])                                           # before; after up; after back; after up again
     real = checks.check_box
@@ -518,6 +533,7 @@ def test_a_rehearsal_that_ends_crit_puts_the_box_back(scratch, fake, bench_less,
 
 def test_a_box_past_its_edition_is_skipped_and_the_rollout_goes_on(scratch, fake, bench_less, monkeypatch, capsys):
     _no_sleep(monkeypatch)
+    _checked()
     _edition(scratch, published=True)
     _head(scratch, current=THIS)
     p = scratch / "fleet.yml"
@@ -540,6 +556,8 @@ def test_a_box_installed_at_a_tag_runs_its_roles_where_it_stands(scratch, fake, 
     fake.run_on = run_on
     transport.refresh_checkout(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004"))
     assert "fleet-edition|HEAD) echo IIAB-EDITION" in sent[-1]                        # a detached checkout is left where it is
+    transport.refresh_checkout(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-002"))
+    assert "in fleet-edition) echo IIAB-EDITION" in sent[-1] and "|HEAD)" not in sent[-1]   # a shop's detached checkout is refused as before
 
 
 def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, capsys):
@@ -550,3 +568,83 @@ def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, cap
     monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-AHEAD: past it" if "tail" in cmd else "")
     c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
     assert agent.upgrade(c) == 0 and "past it; nothing to do" in capsys.readouterr().out and not (agent.STATE / "agent-applied-edition").exists()
+
+
+def test_a_rehearsal_on_a_box_that_would_not_move_is_refused(scratch, fake, bench_less, monkeypatch):
+    _our_own(scratch)
+    _edition(scratch)
+    fake.hosts["school.example.test"]["run"]["targets="] = _probe_with(iiab_commit=C1)    # the box it was cut from: already at the cut
+    with pytest.raises(SystemExit, match="moves nothing proves nothing"):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+
+
+def test_a_box_further_back_is_sent_its_whole_path(scratch, fake, bench_less, monkeypatch, capsys):
+    from fleet_tool import state
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=kolibri\nprevious=none\n", published=True)
+    _edition(scratch, eid="iiab-2026.09", commit="b" * 40, extra="run=calibre-web\nprevious=iiab-2026.06\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    state.write_check({"id": "box-004", "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": "iiab-2026.06", "iiab_commit": "a" * 40,
+                       "findings": []})
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert "from iiab-2026.06 over iiab-2026.09, iiab-2026.12" in capsys.readouterr().out
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert (sent["from"], sent["run"]) == ("iiab-2026.06", "calibre-web kiwix")           # the roles of every edition it passes
+    state.write_check({"id": "box-004", "checked_at": "2026-12-05T01:00:00+00:00", "status": "OK", "iiab_edition": "iiab-2025.01", "iiab_commit": "f" * 40,
+                       "findings": []})
+    fake.calls.clear()
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert "no recorded path from iiab-2025.01" in capsys.readouterr().out and not [c for c in fake.calls if c[0] == "scp_to"]
+
+
+def test_a_box_on_no_edition_moves_only_when_its_jump_is_named(scratch, fake, bench_less, monkeypatch, capsys):
+    from fleet_tool import state
+    _no_sleep(monkeypatch)
+    _edition(scratch, commit=C1, extra="run=kiwix\nleft=nginx\nprevious=none\n", published=True)
+    _head(scratch, current=THIS)
+    state.write_check({"id": "box-004", "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": "", "iiab_commit": "0" * 40, "findings": []})
+    changed = {"out": "roles/kiwix/tasks/main.yml\nroles/nginx/x\nroles/kolibri/y\n"}
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, changed["out"], "") if argv[3:4] == ["diff"] and "--name-only" in argv else (0, "", ""))
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert "reaches roles no edition on its path names (kolibri)" in capsys.readouterr().out
+    changed["out"] = "roles/kiwix/tasks/main.yml\nroles/nginx/x\n"
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0 and "UPGRADE-OK" in capsys.readouterr().out
+
+
+def test_the_roles_a_default_or_a_helper_reaches_must_be_named(scratch, fake, bench_less, monkeypatch):
+    def git(argv):
+        if "--name-only" in argv:
+            return 0, "roles/uv-service/tasks/main.yml\nroles/0-DEPRECATED-ROLES/kalite/x\n", ""
+        if "-U0" in argv:
+            return 0, "+zim_base: /content\n", ""
+        if "show" in argv:
+            return 0, "zim_base: /content\niiab_zim_path: \"{{ zim_base }}/zims\"\n", ""
+        if "grep" in argv and "iiab_zim_path" in argv:
+            return 0, f"{C2}:roles/kiwix/tasks/main.yml\n", ""
+        if "grep" in argv and "uv-service" in argv:
+            return 0, f"{C2}:roles/rivebot/tasks/main.yml\n", ""
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", git)
+    assert editions.changed_roles(C1, C2) == ["kiwix", "rivebot", "uv-service"]            # the reader of a default built from a changed one, the includer of a helper; no retired role
+
+
+def test_a_stage_is_never_installed_again(scratch, fake, bench_less, monkeypatch):
+    _catalog_with_rows(scratch)
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    with pytest.raises(SystemExit, match="a stage is run, never installed again"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--reinstall", "2-common"])
+
+
+def test_the_long_lines_jump_is_recorded_with_its_lists_at_the_promotion(scratch, fake, bench_less):
+    old = (dt.date.today() - dt.timedelta(days=100)).isoformat()
+    _edition(scratch, eid="iiab-2025.06", commit="a" * 40, line="long", extra="published=2025-06-10 current\n")
+    _edition(scratch, eid="iiab-2026.06", commit="b" * 40, extra="run=kolibri\nreinstall=calibre-web\npublished=2026-06-10 current\n")
+    _edition(scratch, captured=f"{old}T00:00:00Z", commit=C1, extra=f"run=kiwix\npublished={old} current\nrehearsed.long=box-004 iiab-2025.06 {'a' * 40} {TODAY} ok {C1}\n")
+    _head(scratch, long="iiab-2025.06")
+    assert cli.main(["edition", "promote", THIS]) == 0
+    m = releases.read_manifest(THIS)
+    assert (m["previous.long"], m["run.long"], m["reinstall.long"]) == ("iiab-2025.06", "kolibri kiwix", "calibre-web")
