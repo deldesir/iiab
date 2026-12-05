@@ -173,7 +173,7 @@ GOOD_PROBE = (0, "\n".join([
     "disk_free_gb=40", "ram_avail_mb=2000", "load1=0.2", "box_backup_age_h=5", "maintenance_mode=0", "uptime_s=900000",
     "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "units=",
     "iiab_release=8.3", "content_root=/library", "content_mount=/", "content_free_gb=20",
-    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "iiab_commit=", "python_version=3.12.3"]))
+    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "edition_hold=", "iiab_commit=", "python_version=3.12.3"]))
 HEADS = (0, "frappe=" + "a" * 40 + "\nerpnext=" + "b" * 40)
 HOTEL_PROBE = (0, GOOD_PROBE[1].replace("hotel_business_date=", "hotel_business_date=" + dt.date.today().isoformat()))
 # A box that carries the distribution without a bench: no targets, the bench's questions unanswered,
@@ -183,7 +183,7 @@ IIAB_PROBE = (0, "\n".join([
     "disk_free_gb=120", "ram_avail_mb=1500", "load1=0.1", "box_backup_age_h=?", "maintenance_mode=", "uptime_s=900000",
     "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",",
     "units=active", "iiab_release=8.3", "content_root=/library", "content_mount=/library", "content_free_gb=80",
-    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "iiab_commit=", "python_version=3.12.3"]))
+    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "edition_hold=", "iiab_commit=", "python_version=3.12.3"]))
 
 BENCH_LESS_BOX = """  - id: box-004
     alias: school

@@ -821,11 +821,16 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
         f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
-    move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
+    if box["mode"] != "push":
+        move = f"fleet upgrade {box['id']}"
+    elif raw.get("edition_hold"):
+        move = "held where a move back on the box left it: its agent takes the next edition or patch its line publishes"
+    else:
+        move = "its agent moves it, an edition at a time, inside its window"
     if not have:
         if head:
             f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); " + (
-                f"its agent takes {head} only when the box is installed at its tag" if box["mode"] == "push" else
+                "its agent takes an edition only when the box stands at that edition's tag or one of its patches" if box["mode"] == "push" else
                 f"fleet upgrade {box['id']} moves it to {head} unless its checkout is past it (then it is installed again at the edition's tag)"))
         return
     m = maybe_edition(have)

@@ -28,7 +28,9 @@
 #   the edition: nothing to do), or EDITION-FAILED: <reason>
 # The edition the box runs is in STAMP (/etc/iiab/fleet-edition), which the probe reads; where the
 # box stood before each move is a file in STAMP.history (newest last); a move under way, either
-# way, is STAMP.moving until it has ended, so a run that stopped is finished by `rollback`.
+# way, is STAMP.moving until it has ended, so a run that stopped is finished by `rollback`. A way back
+# that ends leaves STAMP.hold, which an offline box's agent reads as "keep it here until the line has
+# something new"; a move forward that ends removes it.
 set -uo pipefail
 set -f                                        # no word taken from a manifest is ever expanded as a file pattern
 MODE=${MODE:-preflight}
@@ -36,6 +38,7 @@ MANIFEST=${MANIFEST:-}
 CHECKOUT=${CHECKOUT:-/opt/iiab/iiab}
 STAMP=${STAMP:-/etc/iiab/fleet-edition}
 HISTORY=${HISTORY:-$STAMP.history}
+HOLD=$STAMP.hold                              # left by a way back that ended: the agent of an offline box holds it there (FLEET.md)
 IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}
 IIAB_STATE=${IIAB_STATE:-/etc/iiab/iiab_state.yml}
 RUNROLE=${RUNROLE:-./runrole}                 # the distribution's own; it runs from the top of the checkout
@@ -221,6 +224,7 @@ if [ "$MODE" = rollback ]; then
     fail "$FAILED_ROLE failed on the way back: the checkout is at $(git rev-parse --short HEAD) and it did not finish; fleet rollback runs the way back's roles again once the fault is mended"
   fi
   pop "$POP"
+  write_file "$HOLD" "SINCE=$(TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T' -1)"
   rm -f "$STAMP.moving"
   echo "EDITION-ROLLBACK-OK: at $(git rev-parse --short HEAD)$( [ -r "$STAMP" ] && echo " ($(sval EDITION "$STAMP"))" ); roles run again: ${ROLES[*]:-none}"
   exit 0
@@ -319,6 +323,7 @@ if [ "$HEAD_NOW" = "$TARGET" ] && [ "$FROM_EDITION" = "$EDITION" ] && [ "$(sval 
   # the same edition at the same commit: only its line and its end of patching can have moved (a
   # promotion to the long line); the moves behind it are kept
   write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(sval APPLIED "$STAMP")"
+  rm -f "$HOLD"
   echo "EDITION-OK: $EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10} already; roles run: none"
   exit 0
 fi
@@ -352,5 +357,5 @@ else
 fi
 mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT"
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)"
-rm -f "$STAMP.moving"
+rm -f "$STAMP.moving" "$HOLD"
 echo "EDITION-OK: $EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10}; roles run: ${ROLES[*]:-none}"

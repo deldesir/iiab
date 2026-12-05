@@ -47,6 +47,7 @@ for k in EDITION:iiab_edition LINE:edition_line UNTIL:edition_until COMMIT:editi
 done
 # a move under way holds the release lock; one that stopped half way left its record and no lock
 echo "edition_moving=$([ -e "$EDITION_STAMP.moving" ] && { flock -n "${RELEASE_LOCK:-/run/lock/bench-release.lock}" true 2>/dev/null && echo 1 || echo running; })"
+echo "edition_hold=$([ -e "$EDITION_STAMP.hold" ] && echo 1)"   # held where a way back left it (an offline box's agent waits for something new)
 echo "iiab_commit=$(git -C "${IIAB_DIR:-/opt/iiab/iiab}" log -1 --format=%H 2>/dev/null)"   # where the box's install checkout stands
 # the Python the box's agent runs on (it needs 3.10 or newer)
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"

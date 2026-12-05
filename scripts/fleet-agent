@@ -521,6 +521,7 @@ def frozen(c: dict, today: dt.date | None = None) -> str | None:
 EDITION_STAMP = Path(os.environ.get("FLEET_EDITION_STAMP", "/etc/iiab/fleet-edition"))      # what edition-run.sh last moved the box to
 EDITION_RUN = Path(os.environ.get("FLEET_EDITION_RUN", "/root/edition-run.sh"))                # copied by fleet deploy-agent
 EDITION_MANIFEST = Path(os.environ.get("FLEET_EDITION_MANIFEST", "/root/edition.manifest"))
+IIAB_CHECKOUT = Path(os.environ.get("FLEET_IIAB_CHECKOUT", "/opt/iiab/iiab"))                   # where a box on no edition stands
 
 
 def edition_target(text: str) -> str:
@@ -556,58 +557,30 @@ def upgrade_edition(c: dict, res: dict) -> int:
         for line in EDITION_STAMP.read_text().splitlines():
             k, _, v = line.partition("=")
             have[k] = v.strip()
-    applied = STATE / "agent-applied-edition"
-    said = f"EDITION={want['EDITION']} COMMIT={want['COMMIT']}"
-    # What the agent applied is its record, as a shop's release is: a box moved back on site stays where
-    # it was put until its line has a new edition or a new patch, which the fleet site's answer names
-    # (head=, head_commit=): a step applied before is taken again only on the way to a head the agent
-    # has not seen. A promotion changes only the line and the end of patching: the box standing on that
-    # commit has its stamp rewritten.
-    done = applied.read_text().split("\n") if applied.exists() else []
-    head = f"EDITION={res.get('head')} COMMIT={res.get('head_commit')}" if res.get("head") and res.get("head_commit") else ""
-    seen_file = STATE / "agent-seen-heads"
-    if seen_file.exists():
-        seen = [s for s in seen_file.read_text().split("\n") if s]
-    else:
-        # an agent that starts keeping heads, or a site that starts naming them, counts the first head it is
-        # told as seen when it has applied editions already: what was published before is not news
-        seen = [head] if head and done else []
-        if seen:
-            STATE.mkdir(parents=True, exist_ok=True)
-            seen_file.write_text(head + "\n")
-    at_step = have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]
-    again = said in done and not at_step and bool(head) and head not in seen   # a step taken again, on the way to a new head
-
-    def keep_seen() -> None:
-        """The head this run was told, kept as seen; never while it is the reason for a move not yet made."""
-        if head and head not in seen and not again:
-            seen.append(head)
-            STATE.mkdir(parents=True, exist_ok=True)
-            seen_file.write_text("\n".join(seen[-50:]) + "\n")
-
-    def record() -> None:
-        nonlocal again
-        STATE.mkdir(parents=True, exist_ok=True)
-        if said not in done:
-            applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
-        again = False
-        keep_seen()
-    if said in done and not at_step:
-        if not again:
-            keep_seen()
-            print(f"edition {eid} already applied")      # applied once and moved back since on site: left where it was put
+    # A way back that ended on this box (fleet rollback, or MODE=rollback by hand) leaves a hold: the box
+    # stays where it was put until its line has something new. The first head of its line the fleet site
+    # names after the way back is written into the hold; a later answer naming another head lifts it.
+    head = f"{res.get('head')} {res.get('head_commit')}" if res.get("head") and res.get("head_commit") else ""
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    if hold.exists():
+        kept = dict(line.partition("=")[::2] for line in hold.read_text().splitlines() if "=" in line)
+        if not head:
+            print(f"edition {eid} not taken: this box was moved back ({kept.get('SINCE', '')}), and the fleet site names no head of its line to wait past")
             return 0
-        print(f"edition {eid} applied before and moved back since; its line has something new ({res.get('head')}): taken again on the way")
+        if not kept.get("HEAD"):
+            hold.write_text(f"SINCE={kept.get('SINCE', '')}\nHEAD={head}\n")
+        if not kept.get("HEAD") or kept.get("HEAD") == head:
+            print(f"edition {eid} not taken: this box was moved back ({kept.get('SINCE', '')}); it takes the next edition or patch its line publishes after {res.get('head')}")
+            return 0
+        print(f"its line has something new since this box was moved back ({res.get('head')}): it moves again, a step at a time")
+        hold.unlink()
     if all(have.get(k) == v for k, v in want.items()):
-        record()
         print(f"edition {eid} already applied")
         return 0
     if not in_window(c):
-        keep_seen()
         print(f"edition {eid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
         return 0
     if why := frozen(c):
-        keep_seen()
         print(f"edition {eid} pending; this box is {why}")
         return 0
     if not EDITION_RUN.exists():
@@ -620,15 +593,19 @@ def upgrade_edition(c: dict, res: dict) -> int:
     tail = sh(f"tail -n 1 {log}")
     print(f"edition {eid}: rc={rc} {tail}")
     if rc == 3 and tail.startswith("EDITION-AHEAD"):
-        keep_seen()
         print(f"edition {eid}: this box is past it; nothing to do")
         return 0
-    if rc == 0 and tail.startswith("EDITION-OK"):
-        record()
-    else:
-        keep_seen()                                    # a step that failed is tried again on the next run (unless it was a step taken again)
     report(c)
     return 0 if rc == 0 else 1
+
+
+def checkout_commit() -> str:
+    """The commit the box's install checkout stands at, or "" when it cannot be read."""
+    try:
+        out = subprocess.run(["git", "-C", str(IIAB_CHECKOUT), "log", "-1", "--format=%H"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out if re.fullmatch(r"[0-9a-f]{40}", out or "") else ""
 
 
 def upgrade(c: dict) -> int:
@@ -639,11 +616,13 @@ def upgrade(c: dict) -> int:
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
         body = {"box_id": c["FLEET_BOX_ID"], "token": c["FLEET_AGENT_TOKEN"]}
-        if bench_less and EDITION_STAMP.exists():
+        if bench_less:
             # where the box stands: the fleet site answers the next step along its line (its own
-            # edition's newest patch first), not a head it could not reach in one move
-            stamp = dict(line.partition("=")[::2] for line in EDITION_STAMP.read_text().splitlines() if "=" in line)
-            body.update(have=stamp.get("EDITION", ""), have_commit=stamp.get("COMMIT", ""))
+            # edition's newest patch first), not a head it could not reach in one move; a box on no
+            # edition says the commit its checkout stands at, so a box at an edition's tag takes it
+            stamp = dict(line.partition("=")[::2] for line in EDITION_STAMP.read_text().splitlines() if "=" in line) if EDITION_STAMP.exists() else {}
+            commit = stamp.get("COMMIT", "") if stamp.get("EDITION") else checkout_commit()
+            body.update(have=stamp.get("EDITION", ""), have_commit=commit)
         res = post_json(f"{c['FLEET_HUB_URL'].rstrip('/')}/api/method/fleet_ops.api.current_manifest", body).get("message") or {}
     except Exception as e:
         print(f"manifest fetch failed: {e.__class__.__name__}")

@@ -669,3 +669,11 @@ def test_a_rollback_of_a_patch_leaves_off_a_service_the_patch_turned_on(lab):
     rc, verdict, log = lab.run("rollback", **env)
     assert rc == 0 and lab.head()[0] == lab.c1 and _unit(lab, "kiwix-extra.service") == "disabled stopped", log
     assert "SERVICES" not in lab.stamped()                                         # the stamp put back carries no slot's lines
+
+
+
+def test_a_way_back_that_ends_leaves_a_hold_and_a_move_forward_removes_it(lab):
+    hold = Path(str(lab.stamp) + ".hold")
+    assert lab.run("upgrade", lab.manifest())[0] == 0 and not hold.exists()
+    assert lab.run("rollback")[0] == 0 and hold.read_text().startswith("SINCE=20")
+    assert lab.run("upgrade", lab.manifest())[0] == 0 and not hold.exists()

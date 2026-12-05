@@ -422,6 +422,7 @@ def test_the_agent_does_not_run_a_bench_upgrade_on_a_box_without_one(scratch, ca
     agent = _agent()
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "2026.10-r1", "manifest": "release=2026.10-r1\nfrappe=" + "a" * 40 + "\n"}})
     monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: pytest.fail("a script was run"))
+    monkeypatch.setattr(agent, "checkout_commit", lambda: "")
     assert agent.upgrade({"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"}) == 0
     assert "no edition for this box on the hub" in capsys.readouterr().out
 

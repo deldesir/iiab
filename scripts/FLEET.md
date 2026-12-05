@@ -609,14 +609,17 @@ a release page with the two paragraphs `publish` writes, is made by whoever publ
 box takes its edition from its agent inside its window, as a shop takes its release, once the fleet
 site serves editions (`fleet push` sends them); only a box the hub cannot reach does (its agent's
 configuration says `EDITION_BY_AGENT=1`, and only it gets the upgrade timer): a box the hub reaches is
-moved by the hub alone, so a `fleet rollback` is never undone by the box's own timer. The fleet site
-answers the next step along the line together with the line's head; the agent keeps the record of
-every edition and commit it applied and of every head it has been told (one that is the reason for a
-step taken again counts once that step is made), and takes a step it applied before
-again only on the way to a head it has not seen, so a box moved back on site stays where it was put
-until its line has a new edition or patch (a promotion only rewrites the stamp of a box standing on
-that commit). A box with a move stopped half way takes nothing and records nothing until the
-rollback that finishes it.
+moved by the hub alone, so a `fleet rollback` is never undone by the box's own timer. The agent says
+where the box stands (its edition and commit, or on no edition its checkout's commit); the fleet site
+answers the edition right after it on the recorded path to its line's head (its own edition's newest
+patch first; for a box on no edition standing at an edition's tag or patch, that edition), the same
+walk as the hub's, and names the head. A way back that ends (`fleet rollback`, or `MODE=rollback` on
+the box) leaves `/etc/iiab/fleet-edition.hold`, and a move forward that ends removes it: the agent
+writes into the hold the first head the site names after the way back and takes nothing while that
+head stands, so a box moved back on site stays where it was put until its line has a new edition or
+patch, and then walks the whole way, a step at a time; while the site names no head, it stays. The
+check says a held box is held. A box with a move stopped half way takes nothing until the rollback
+that finishes it.
 
 ### The distribution's administration console, on request
 
