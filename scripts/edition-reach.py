@@ -85,6 +85,9 @@ def main(argv: list) -> int:
     if len(argv) != 4:
         print("usage: edition-reach.py CHECKOUT SINCE UNTIL", file=sys.stderr)
         return 2
+    if not all(re.fullmatch(r"[0-9a-f]{40}", c) for c in argv[2:4]):
+        print("a commit is 40 hex digits", file=sys.stderr)   # never an option or a range handed to git
+        return 2
     found = reach(*argv[1:4])
     if found is None:
         print("unreadable", file=sys.stderr)

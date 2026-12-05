@@ -694,3 +694,17 @@ def test_an_offline_box_says_where_it_stands_when_it_asks(tmp_path, monkeypatch)
     agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
     agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"})
     assert (asked[0]["have"], asked[0]["have_commit"]) == ("iiab-2026.09", "a" * 40)
+
+
+def test_a_commit_a_box_reports_is_never_handed_to_git_unless_it_is_one(scratch, fake, bench_less, monkeypatch, capsys, tmp_path):
+    _edition(scratch, published=True)
+    _head(scratch, current=THIS)
+    seen = []
+    monkeypatch.setattr(fake, "run_local", lambda argv: seen.append(argv) or (0, "", ""))
+    _checked(commit=f"--output={tmp_path / 'precious'}")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert "reports a commit that is not one" in capsys.readouterr().out
+    assert not [a for a in seen if any("--output" in str(x) for x in a)]
+    assert editions.changed_roles("--output=/x", C2) is None and not [a for a in seen if "--output=/x" in a]
+    r = subprocess.run(["python3", str(config.EDITION_REACH), "/nonexistent", "--output=/tmp/x", C2], capture_output=True, text=True)
+    assert r.returncode == 2 and "40 hex digits" in r.stderr

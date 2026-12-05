@@ -177,6 +177,8 @@ def changed_roles(since: str, until: str) -> list[str] | None:
     stages whose own directory changed. None when the hub cannot read it."""
     run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
                "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
+    if not (re.fullmatch(r"[0-9a-f]{40}", since or "") and re.fullmatch(r"[0-9a-f]{40}", until or "")):
+        return None                               # a commit is 40 hex digits: anything else, from a box's report or a manifest, is never handed to git
     rc, out, _ = run_local(["python3", str(EDITION_REACH), IIAB_CHECKOUT, since, until])
     if rc != 0:
         return None
@@ -250,6 +252,10 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     from .state import latest_check
     c = latest_check(box["id"]) or {}
     have, commit = c.get("iiab_edition") or "", c.get("iiab_commit") or ""
+    if commit and not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return None, f"its check reports a commit that is not one ({commit[:20]!r}): fleet check {box['id']}"
+    if have and not is_edition_id(have):
+        return None, f"its check reports an edition that is not one ({have[:20]!r}): fleet check {box['id']}"
     m = read_edition(eid)
     if "iiab_edition" not in c:
         return None, f"not checked since editions came (fleet check {box['id']} first)"
