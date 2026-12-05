@@ -6,7 +6,7 @@ import re
 import shlex
 import sys
 
-from .config import EDITION_SCRIPT, ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, data_of, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
+from .config import EDITION_REACH, EDITION_SCRIPT, ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, data_of, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -51,6 +51,8 @@ def cmd_deploy_agent(a, inv):
     scp_to(box, SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
     # the box's own way to its release: the bench's upgrade, or the distribution's edition (D-035)
     scp_to(box, UPGRADE_SCRIPT if is_frappe(box) else EDITION_SCRIPT, "/root/bench-upgrade.sh" if is_frappe(box) else "/root/edition-run.sh")
+    if not is_frappe(box):
+        scp_to(box, EDITION_REACH, "/root/edition-reach.py")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
     wanted = ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") + \
         (() if is_frappe(box) else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))

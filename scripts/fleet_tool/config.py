@@ -47,6 +47,7 @@ ROLLBACK_SCRIPT = Path(os.environ.get("FLEET_ROLLBACK_SCRIPT") or SCRIPTS / "ben
 
 
 EDITION_SCRIPT = Path(os.environ.get("FLEET_EDITION_SCRIPT") or SCRIPTS / "edition-run.sh")   # a box without a bench moved to an edition (D-035)
+EDITION_REACH = Path(os.environ.get("FLEET_EDITION_REACH") or SCRIPTS / "edition-reach.py")    # what a change reaches: the hub's and the box's one reading
 
 
 TARGETS = ["frappe-bench-frappe-schedule", "frappe-bench-web.target", "frappe-bench-workers.target"]

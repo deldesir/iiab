@@ -172,16 +172,19 @@ IIAB_CHECKOUT = "/opt/iiab/iiab"
 
 
 def refresh_checkout(box: dict) -> tuple[bool, str]:
-    from .config import is_frappe
     """A box runs its roles from its own IIAB checkout, so before a run the checkout is brought to
     the published master, fast-forward only. A checkout with local changes, on another branch or
     unable to fast-forward is left as it is and the run stops: a role never runs from
     a checkout that is behind or modified. A box that runs an edition of the distribution (its
     checkout on the branch fleet-edition, D-035), or installed at an edition's tag (a detached
-    checkout), is not moved: its roles run from where it stands, and only `fleet upgrade` moves it."""
+    checkout), is not moved: its roles run from where it stands, and only `fleet upgrade` moves it. A shop on
+    either is refused, as before editions."""
+    from .config import is_frappe
+    edition = "" if is_frappe(box) else (
+        "case \"$(git rev-parse --abbrev-ref HEAD)\" in fleet-edition|HEAD) echo IIAB-EDITION $(git rev-parse --short HEAD)"
+        " $(grep -m1 '^EDITION=' /etc/iiab/fleet-edition 2>/dev/null | cut -d= -f2-); exit 0;; esac; ")
     cmd = (f"cd {IIAB_CHECKOUT} && git status --porcelain --untracked-files=no | grep -q . && echo IIAB-DIRTY && exit 1; "
-           f"case \"$(git rev-parse --abbrev-ref HEAD)\" in fleet-edition{'' if is_frappe(box) else '|HEAD'}) echo IIAB-EDITION $(git rev-parse --short HEAD)"
-           f" $(grep -m1 '^EDITION=' /etc/iiab/fleet-edition 2>/dev/null | cut -d= -f2-); exit 0;; esac; "
+           + edition +
            f"[ \"$(git rev-parse --abbrev-ref HEAD)\" = master ] || {{ echo IIAB-BRANCH $(git rev-parse --abbrev-ref HEAD); exit 1; }}; "
            f"git fetch -q origin master && git merge -q --ff-only origin/master && echo IIAB-OK $(git rev-parse --short HEAD)")
     rc, out = run_on(box, cmd, timeout=300)

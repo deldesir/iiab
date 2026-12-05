@@ -45,7 +45,8 @@ echo "content_free_gb=$([ -d "$CONTENT" ] && df -BG --output=avail "$CONTENT" 2>
 for k in EDITION:iiab_edition LINE:edition_line UNTIL:edition_until COMMIT:edition_commit; do
   echo "${k#*:}=$(grep -m1 "^${k%%:*}=" "$EDITION_STAMP" 2>/dev/null | cut -d= -f2-)"
 done
-echo "edition_moving=$([ -e "$EDITION_STAMP.moving" ] && echo 1)"   # a move under way, or one that stopped half way
+# a move under way holds the release lock; one that stopped half way left its record and no lock
+echo "edition_moving=$([ -e "$EDITION_STAMP.moving" ] && { flock -n "${RELEASE_LOCK:-/run/lock/bench-release.lock}" true 2>/dev/null && echo 1 || echo running; })"
 echo "iiab_commit=$(git -C "${IIAB_DIR:-/opt/iiab/iiab}" log -1 --format=%H 2>/dev/null)"   # where the box's install checkout stands
 # the Python the box's agent runs on (it needs 3.10 or newer)
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"

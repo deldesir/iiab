@@ -129,11 +129,11 @@ def test_a_patch_lands_inside_the_edition_and_the_way_back_goes_one_step_at_a_ti
     patched = lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security kolibri's port\n", run="kiwix kolibri")   # the patch names the role it changes
     rc, verdict, log = lab.run("upgrade", patched)
     assert rc == 0, log
-    assert lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kiwix {lab.c2[:7]}", f"kolibri {lab.c2[:7]}"]
+    assert lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kolibri {lab.c2[:7]}"]     # what this move reaches, of what the edition names
     assert lab.stamped()["COMMIT"] == lab.c2 and lab.stamped()["EDITION"] == "iiab-2026.12"
     rc, verdict, log = lab.run("rollback")
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK"), log
-    assert lab.head() == (lab.c1, "fleet-edition") and lab.ran() == [f"kiwix {lab.c1[:7]}", f"kolibri {lab.c1[:7]}"]   # what that move ran, run again
+    assert lab.head() == (lab.c1, "fleet-edition") and lab.ran() == [f"kolibri {lab.c1[:7]}"]   # what that move ran, run again
     assert lab.stamped()["COMMIT"] == lab.c1
     rc, verdict, log = lab.run("rollback")
     assert rc == 0, log
@@ -244,7 +244,7 @@ def test_a_role_the_edition_names_is_reinstalled(lab):
 def test_three_moves_go_back_three_times(lab):
     c3 = lab.commit({"roles/kiwix/tasks/main.yml": "kiwix: 3\n"}, "c3")
     for extra in ("", f"patch.1={lab.c2} 2026-12-20 security a\n", f"patch.1={lab.c2} 2026-12-20 security a\npatch.2={c3} 2026-12-28 security b\n"):
-        assert lab.run("upgrade", lab.manifest(extra=extra))[0] == 0
+        assert lab.run("upgrade", lab.manifest(extra=extra, run="kiwix kolibri"))[0] == 0
     assert lab.head() == (c3, "fleet-edition") and len(lab.history()) == 3
     for want, branch, stamped in ((lab.c2, "fleet-edition", lab.c2), (lab.c1, "fleet-edition", lab.c1), (lab.c0, "master", None)):
         rc, verdict, log = lab.run("rollback")
@@ -268,12 +268,14 @@ def test_a_manifest_value_is_data_never_a_command(lab):
 def test_the_edition_names_the_roles_a_move_runs_the_stages_first(lab):
     c3 = lab.commit({"roles/2-common/tasks/packages.yml": "packages: 2\n"}, "c3")
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix 2-common nginx"))
+    assert rc == 1 and "reaches kolibri, which iiab-2026.12 does not name" in verdict      # c2's default reaches kolibri: a list short of the move stops it
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix 2-common nginx kolibri"))
     assert rc == 0, log
-    assert lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}"]                 # nginx is not on this box: named, and not installed by the move
+    assert lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"]   # nginx is not on this box: named, and not installed by the move
     assert "role nginx, named by iiab-2026.12, is not installed here: not run" in log
-    assert "roles changed 2-common kiwix nginx" in log                            # what changed is said, not guessed into a run
+    assert "reached kiwix kolibri nginx stage 2-common" in log
     rc, verdict, log = lab.run("rollback")
-    assert rc == 0 and lab.ran() == [f"2-common {lab.c0[:7]}", f"kiwix {lab.c0[:7]}"], log
+    assert rc == 0 and lab.ran() == [f"2-common {lab.c0[:7]}", f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"], log
 
 
 def test_a_move_cut_short_at_its_last_lines_is_put_right_by_the_rollback(lab):
@@ -326,7 +328,7 @@ def test_a_box_installed_at_an_editions_tag_takes_it_and_returns_to_it(lab):
     _git(lab.box, "checkout", "-q", "--detach", lab.c1)                      # git clone --branch iiab-2026.12: a detached checkout
     rc, verdict, log = lab.run("upgrade", lab.manifest())
     assert rc == 0 and lab.ran() == [] and lab.stamped()["COMMIT"] == lab.c1, log
-    assert lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security a\n"))[0] == 0
+    assert lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security a\n", run="kiwix kolibri"))[0] == 0
     assert lab.run("rollback")[0] == 0 and lab.run("rollback")[0] == 0
     assert lab.head() == (lab.c1, "HEAD") and not lab.stamp.exists()
 
@@ -362,7 +364,7 @@ def test_the_long_lines_jump_runs_its_own_lists(lab):
     jump = lab.manifest(commit=lab.c2, line="long", previous="iiab-2026.09", from_=None, run="nginx",
                         extra="previous.long=iiab-2025.06\nrun.long=kiwix kolibri\nreinstall.long=\n")
     rc, verdict, log = lab.run("upgrade", jump)
-    assert rc == 0 and lab.ran() == [f"kiwix {lab.c2[:7]}", f"kolibri {lab.c2[:7]}"], log
+    assert rc == 0 and lab.ran() == [f"kolibri {lab.c2[:7]}"], log              # of the long line's lists, what this jump reaches
 
 
 def test_a_reinstall_that_failed_half_way_is_finished_by_the_next_rollback(lab):
@@ -391,5 +393,51 @@ def test_the_way_back_returns_to_where_the_box_stood(lab):
 
 def test_a_stage_named_to_be_installed_again_is_run(lab):
     c3 = lab.commit({"roles/2-common/tasks/main.yml": "x: 1\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix", reinstall="2-common"))
-    assert rc == 0 and lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}"], log
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix kolibri", reinstall="2-common"))
+    assert rc == 0 and lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"], log
+
+
+REACH = Path(__file__).resolve().parent.parent / "edition-reach.py"
+
+
+def _reach(lab, since, until):
+    r = subprocess.run(["python3", str(REACH), str(lab.seed), since, until], capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout.split("\n")[:-1]
+
+
+def test_a_box_that_missed_its_editions_patch_needs_the_patchs_roles_too(lab):
+    assert lab.run("upgrade", lab.manifest("iiab-2026.09"))[0] == 0             # on iiab-2026.09 at its cut, c1; its patch c2 (kolibri) never taken
+    lab.ran()
+    c3 = lab.commit({"roles/kiwix/tasks/main.yml": "kiwix: 3\n"}, "c3")       # the next edition: only kiwix changed since the patch
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, previous="iiab-2026.09", from_=None, run="kiwix"))
+    assert rc == 1 and "reaches kolibri" in verdict and lab.head() == (lab.c1, "fleet-edition")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, from_="iiab-2026.09", run="kolibri kiwix"))   # the hub's copy: its whole path
+    assert rc == 0 and sorted(lab.ran()) == [f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"], log
+
+
+def test_what_a_change_reaches_counts_a_default_changed_inside_and_a_chain_of_includes(lab):
+    base = lab.commit({"vars/default_vars.yml": "kolibri_port: 8009\nwatchdog:\n  - sshd\nrun_dir: >-\n  /run/a\n",
+                       "roles/monit/tasks/main.yml": "w: '{{ watchdog }}'\n", "roles/www_options/tasks/main.yml": "d: '{{ run_dir }}'\n",
+                       "roles/helper-a/tasks/main.yml": "a: 1\n", "roles/helper-b/tasks/main.yml": "- include_role:\n    name: helper-a\n",
+                       "roles/app/tasks/main.yml": "- include_role:\n    name: helper-b\n", "roles/7-edu-apps/tasks/main.yml": "- include_role:\n    name: app\n"}, "base")
+    c3 = lab.commit({"vars/default_vars.yml": "kolibri_port: 8009\nwatchdog:\n  - sshd\n  - httpd\nrun_dir: >-\n  /run/b\n",
+                     "roles/helper-a/tasks/main.yml": "a: 2\n"}, "c3")
+    rc, out = _reach(lab, base, c3)
+    assert rc == 0 and out == ["app", "helper-a", "helper-b", "monit", "www_options"]   # inside a list and a folded value; includes followed; no stage
+    c4 = lab.commit({"roles/7-edu-apps/tasks/main.yml": "x: 2\n", "roles/0-init/tasks/main.yml": "y: 1\n", "roles/0-DEPRECATED-ROLES/kalite/x": "z\n"}, "c4")
+    assert _reach(lab, c3, c4) == (0, ["stage 7-edu-apps"])
+    assert _reach(lab, "f" * 40, c4)[0] == 2
+
+
+def test_a_box_at_the_tag_takes_its_editions_patch(lab):
+    _git(lab.box, "fetch", "-q", "origin")
+    _git(lab.box, "checkout", "-q", "--detach", lab.c1)                      # installed at the tag, before the patch came
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None, run="kiwix kolibri", extra=f"patch.1={lab.c2} 2026-12-20 security a\n"))
+    assert rc == 0 and lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kolibri {lab.c2[:7]}"], log
+
+
+def test_the_way_back_to_master_puts_master_where_the_box_stood(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0                            # master at c0, the box on the edition at c1
+    _git(lab.box, "branch", "-q", "-f", "master", lab.c2)                        # master moved by hand since
+    assert lab.run("rollback")[0] == 0
+    assert lab.head() == (lab.c0, "master") and not lab.stamp.exists()

@@ -175,7 +175,7 @@ def test_the_rollout_moves_a_box_without_a_bench_to_its_lines_edition(scratch, f
     out = capsys.readouterr().out
     assert f"== box-004 school.example.test -> {THIS}" in out and "post-upgrade check OK" in out and "UPGRADE-OK" in out
     sent = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
-    assert sent == ["/root/edition-run.sh", "/root/edition.manifest"]
+    assert sent == ["/root/edition-run.sh", "/root/edition-reach.py", "/root/edition.manifest"]
     started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "systemd-run" in c[2]]
     assert "--setenv=MODE=upgrade" in started[0] and "--setenv=MANIFEST=/root/edition.manifest" in started[0]
     _checked(edition=THIS, commit=C1)                                             # the box reports the edition it now runs
@@ -447,7 +447,7 @@ def test_the_release_notes_never_say_nothing_changed_when_they_could_not_read_it
     _edition(scratch, eid="iiab-2026.09", commit=C1)
     _edition(scratch, commit=C2, extra=f"rehearsed.current=box-004 iiab-2026.09 {C1} {TODAY} ok {C2}\n")
     _head(scratch, current="iiab-2026.09")
-    monkeypatch.setattr(fake, "run_local", lambda argv: (128, "", "fatal: bad object") if "diff" in argv else (0, "", ""))
+    monkeypatch.setattr(fake, "run_local", lambda argv: (2, "", "unreadable") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
     assert cli.main(["edition", "publish", THIS]) == 0
     notes = (scratch / "releases" / f"{THIS}.notes.md").read_text()
     assert "could not be read on the hub" in notes and "nothing in the roles changed" not in notes
@@ -463,13 +463,13 @@ def test_a_role_that_changed_since_the_head_is_named_or_left_when_cut(scratch, f
     _edition(scratch, eid="iiab-2026.09", commit=C2, extra=f"published={TODAY} current\n")
     _head(scratch, current="iiab-2026.09")
     fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
-    diff = {"rc": 0, "out": "roles/kiwix/tasks/main.yml\nroles/0-init/tasks/main.yml\nroles/nginx/defaults/main.yml\n"}
-    monkeypatch.setattr(fake, "run_local", lambda argv: (diff["rc"], diff["out"], "") if "diff" in argv else (0, "", ""))
+    diff = {"rc": 0, "out": "kiwix\nnginx\n"}                                       # what edition-reach.py answers (0-init it never names)
+    monkeypatch.setattr(fake, "run_local", lambda argv: (diff["rc"], diff["out"], "") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
     with pytest.raises(SystemExit, match="the roles kiwix, nginx changed since iiab-2026.09"):
-        cli.main(["edition", "cut", THIS, "--from", "box-004"])                            # 0-init runs with every role: never asked for
+        cli.main(["edition", "cut", THIS, "--from", "box-004"])
     assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "kiwix", "--leave", "nginx"]) == 0
     assert releases.read_manifest(THIS)["run"] == "kiwix"
-    diff["rc"] = 128
+    diff["rc"] = 2
     with pytest.raises(SystemExit, match="cannot be read in the hub's checkout"):
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--force", "--run", "kiwix"])
 
@@ -477,7 +477,7 @@ def test_a_role_that_changed_since_the_head_is_named_or_left_when_cut(scratch, f
 def test_a_patch_names_the_roles_it_changes_and_they_join_the_edition(scratch, fake, bench_less, monkeypatch):
     _edition(scratch, extra="run=kiwix\n")
     monkeypatch.setattr(fake, "run_local", lambda argv: (0, "  origin/edition/x\n", "") if "--contains" in argv
-                        else (0, "roles/kolibri/tasks/main.yml\n", "") if "diff" in argv else (0, "", ""))
+                        else (0, "kolibri\n", "") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
     with pytest.raises(SystemExit, match="the roles kolibri changed in this patch"):
         cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "a fix"])
     assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--reinstall", "kolibri", "--note", "a fix"]) == 0
@@ -557,7 +557,7 @@ def test_a_box_installed_at_a_tag_runs_its_roles_where_it_stands(scratch, fake, 
     transport.refresh_checkout(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004"))
     assert "fleet-edition|HEAD) echo IIAB-EDITION" in sent[-1]                        # a detached checkout is left where it is
     transport.refresh_checkout(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-002"))
-    assert "in fleet-edition) echo IIAB-EDITION" in sent[-1] and "|HEAD)" not in sent[-1]   # a shop's detached checkout is refused as before
+    assert "IIAB-EDITION" not in sent[-1]                                         # a shop, detached or on the edition's branch, is refused as before
 
 
 def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, capsys):
@@ -606,30 +606,23 @@ def test_a_box_on_no_edition_moves_only_when_its_jump_is_named(scratch, fake, be
     _edition(scratch, commit=C1, extra="run=kiwix\nleft=nginx\nprevious=none\n", published=True)
     _head(scratch, current=THIS)
     state.write_check({"id": "box-004", "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": "", "iiab_commit": "0" * 40, "findings": []})
-    changed = {"out": "roles/kiwix/tasks/main.yml\nroles/nginx/x\nroles/kolibri/y\n"}
-    monkeypatch.setattr(fake, "run_local", lambda argv: (0, changed["out"], "") if argv[3:4] == ["diff"] and "--name-only" in argv else (0, "", ""))
+    changed = {"out": "kiwix\nnginx\nkolibri\n"}
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, changed["out"], "") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
     assert cli.main(["upgrade", "box-004", "--now"]) == 0
     assert "reaches roles no edition on its path names (kolibri)" in capsys.readouterr().out
-    changed["out"] = "roles/kiwix/tasks/main.yml\nroles/nginx/x\n"
+    changed["out"] = "kiwix\nnginx\n"
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["upgrade", "box-004", "--now"]) == 0 and "UPGRADE-OK" in capsys.readouterr().out
 
 
-def test_the_roles_a_default_or_a_helper_reaches_must_be_named(scratch, fake, bench_less, monkeypatch):
-    def git(argv):
-        if "--name-only" in argv:
-            return 0, "roles/uv-service/tasks/main.yml\nroles/0-DEPRECATED-ROLES/kalite/x\n", ""
-        if "-U0" in argv:
-            return 0, "+zim_base: /content\n", ""
-        if "show" in argv:
-            return 0, "zim_base: /content\niiab_zim_path: \"{{ zim_base }}/zims\"\n", ""
-        if "grep" in argv and "iiab_zim_path" in argv:
-            return 0, f"{C2}:roles/kiwix/tasks/main.yml\n", ""
-        if "grep" in argv and "uv-service" in argv:
-            return 0, f"{C2}:roles/rivebot/tasks/main.yml\n", ""
-        return 0, "", ""
-    monkeypatch.setattr(fake, "run_local", git)
-    assert editions.changed_roles(C1, C2) == ["kiwix", "rivebot", "uv-service"]            # the reader of a default built from a changed one, the includer of a helper; no retired role
+def test_the_hub_reads_a_change_with_the_boxs_own_reading(scratch, fake, bench_less, monkeypatch):
+    seen = []
+    monkeypatch.setattr(fake, "run_local", lambda argv: seen.append(argv) or ((0, "kiwix\nrivebot\nstage 2-common\n", "") if "edition-reach.py" in " ".join(argv)
+                                                                             else (0, "", "")))
+    assert editions.changed_roles(C1, C2) == ["2-common", "kiwix", "rivebot"]           # a stage that changed must be named too
+    assert any(a[:2] == ["python3", str(config.EDITION_REACH)] for a in seen)           # the script the box runs, not a second reading
+    monkeypatch.setattr(fake, "run_local", lambda argv: (2, "", "unreadable") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
+    assert editions.changed_roles(C1, C2) is None
 
 
 def test_a_stage_is_never_installed_again(scratch, fake, bench_less, monkeypatch):
@@ -648,3 +641,56 @@ def test_the_long_lines_jump_is_recorded_with_its_lists_at_the_promotion(scratch
     assert cli.main(["edition", "promote", THIS]) == 0
     m = releases.read_manifest(THIS)
     assert (m["previous.long"], m["run.long"], m["reinstall.long"]) == ("iiab-2025.06", "kolibri kiwix", "calibre-web")
+
+
+def test_a_box_that_missed_its_own_patch_is_sent_that_patchs_roles_with_the_next(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra=f"run=kolibri\npatch.1={'b' * 40} {TODAY} security x\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.09", commit="a" * 40)                              # on the edition before, without its patch
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert (sent["from"], sent["run"]) == ("iiab-2026.09", "kolibri kiwix")
+
+
+def test_a_patch_after_the_promotion_joins_the_long_lines_jump(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra="run=kiwix\nrun.long=kiwix\nreinstall.long=\nprevious.long=iiab-2025.06\n")
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "  origin/edition/x\n", "") if "--contains" in argv
+                        else (0, "kolibri\n", "") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--run", "kolibri", "--note", "a fix"]) == 0
+    m = releases.read_manifest(THIS)
+    assert m["run"] == "kiwix kolibri" and m["run.long"] == "kiwix kolibri"
+
+
+def test_an_edition_past_its_end_is_said_wherever_the_box_stands(scratch, fake, bench_less):
+    inv = lambda: config.load_inventory()          # noqa: E731
+    box = lambda: next(b for b in inv()["boxes"] if b["id"] == "box-004")   # noqa: E731
+    _edition(scratch, eid="iiab-2026.03", until="2026-09-30")
+    _edition(scratch, eid="iiab-2025.06", line="long", until="2027-12-31")
+    _head(scratch, long="iiab-2025.06")
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    edition_line: long\n"))
+    fake.hosts["school.example.test"]["run"]["targets="] = _probe_with(iiab_edition="iiab-2026.03", edition_until="2026-09-30", edition_commit=C1)
+    r = checks.check_box(box(), inv(), config.load_catalog())
+    assert [x["level"] for x in r["findings"] if x["code"] == "edition"] == ["WARN"] and "stopped being patched on 2026-09-30" in r["problems"][0]
+    assert "which stopped being patched on 30 September 2026" in checks.build_digest(inv(), {"box-004": r})
+
+
+def test_a_move_under_way_is_not_a_move_that_stopped(scratch, fake, bench_less):
+    inv = config.load_inventory()
+    fake.hosts["school.example.test"]["run"]["targets="] = _probe_with(iiab_edition=THIS, edition_moving="running")
+    r = checks.check_box(next(b for b in inv["boxes"] if b["id"] == "box-004"), inv, config.load_catalog())
+    assert [(x["level"], x["message"]) for x in r["findings"] if x["code"] == "edition"] == [("INFO", "a move between editions is under way on the box")]
+
+
+def test_an_offline_box_says_where_it_stands_when_it_asks(tmp_path, monkeypatch):
+    text = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\n"
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": text})
+    asked = []
+    monkeypatch.setattr(agent, "post_json", lambda url, body, **k: asked.append(body) or {"message": {"release": "", "kind": "edition"}})
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"})
+    assert (asked[0]["have"], asked[0]["have_commit"]) == ("iiab-2026.09", "a" * 40)

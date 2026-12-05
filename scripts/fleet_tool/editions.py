@@ -23,7 +23,7 @@ import time
 
 from pathlib import Path
 
-from .config import EDITION_SCRIPT, RELEASES, frozen, in_window, is_frappe, label, load_catalog, log_action, save_inventory, select_boxes
+from .config import EDITION_REACH, EDITION_SCRIPT, RELEASES, frozen, in_window, is_frappe, label, load_catalog, log_action, save_inventory, select_boxes
 from .releases import manifest_path, read_manifest
 from .transport import IIAB_CHECKOUT, run_local, run_on, scp_to
 
@@ -172,35 +172,15 @@ def proved_for(m: dict, line: str, prev: str) -> str | None:
 
 
 def changed_roles(since: str, until: str) -> list[str] | None:
-    """The roles a change between two commits reaches, read in the hub's checkout (fetched first):
-    the role directories that differ; the roles that read a default that changed, or a default
-    built from one (five deep); the roles that include a role that changed (a helper such as
-    uv-service, which no box records as installed). None when the hub cannot read it. 0-init runs
-    before every role and the distribution's retired roles (0-DEPRECATED-ROLES) run nowhere: both are
-    left out."""
-    git = ["git", "-C", IIAB_CHECKOUT]
-    run_local([*git, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master", "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
-    rc, out, _ = run_local([*git, "diff", "--name-only", since, until, "--", "roles/"])
+    """The roles a change between two commits reaches (scripts/edition-reach.py, the same reading
+    the box makes of its own move), read in the hub's checkout, fetched first: role names, and the
+    stages whose own directory changed. None when the hub cannot read it."""
+    run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
+               "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
+    rc, out, _ = run_local(["python3", str(EDITION_REACH), IIAB_CHECKOUT, since, until])
     if rc != 0:
         return None
-    roles = {ln.split("/")[1] for ln in out.splitlines() if ln.count("/") >= 2}
-    rc, out, _ = run_local([*git, "diff", "-U0", since, until, "--", "vars/default_vars.yml"])
-    keys = {m.group(1) for m in re.finditer(r"^[-+]([a-z_][a-z0-9_]*):", out, re.M)} if rc == 0 else set()
-    if keys:
-        rc, defaults, _ = run_local([*git, "show", f"{until}:vars/default_vars.yml"])
-        for _ in range(5):
-            more = {m.group(1) for m in re.finditer(r"^([a-z_][a-z0-9_]*):(.*)$", defaults if rc == 0 else "", re.M)
-                    if any(re.search(rf"\b{re.escape(k)}\b", m.group(2)) for k in keys)}
-            if more <= keys:
-                break
-            keys |= more
-        for k in sorted(keys):
-            rc, hits, _ = run_local([*git, "grep", "-l", "-w", "-e", k, until, "--", "roles/"])
-            roles |= {ln.split(":", 1)[-1].split("/")[1] for ln in hits.splitlines() if ln.count("/") >= 2} if rc == 0 else set()
-    for r in sorted(roles):
-        rc, hits, _ = run_local([*git, "grep", "-l", "-w", "-e", r, until, "--", "roles/*/tasks/*", "roles/*/meta/*"])
-        roles |= {ln.split(":", 1)[-1].split("/")[1] for ln in hits.splitlines() if ln.count("/") >= 2} if rc == 0 else set()
-    return sorted(r for r in roles if r != "0-init" and not r.startswith("0-DEPRECATED"))
+    return sorted({ln.split()[-1] for ln in out.splitlines() if ln.strip()})
 
 
 def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str) -> None:
@@ -273,7 +253,9 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     m = read_edition(eid)
     if "iiab_edition" not in c:
         return None, f"not checked since editions came (fleet check {box['id']} first)"
-    if have and (have == eid or have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))):
+    hm = maybe_edition(have) if have else {}
+    behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
+    if have and (have == eid or ((have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))) and not behind_its_own)):
         return manifest_path(eid), ""
     if have and have > eid:
         return None, f"runs {have}, newer than {eid}: left as it is"
@@ -281,6 +263,9 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     if not found:
         return None, f"no recorded path from {have or 'no edition'} to {eid}: it is installed again at the edition's tag"
     path, run, again = found
+    if behind_its_own:                            # the patches of its own edition it never took: their roles too
+        run = list(dict.fromkeys((hm.get("run") or "").split() + run))
+        again = list(dict.fromkeys((hm.get("reinstall") or "").split() + again))
     if not have:
         if not commit:
             return None, f"on no edition and its checkout's commit is not known yet (fleet check {box['id']})"
@@ -302,6 +287,7 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
     env = [f"--setenv=MODE={mode}"]
     try:
         scp_to(box, EDITION_SCRIPT, "/root/edition-run.sh")
+        scp_to(box, EDITION_REACH, "/root/edition-reach.py")
         if eid:
             scp_to(box, manifest or manifest_path(eid), "/root/edition.manifest", "0644")
             env.append("--setenv=MANIFEST=/root/edition.manifest")
@@ -520,6 +506,11 @@ def patch(a, inv):
             values["reinstall"] = " ".join(dict.fromkeys((m.get("reinstall") or "").split() + add_again))
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
+        if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
+            values["run.long"] = " ".join(dict.fromkeys((m.get("run.long") or "").split() + add_run))
+            values["reinstall.long"] = " ".join(dict.fromkeys((m.get("reinstall.long") or "").split() + add_again))
+            if left:
+                values["left.long"] = " ".join(sorted(set((m.get("left.long") or "").split()) | left))
         if values:
             _set_keys(a.id, values)
         print("  (a change to what a box serves waits for the next edition)")
@@ -662,16 +653,13 @@ def _notes(eid: str, m: dict, prev: str) -> str:
     gb = sum(int(v.rsplit(" ", 1)[-1]) for k, v in m.items() if k.startswith("content.") and v.rsplit(" ", 1)[-1].isdigit()) / 1024 ** 3
     changed, unread = [], False
     if pm.get("commit"):
-        run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
-                   "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
-        rc, out, _ = run_local(["git", "-C", IIAB_CHECKOUT, "diff", "--name-only", edition_target(pm), edition_target(m), "--", "roles/"])
-        changed = sorted({ln.split("/")[1] for ln in out.splitlines() if ln.count("/") >= 2}) if rc == 0 else []
-        unread = rc != 0
+        found = changed_roles(edition_target(pm), edition_target(m))
+        changed, unread = found or [], found is None
     cut = m.get("captured", "")[:10]
     p1 = (f"{eid} is the {m.get('line')} edition of the distribution cut on {cut}, from release {m.get('base')} for {m.get('os')}, and patched"
           f" until {m.get('until')}. It was cut from a box carrying {', '.join(roles) or 'the distribution alone'}"
           + ((f"; what changed in the roles since {prev} could not be read on the hub" if unread
-              else f"; since {prev}, the roles {', '.join(changed)} changed" if changed else f"; nothing in the roles changed since {prev}") if prev else "")
+              else f"; since {prev}, the change reaches the roles {', '.join(changed)}" if changed else f"; nothing in the roles changed since {prev}") if prev else "")
           + (f"; it no longer carries {', '.join(gone)}" if gone else "") + ".")
     p2 = ("Before the upgrade there is nothing to do by hand: the box checks that the move applies, moves its checkout forward,"
           " runs the roles the edition names and returns by itself if one fails; its people's data stays where it is and is copied nightly."
@@ -739,15 +727,17 @@ def promote(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
-    run_long, again_long = [], []
+    run_long, again_long, left_long = [], [], set()
     for p in sorted(RELEASES.glob("iiab-*.manifest")):
         e = maybe_edition(p.stem)
         if e and e.get("published") and (not prev or p.stem > prev) and p.stem <= a.id:
             run_long += (e.get("run") or "").split()
             again_long += (e.get("reinstall") or "").split()
+            left_long |= set((e.get("left") or "").split())
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
     _set_keys(a.id, {"line": "long", "until": until, "promoted": _today().isoformat(), "previous.long": prev or "none",
-                     "run.long": " ".join(dict.fromkeys(run_long)), "reinstall.long": " ".join(dict.fromkeys(again_long))})
+                     "run.long": " ".join(dict.fromkeys(run_long)), "reinstall.long": " ".join(dict.fromkeys(again_long)),
+                     "left.long": " ".join(sorted(left_long))})
     h["long"] = a.id
     save_inventory(inv)
     log_action(f"edition promote {a.id} until={until}")
@@ -770,7 +760,7 @@ def follow(a, inv):
 
 def rollback_edition(a, inv, box: dict) -> int:
     """`fleet rollback` for a box without a bench: its checkout returned to where its last move
-    started (or to a named edition) and the roles run again. Its data is not restored."""
+    started and the roles that move ran run again, one move at a time. Its data is not restored."""
     from .checks import check_box
     from .site import push
     from .state import write_check
@@ -805,17 +795,18 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     line = line_of(box)
     head = heads(inv).get(line) or ""
     have, commit = raw.get("iiab_edition") or "", raw.get("edition_commit") or ""
+    if raw.get("edition_moving") == "running":
+        f("INFO", "edition", "a move between editions is under way on the box")
+        return
     if raw.get("edition_moving"):
         how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
         f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
+    move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
     if not have:
         if head:
             f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade {box['id']} moves it to {head}"
                                  " unless its checkout is past it (then it is installed again at the edition's tag)")
-        return
-    if head and have > head:
-        f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
         return
     m = maybe_edition(have)
     until = m.get("until") or raw.get("edition_until") or ""
@@ -823,15 +814,19 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         end = dt.date.fromisoformat(until)
     except ValueError:
         end = None
-    if end and today > end:
-        f("WARN", "edition", f"edition {have} stopped being patched on {until}: fleet upgrade {box['id']}" + (f" to {head}" if head and head != have else " to a newer edition"))
+    if end and today > end:                       # said first, wherever the box stands against its line
+        f("WARN", "edition", f"edition {have} stopped being patched on {until}: " + (f"{move} to {head}" if head and head > have else
+                                                                                    "follow the current line, or wait for a newer edition"))
+        return
+    if head and have > head:
+        f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
         return
     hm = maybe_edition(head) if head else {}
     if head and have != head and head > have:
-        f("WARN", "edition", f"behind its line: runs {have}, the {line} line is at {head}: fleet upgrade {box['id']}")
+        f("WARN", "edition", f"behind its line: runs {have}, the {line} line is at {head}: {move}")
     elif head and have == head and hm and commit and commit != edition_target(hm):
         n = len([p for p in patches(hm) if re.fullmatch(r"[0-9a-f]{40}", p[1])])
-        f("WARN", "edition", f"{have} without its newest patch ({n} on the line): fleet upgrade {box['id']}")
+        f("WARN", "edition", f"{have} without its newest patch ({n} on the line): {move}")
 
 
 def digest_lines(inv: dict, checks: dict[str, dict], today: dt.date) -> list[str]:
@@ -854,7 +849,9 @@ def digest_lines(inv: dict, checks: dict[str, dict], today: dt.date) -> list[str
             end = dt.date.fromisoformat(until)
         except ValueError:
             continue
-        if today <= end <= today + dt.timedelta(days=120):
+        if end < today:
+            ending.setdefault(f"{eid}, which stopped being patched on {end:%d %B %Y}", []).append(b["id"])
+        elif end <= today + dt.timedelta(days=120):
             ending.setdefault(f"{eid}, which stops being patched on {end:%d %B %Y}", []).append(b["id"])
     for what, ids in sorted(ending.items()):
         lines.append(f"    · {len(ids)} box{'es' if len(ids) > 1 else ''} on {what}: {', '.join(sorted(ids))}")

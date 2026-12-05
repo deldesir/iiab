@@ -32,6 +32,7 @@ HISTORY=${HISTORY:-$STAMP.history}
 IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}
 IIAB_STATE=${IIAB_STATE:-/etc/iiab/iiab_state.yml}
 RUNROLE=${RUNROLE:-./runrole}                 # the distribution's own; it runs from the top of the checkout
+REACH=${REACH:-$(dirname "$(readlink -f "$0")")/edition-reach.py}   # what a move reaches: the same reading as the hub's
 ROOT_FLOOR_GB=${ROOT_FLOOR_GB:-2}             # what a role run needs on / at the least
 LOG=${LOG:-/root/edition-run-$(date +%F).log}
 LOCK=${LOCK:-/run/lock/bench-release.lock}    # the release lock: a reboot from the hub waits for it
@@ -104,7 +105,8 @@ HEAD_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 # installed at an edition's tag (a detached checkout)
 case "$HEAD_BRANCH" in master|"$BRANCH"|HEAD) ;; *) fail "the checkout is on branch $HEAD_BRANCH, neither master nor $BRANCH: nothing was touched" ;; esac
 HEAD_NOW=$(git rev-parse HEAD)
-if [ -n "${AT_TAG:-}" ] && [ "$HEAD_NOW" != "$TARGET" ]; then
+EDITION_COMMITS=" $(mval commit) $(awk -F= '/^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); print a[1] }' "$MANIFEST" | tr '\n' ' ') "
+if [ -n "${AT_TAG:-}" ] && [[ "$EDITION_COMMITS" != *" $HEAD_NOW "* ]]; then
   fail "a box on no edition is moved by the hub, which reads the roles its jump reaches, or installed at $EDITION's tag: nothing was touched"
 fi
 if [ "$MODE" != rollback ] && [ -r "$STAMP.moving" ]; then
@@ -131,7 +133,7 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
   return 0
 }
 checkout_to() {   # checkout_to <commit> <branch the box was on there>
-  if [ "$2" = master ] && [ "$(git rev-parse master 2>/dev/null)" = "$1" ]; then git checkout -q master
+  if [ "$2" = master ]; then git checkout -q -B master "$1"   # where the box stood on master (fetched again by its next refresh)
   elif [ "$2" = HEAD ]; then git checkout -q --detach "$1"
   else git checkout -q -B "$BRANCH" "$1"; fi
 }
@@ -187,18 +189,33 @@ ROLES=() AGAIN=""
 if [ "$HEAD_NOW" = "$TARGET" ]; then
   echo "the checkout is at $EDITION's commit already"
 elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
-  # the roles the edition names: the stages first, as named; then the others this box installed
+  # What this move reaches, read from where the box stands: every reached role this box installed, and
+  # every stage whose own directory changed, must be named by the edition (run=, reinstall=) or left on
+  # purpose (left=); a list short of the box's own move stops it here. What runs: the stages named,
+  # first, then the named roles this move reaches, of those the box installed.
+  reached=$(python3 "$REACH" "$CHECKOUT" "$HEAD_NOW" "$TARGET") || fail "what the move reaches could not be read ($REACH): nothing was touched"
+  NAMED=" ${NAMED_RUN[*]:-} ${NAMED_REINSTALL[*]:-} "; LEFT=" $(mval left) $(mval left.long) "
+  HERE=() LOOSE=()
+  while read -r a b; do
+    [ -n "$a" ] || continue
+    if [ "$a" = stage ]; then [[ "$NAMED" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
+    installed "$a" || continue
+    HERE+=("$a")
+    [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
+  done <<< "$reached"
+  [ ${#LOOSE[@]} -eq 0 ] || fail "the move from $(git rev-parse --short HEAD) reaches ${LOOSE[*]}, which $EDITION does not name (run=, reinstall= or left=): the hub sends a box further back the roles of its whole path; nothing was touched"
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) [[ " ${ROLES[*]:-} " == *" $r "* ]] || ROLES+=("$r") ;; esac; done
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
-    if installed "$r"; then ROLES+=("$r"); else echo "role $r, named by $EDITION, is not installed here: not run"; fi
+    if [[ " ${HERE[*]:-} " == *" $r "* ]]; then ROLES+=("$r")
+    elif installed "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
+    else echo "role $r, named by $EDITION, is not installed here: not run"; fi
   done
   for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
   AGAIN=${AGAIN# }
-  changed=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- roles/ | cut -d/ -f2 | sort -u | tr '\n' ' ')
   outside=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- . ':(exclude)roles/' | wc -l)
-  echo "since $(git rev-parse --short HEAD): roles changed ${changed:-none}; $outside file(s) changed outside the roles (the edition names what runs)"
+  echo "since $(git rev-parse --short HEAD): reached $(echo $reached | tr '\n' ' '); installed here and reached: ${HERE[*]:-none}; $outside file(s) changed outside the roles"
 else
   if git merge-base --is-ancestor "$TARGET" "$HEAD_NOW"; then
     echo "EDITION-AHEAD: the checkout ($(git rev-parse --short HEAD)) is past $EDITION: nothing to do (a box on master past an edition is installed again at its tag to take it)"
