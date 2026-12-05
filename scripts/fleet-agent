@@ -553,9 +553,21 @@ def upgrade_edition(c: dict, res: dict) -> int:
         for line in EDITION_STAMP.read_text().splitlines():
             k, _, v = line.partition("=")
             have[k] = v.strip()
-    if all(have.get(k) == v for k, v in want.items()):
+    applied = STATE / "agent-applied-edition"
+    said = " ".join(f"{k}={want[k]}" for k in ("EDITION", "COMMIT", "LINE", "UNTIL"))
+    # What the agent applied is its record, as a shop's release is: a box moved back by hand (or by the
+    # hub) stays where it was put until the hub publishes something new for its line.
+    if applied.exists() and applied.read_text().strip() == said:
         print(f"edition {eid} already applied")
         return 0
+    if all(have.get(k) == v for k, v in want.items()):
+        STATE.mkdir(parents=True, exist_ok=True)
+        applied.write_text(said + "\n")
+        print(f"edition {eid} already applied")
+        return 0
+    if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
+        print(f"edition {eid} pending: a move stopped half way on this box (fleet rollback, or MODE=rollback bash {EDITION_RUN}, finishes it)")
+        return 1
     if not in_window(c):
         print(f"edition {eid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
         return 0
@@ -571,6 +583,9 @@ def upgrade_edition(c: dict, res: dict) -> int:
                         env={**os.environ, "HOME": "/root", "MODE": "upgrade", "MANIFEST": str(EDITION_MANIFEST), "LOG": str(log)}).returncode
     tail = sh(f"tail -n 1 {log}")
     print(f"edition {eid}: rc={rc} {tail}")
+    if rc == 0 and tail.startswith("EDITION-OK"):
+        STATE.mkdir(parents=True, exist_ok=True)
+        applied.write_text(said + "\n")
     report(c)
     return 0 if rc == 0 else 1
 

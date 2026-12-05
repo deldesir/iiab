@@ -14,9 +14,9 @@ accept id, alias or host; output shows "id alias".
                                           /var/lib/fleet/checks/<id>/ and the digest
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
-  fleet edition cut ID --from BOX [--line current|long] [--until DATE] [--reinstall ROLE..] | list | show ID
+  fleet edition cut ID --from BOX [--until DATE] [--reinstall ROLE..] [--run ROLE..] | list | show ID
                | patch ID --kind security --commit SHA --note T | patch ID --kind content --from BOX --note T
-               | rehearse ID --on BOX [--now] | publish ID | promote ID | follow BOX current|long
+               | rehearse ID --on BOX [--for long] [--now] | publish ID | promote ID | follow BOX current|long
                                           the distribution's dated editions for the boxes without a bench (D-035):
                                           cut from a box, rehearsed over the edition before on a box of our own,
                                           published to its line; a box follows the current or the long line
@@ -148,8 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
     ps = p.add_subparsers(dest="action", required=True, metavar="ACTION")
     c = ps.add_parser("cut", help="record what a box without a bench runs as the edition of this month"); c.add_argument("id", help="iiab-YYYY.MM, this month")
     c.add_argument("--from", dest="from_box", required=True, help="the box to read: a box without a bench the hub reaches")
-    c.add_argument("--line", default="current", choices=["current", "long"]); c.add_argument("--until", help="the day it stops being patched (default: 6 months, or 18 for a long one)")
+    c.add_argument("--until", help="the day it stops being patched (default: six months; a long edition is a current one promoted)")
     c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="roles a box installs again when it moves to this edition (default: none)")
+    c.add_argument("--run", nargs="*", metavar="ROLE", help="roles run by name on every move to it, a stage role included (default: none)")
     c.add_argument("--notes"); c.add_argument("--force", action="store_true", help="cut again an edition that is not published yet")
     ps.add_parser("list", help="every edition, the heads of the two lines marked")
     c = ps.add_parser("show", help="an edition's manifest"); c.add_argument("id")
@@ -157,7 +158,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--kind", required=True, choices=["security", "content"]); c.add_argument("--commit", help="security: the fix's full commit on the edition's branch")
     c.add_argument("--from", dest="from_box", help="content: the box whose content set is read again"); c.add_argument("--note", required=True)
     c = ps.add_parser("rehearse", help="the edition installed over the one before on a box of our own: up, back, up again, checked"); c.add_argument("id")
-    c.add_argument("--on", required=True, help="a box without a bench, owner self, at the edition before"); c.add_argument("--now", action="store_true")
+    c.add_argument("--on", required=True, help="a box without a bench, owner self, at the head of the line rehearsed for"); c.add_argument("--now", action="store_true")
+    c.add_argument("--for", dest="for_line", choices=["current", "long"], help="the line whose head it installs over (default: its own; long before a promotion)")
     c = ps.add_parser("publish", help="make a rehearsed edition the head of its line, and write its notes"); c.add_argument("id")
     c = ps.add_parser("promote", help="a current edition that has run a quarter becomes the long one, patched eighteen months"); c.add_argument("id")
     c = ps.add_parser("follow", help="which line a box without a bench follows"); c.add_argument("id"); c.add_argument("line", choices=["current", "long"])

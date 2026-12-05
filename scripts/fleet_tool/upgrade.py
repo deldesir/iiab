@@ -93,13 +93,13 @@ def cmd_upgrade(a, inv):
     rid = None if named_edition else (a.release or inv.get("current_release") or None)
     if rid:
         read_manifest(rid)
-    if named_edition:
-        read_edition(a.release)
+    if named_edition and not read_edition(a.release).get("published"):
+        sys.exit(f"fleet: {a.release} was never published: it reaches a box through fleet edition rehearse (on a box of our own), and customers once published")
     bench_less = [b for b in boxes if not is_frappe(b)]
     lines = f"; editions: current {heads(inv).get('current') or 'none'}, long {heads(inv).get('long') or 'none'}" if bench_less else ""
     print(f"upgrade {'(preflight) ' if a.preflight else ''}order: {', '.join(b['id'] for b in boxes)}; release: {rid or ('none' if named_edition else 'fork heads')}"
           + (f"; edition: {a.release}" if named_edition else lines))
-    frozen_boxes = []
+    frozen_boxes, editions_stopped, failed = [], "", False
     for b in boxes:
         eid = ""
         if not is_frappe(b):
@@ -109,6 +109,9 @@ def cmd_upgrade(a, inv):
             eid = a.release if named_edition else edition_for(b, inv)
             if not eid:
                 print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
+                continue
+            if editions_stopped:
+                print(f"== {b['id']}: skipped (the editions' rollout stopped at {editions_stopped}); the shops' goes on")
                 continue
         elif named_edition:
             print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
@@ -124,21 +127,35 @@ def cmd_upgrade(a, inv):
             frozen_boxes.append(b["id"])
             continue
         if not a.preflight and not a.now and not in_window(b):
+            if eid:                                   # a box without a bench catches up in its own window; the shops are not held for it
+                print(f"== {b['id']}: skipped, outside its maintenance window {b.get('maintenance_window')} ({b.get('timezone')}); it takes {eid} in its window (or --now)")
+                continue
             print(f"== {b['id']}: outside its maintenance window {b.get('maintenance_window')} ({b.get('timezone')}); use --now")
             return 1
         print(f"== {b['id']} {b['host']}" + (f" -> {eid}" if eid else ""))
         ok = run_edition(b, eid, "preflight" if a.preflight else "upgrade") if eid else upgrade_box(b, rid, a.preflight, a.allow_discard)
         log_action(f"upgrade {b['id']} {'edition=' + eid if eid else 'release=' + str(rid)} preflight={a.preflight} result={'ok' if ok else 'FAILED'}")
+        if not ok and eid:
+            print(f"EDITION-FAILED {b['id']} — the editions' rollout stops here; the shops' goes on")
+            editions_stopped, failed = b["id"], True
+            continue
         if not ok:
             print(f"UPGRADE-FAILED {b['id']} — stopping the rollout")
             return 1
         if not a.preflight:
             r = check_box(b, inv, catalog)
             write_check(r)
+            if r["status"] in ("CRIT", "STALE") and eid:
+                print(f"   post-upgrade check {r['status']}: {'; '.join(r['problems'])} — the editions' rollout stops here; the shops' goes on")
+                editions_stopped, failed = b["id"], True
+                continue
             if r["status"] in ("CRIT", "STALE"):
                 print(f"   post-upgrade check {r['status']}: {'; '.join(r['problems'])} — stopping the rollout")
                 return 1
             print(f"   post-upgrade check {r['status']}")
+    if failed:
+        print(f"UPGRADE-FAILED (the editions' rollout stopped at {editions_stopped})" + (f"; frozen, to catch up: {', '.join(frozen_boxes)}" if frozen_boxes else ""))
+        return 1
     print(("UPGRADE-OK" if not a.preflight else "PREFLIGHT-OK") + (f" (frozen, to catch up: {', '.join(frozen_boxes)})" if frozen_boxes else ""))
     return 0
 
