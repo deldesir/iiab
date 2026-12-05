@@ -707,25 +707,6 @@ def maintenance_flag(c: dict) -> bool:
         return False
 
 
-def maintenance(c: dict, on: bool) -> int:
-    """Flip the site's maintenance mode and restart the web service (its workers cache the site
-    config). Turning it ON is all or nothing: when a step fails the flag is taken back, because
-    the caller then records "not set", and a flag left behind that record would never be lifted
-    by a renewal (a paid-up shop in maintenance at its next restart). The take-back is a second
-    command, so it also runs after a timeout; and it never touches a flag that was already on
-    before this run (a suspension from the hub, an operator's own): that one is not the agent's.
-    Turning it OFF that fails halfway is simply run again on the next check."""
-    reload_web = "{ " + bench_cmd(c, "clear-cache") + " >/dev/null 2>&1; systemctl restart frappe-bench-frappe-web.service; }"
-    off = bench_cmd(c, "set-maintenance-mode off") + " && " + reload_web
-    if not on:
-        return run(off)
-    was_on = maintenance_flag(c)
-    rc = run(bench_cmd(c, "set-maintenance-mode on") + " && " + reload_web)
-    if rc and not was_on:
-        run(off)
-    return rc
-
-
 def put(path: Path, text: str) -> None:
     """Whole or not at all: a file cut short by a full disk or a power cut would stop every later run."""
     tmp = path.with_name("." + path.name + ".tmp")     # a dot-file: `include conf.d/*` never reads a half-written one
@@ -783,57 +764,19 @@ NGINX_TOKEN_ROOM = 4000                       # nginx reads one quoted token int
 
 
 def longest_quoted(text: str) -> int:
-    """The longest single-quoted string of an nginx text, in bytes, quotes included."""
-    return max((len(m.encode()) for m in re.findall(r"'[^']*'", text)), default=0)
+    """The longest single-quoted string of an nginx text, in bytes, quotes included; a quote nginx
+    reads escaped (\\') stays inside its string."""
+    return max((len(m.encode()) for m in re.findall(r"'(?:[^'\\]|\\.)*'", text)), default=0)
 
 
 def old_form_readonly(platform: str) -> bool:
     """A shop held read-only by an agent before 2026-12-03: its include names the read-only stage and
-    holds no write refusal, because the bench's maintenance mode did the refusing."""
+    holds no write refusal, because the bench's maintenance mode did the refusing. The agent brings
+    the include to the new form and never touches the maintenance mode: nothing on the box tells the
+    agent's old flag from the hub's pause or an operator's, so it is left for `fleet resume`, which
+    the check names."""
     text = current_nginx(platform)
     return platform == "frappe" and text.startswith(OLD_READONLY_HEAD) and "$fleet_lease_write" not in text
-
-
-def hub_paused() -> bool:
-    """The hub's mark on a shop it paused (fleet suspend): its maintenance mode is the hub's."""
-    return (STATE / "hub-paused").exists()
-
-
-def lift_owed_maintenance(c: dict, prev: dict, st: dict, platform: str, today: dt.date) -> None:
-    """The one move from the old form of read-only: the agent's own maintenance mode, lifted once
-    nginx serves what the lease now asks for (the new form, or nothing). The lease run records the
-    obligation before its new text replaces the old form, so a run that stops after the write still
-    owes the lift. It is tried on every run once nginx serves the new text, for a week counted from
-    the first try (days spent waiting on nginx do not count). It ends when a run finds the flag off,
-    whoever turned it off; and while the hub's pause is on the shop (its marker), the maintenance
-    mode is the hub's, which the agent never lifts: the hub's resume lifts it."""
-    since = prev.get("lift_maintenance") or ""
-    if not since or platform != "frappe":
-        return
-    note = lambda words: st.__setitem__("applied", "; ".join(x for x in (st.get("applied"), words) if x))   # noqa: E731
-    if not maintenance_flag(c):
-        return                                        # off: nothing owed any more
-    if hub_paused():
-        note("maintenance mode left on: the hub paused this shop since, and its resume lifts it")
-        return
-    if st.get("nginx") or old_form_readonly(platform):
-        st["lift_maintenance"] = since                # nginx does not serve the new text yet: the old form still holds the shop
-        if prev.get("lift_tried"):
-            st["lift_tried"] = prev["lift_tried"]
-        return
-    tried = prev.get("lift_tried") or today.isoformat()
-    try:
-        if (today - dt.date.fromisoformat(tried)).days > 7:
-            note("maintenance mode from the old read-only not lifted in a week of trying: left to a hand")
-            return
-    except ValueError:
-        tried = today.isoformat()
-    rc = maintenance(c, False)
-    if not maintenance_flag(c):
-        note("maintenance mode off" + (f" (the web service's restart said rc={rc}: the next run's check reads it)" if rc else ""))
-        return
-    st["lift_maintenance"], st["lift_tried"] = since, tried
-    note(f"maintenance mode not lifted (bench rc={rc}); tried again on the next run")
 
 
 def nginx_includes(platform: str = "frappe") -> bool:
@@ -913,18 +856,15 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         st["provider"], st["contact"] = (st.get("provider") or "")[:len(st.get("provider") or "") // 2], (st.get("contact") or "")[:len(st.get("contact") or "") // 2]
         text = render_nginx(want, st, today, platform)
     retry = prev.get("nginx") == "pending"
-    if (prev.get("enforced") or "") == "readonly" and old_form_readonly(platform) and maintenance_flag(c) and not prev.get("lift_maintenance"):
-        # the old form of read-only, about to be replaced: the lift it owes is written down first, so a
-        # run that stops after the new text is written (in the reload, in the lift) still owes it
-        prev["lift_maintenance"] = today.isoformat()
-        put(sp, json.dumps(prev, indent=1))
+    old_form = old_form_readonly(platform) and maintenance_flag(c)
     if want != (prev.get("enforced") or "") or text != current_nginx(platform) or retry:
         st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry, platform)
         if served != "ok":
             st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
     elif st["enforced"] and not nginx_includes(platform):
         st["nginx"] = "absent"                    # still true on a run that had nothing to change
-    lift_owed_maintenance(c, prev, st, platform, today)
+    if old_form and not old_form_readonly(platform):
+        st["applied"] = "; ".join(x for x in (st.get("applied"), "the include brought to the new form; the maintenance mode an older agent set is left on: fleet resume lifts it") if x)
     # The other platform's file, left by a record since corrected (a bench added, a platform mistaken):
     # emptied, so its bar and its pause do not stay where nothing would ever lift them.
     other = lease_nginx_path("frappe" if platform == "iiab" else "iiab")

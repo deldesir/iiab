@@ -287,7 +287,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if str(el).isdigit() and int(el) > 50:
         f("WARN", "errorlog", f"{el} Error Log rows today")
     if str(raw.get("maintenance_mode")) == "1" and not suspended:
-        f("WARN", "maintenance", "site is in maintenance mode but not suspended")
+        f("WARN", "maintenance", f"site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): fleet resume {box['id']} lifts it")
     elif suspended and is_frappe(box) and str(raw.get("maintenance_mode")) == "0":
         f("WARN", "maintenance", f"the fleet records this shop paused, and its site is not in maintenance mode: fleet suspend {box['id']} again, or fleet resume to clear the record")
     up = raw.get("uptime_s", "?")

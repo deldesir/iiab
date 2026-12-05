@@ -310,7 +310,7 @@ status only), everything through one nginx include the agent rewrites
 | valid | more than fourteen days left | nothing | nothing |
 | notice | the last fourteen days | a bar at the foot of every page, French and English: renewal due by this date, the provider's contact; closable for the day | nothing: the shop's customers are not party to the subscription |
 | restricted | expired, inside the grace | the desk answers a paused page naming the date, the grace and the contact; the login page and the till keep working, with the bar | the paused page |
-| readonly | past the grace | read-only, by nginx: the writes are refused with a message (the desk's save, the client and REST interfaces' writes, the till's own methods, the storefront's order); reading, reports, exports and sign-in keep working, with the bar. The bench's maintenance mode is no longer used; a box an older agent left in it is brought to this form | keeps showing; nothing can be ordered |
+| readonly | past the grace | read-only, by nginx: the writes are refused with a message (the desk's save, the client and REST interfaces' writes, the till's own methods, the storefront's order); reading, reports, exports and sign-in keep working, with the bar. The bench's maintenance mode is no longer used; a box an older agent left in it has its include brought to this form, and its maintenance mode is left for `fleet resume` (the check names it: the agent cannot tell its old flag from the hub's pause or an operator's) | keeps showing; nothing can be ordered |
 
 The contact in the bar comes from the `provider` block at the top of the inventory
 (`provider: {name: …, contact: …}`), signed into every lease issued after it is set, so a

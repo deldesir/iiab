@@ -79,8 +79,6 @@ def suspend_box(inv: dict, box: dict, reason: str, cause: str | None = None) -> 
     off = bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box)
     rc, out = run_on(box, f"was=$(python3 -c {shlex.quote(read_flag)} {shlex.quote(conf)} 2>/dev/null); "
                      + bench(box, f"--site {box['site']} set-maintenance-mode on") + " && " + maintenance_reload(box)
-                     # the hub's mark: the box's agent never lifts a maintenance mode the hub set
-                     + " && mkdir -p /var/lib/fleet && touch /var/lib/fleet/hub-paused"
                      + ' || { [ "$was" = 1 ] || { ' + off + "; } >/dev/null 2>&1; false; }")
     if rc != 0:
         return False, out[-300:]
@@ -94,7 +92,7 @@ def resume_box(inv: dict, box: dict, why: str = "") -> tuple[bool, str]:
     if release_run_on(box):
         return False, BUSY
     if is_frappe(box):
-        rc, out = run_on(box, "rm -f /var/lib/fleet/hub-paused; " + bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))
+        rc, out = run_on(box, bench(box, f"--site {box['site']} set-maintenance-mode off") + " && " + maintenance_reload(box))
     else:
         rc, out = run_on(box, "/usr/local/sbin/fleet-agent lease --resume", timeout=120)
         if rc in (124, 255):
