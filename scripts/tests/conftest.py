@@ -12,7 +12,12 @@ _SCRATCH = Path(os.environ.get("PYTEST_FLEET_SCRATCH") or "/tmp/fleet-tool-tests
 _SCRATCH.mkdir(parents=True, exist_ok=True)
 os.environ["FLEET_NO_NETWORK"] = "1"
 for k, v in {"FLEET_INVENTORY": "fleet.yml", "FLEET_RELEASES": "releases", "FLEET_STATE": "state", "FLEET_PUSH_CONF": "fleet.conf", "FLEET_CATALOG": "catalog.yml", "FLEET_HUB_BACKUPS": "backups", "FLEET_OFFBOARD_DIR": "offboard",
-             "FLEET_VARS_DIR": "vars"}.items():
+             "FLEET_VARS_DIR": "vars",
+             # the box agent's own paths: a test that forgets to point one elsewhere writes into the scratch tree, never into /etc
+             "FLEET_AGENT_CONF": "agent/fleet-agent.conf", "FLEET_AGENT_STATE": "agent/state", "FLEET_LEASE": "agent/fleet-lease.json",
+             "FLEET_LEASE_PUB": "agent/fleet-lease.pub", "FLEET_LEASE_CODE": "agent/fleet-lease.code", "FLEET_LEASE_NGINX": "agent/nginx/fleet-lease.conf",
+             "FLEET_LEASE_NGINX_IIAB": "agent/nginx/conf.d/fleet-lease.conf", "FLEET_NGINX_SERVER_CONF": "agent/nginx/server.conf",
+             "FLEET_IIAB_ENV": "agent/iiab.env", "FLEET_BOX_BACKUPS": "agent/backups"}.items():
     os.environ[k] = str(_SCRATCH / v)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

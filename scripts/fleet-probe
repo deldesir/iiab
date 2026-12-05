@@ -52,7 +52,7 @@ echo "errorlog_rows_today=$( ( [ -r "$LOGDB" ] && python3 -c "import sqlite3; c=
 echo "open_shifts=$(timeout 20 mysql -N -e "select count(*) from \`tabPOS Opening Shift\` where status='Open' and docstatus=1" "$db" 2>/dev/null || echo '?')"
 echo "hotel_business_date=$(timeout 20 mysql -N -e "select max(business_date) from \`tabProperty\` where is_active=1" "$db" 2>/dev/null)"   # empty where there is no PMS
 echo "box_backup_age_h=$(f=$(ls -t "$B/sites/$S/private/backups/"*-database*.sql.gz 2>/dev/null | head -1); [ -n "$f" ] && echo $(( ($(date +%s) - $(stat -c %Y "$f")) / 3600 )) || echo '?')"
-echo "maintenance_mode=$(python3 -c "import json;print(json.load(open('$B/sites/$S/site_config.json')).get('maintenance_mode',0))" 2>/dev/null)"
+echo "maintenance_mode=$(python3 -c "import json;print(int(bool(json.load(open('$B/sites/$S/site_config.json')).get('maintenance_mode',0))))" 2>/dev/null)"   # 0 or 1, whatever form the config holds
 else
 echo "errorlog_rows_today=?"; echo "open_shifts=?"; echo "hotel_business_date="; echo "maintenance_mode="
 echo "box_backup_age_h=$(f=$(ls -t "$BOX_BACKUPS"/*/box-data-*.tar.gz 2>/dev/null | head -1); [ -n "$f" ] && echo $(( ($(date +%s) - $(stat -c %Y "$f")) / 3600 )) || echo '?')"
