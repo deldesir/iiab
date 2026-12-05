@@ -50,10 +50,10 @@ def _no_sleep(monkeypatch):
     monkeypatch.setattr(editions.time, "sleep", lambda s: None)
 
 
-def _checked(box="box-004", edition="", commit="0" * 40):
+def _checked(box="box-004", edition="", commit="0" * 40, **more):
     """The box's last check as the new probe reports it: the edition it runs and its checkout's commit."""
     from fleet_tool import state
-    state.write_check({"id": box, "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": edition, "iiab_commit": commit, "findings": []})
+    state.write_check({"id": box, "checked_at": "2026-12-05T00:00:00+00:00", "status": "OK", "iiab_edition": edition, "iiab_commit": commit, "findings": [], **more})
 
 
 CUT_READ = (0, "\n".join([f"commit={C1}", "branch=master", "on_fork=yes", "base=8.3", "revision=0", "os=ubuntu-2404", "apt.nginx=1.24.0-2ubuntu7", "==CONTENT==",
@@ -805,3 +805,53 @@ def test_an_agent_that_starts_keeping_heads_leaves_a_box_moved_back_where_it_is(
     agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
     assert agent.upgrade(AGENT_C) == 0 and ran == []
 
+
+
+
+def test_the_first_head_told_is_kept_on_the_path_that_moves_nothing(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.STATE.mkdir(parents=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.09 COMMIT={'a' * 40}\nEDITION=iiab-2026.12 COMMIT={C1}\n")  # an earlier agent's
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")                     # moved back on site
+    assert agent.upgrade(AGENT_C) == 0 and ran == []
+    answer.update(head="iiab-2027.03", head_commit="e" * 40)                                  # then the line publishes
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: moved")
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1
+
+
+def test_a_site_that_starts_naming_heads_leaves_a_box_moved_back_where_it_is(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12}                 # a site that names no head
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.STATE.mkdir(parents=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.09 COMMIT={'a' * 40}\n")
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: moved")
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and not (agent.STATE / "agent-seen-heads").exists()   # an empty head is never kept
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")   # moved back on site
+    answer.update(head="iiab-2026.12", head_commit=C1)                                        # the site now names it: nothing new
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1
+
+
+def test_a_step_taken_again_waits_for_its_window_without_losing_its_reason(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2027.03", "head_commit": "e" * 40}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.STATE.mkdir(parents=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.12 COMMIT={C1}\n")
+    (agent.STATE / "agent-seen-heads").write_text(f"EDITION=iiab-2026.12 COMMIT={C1}\n")
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    monkeypatch.setattr(agent, "in_window", lambda c: False)
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "pending" in capsys.readouterr().out
+    assert "iiab-2027.03" not in (agent.STATE / "agent-seen-heads").read_text()             # still news
+    monkeypatch.setattr(agent, "in_window", lambda c: True)
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: moved")
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1
+    assert "iiab-2027.03" in (agent.STATE / "agent-seen-heads").read_text()
+
+
+
+def test_a_box_with_a_move_stopped_half_way_is_never_planned(scratch, fake, bench_less):
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=none\n", published=True)
+    _checked(edition="iiab-2027.03", commit=C1, edition_moving="1")                    # its stamp already names where it was going
+    sent, why = editions.plan_move(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004"), config.load_inventory(), "iiab-2026.12")
+    assert sent is None and "a move stopped half way on it: fleet rollback box-004" in why

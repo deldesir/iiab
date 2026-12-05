@@ -31,17 +31,20 @@ def _commit(seed, files: dict, msg: str) -> str:
 SYSTEMCTL_FAKE = r"""#!/bin/bash
 d="@UNITS@"
 echo "$*" >> "$d.calls"
+u="${@: -1}"                                   # the unit: the last word, after any -- or --now
 case "$1" in
   list-unit-files) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw enabled "$f" && echo "$(basename "$f") enabled enabled"; done; exit 0 ;;
   list-units) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw running "$f" && echo "$(basename "$f") loaded active running x"; done; exit 0 ;;
-  cat) [ -e "$d/$2" ] ;;
-  is-enabled) grep -qw enabled "$d/$3" 2>/dev/null ;;
-  is-active) grep -qw running "$d/$3" 2>/dev/null ;;
-  enable) for n in $NOSTART; do [ "$n" = "$3" ] && exit 1; done; [ -e "$d/$3" ] && echo "enabled running" > "$d/$3" ;;
+  cat) [ -e "$d/$u" ] ;;
+  is-enabled) grep -qw enabled "$d/$u" 2>/dev/null ;;
+  is-active) grep -qw running "$d/$u" 2>/dev/null ;;
+  enable) for n in $NOSTART; do [ "$n" = "$u" ] && exit 1; done; [ -e "$d/$u" ] && echo "enabled running" > "$d/$u" ;;
   *) exit 0 ;;
 esac
 """
 OFF_LINES = """for o in $OFF_ROLES; do [ "${o%%:*}" = "$1" ] && echo "disabled stopped" > "@UNITS@/${o#*:}"; done
+for o in $ON_AT; do [ "${o%%:*}" = "$1@$(git rev-parse --short HEAD)" ] && echo "enabled running" > "@UNITS@/${o#*:}"; done
+for o in $OFF_AT; do [ "${o%%:*}" = "$1@$(git rev-parse --short HEAD)" ] && echo "disabled stopped" > "@UNITS@/${o#*:}"; done
 for k in $KILL_AT; do if [ "$k" = "$1" ]; then exec 9>&-; p=$PPID; [ "$(ps -o comm= -p "$p" | tr -d ' ')" = setsid ] && p=$(ps -o ppid= -p "$p" | tr -d ' '); kill -9 "$p"; fi; done
 """
 
@@ -145,7 +148,7 @@ def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box
     assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
     s = lab.stamped()
     assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"]) == ("iiab-2026.12", "current", "2027-06-30", lab.c1)
-    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": ""}]   # where it was, and what the move ran
+    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": ""}]   # where it was, and what the move ran
     assert not Path(str(lab.stamp) + ".moving").exists()
 
 
@@ -607,3 +610,62 @@ def test_a_box_with_a_move_stopped_half_way_is_never_called_past_its_edition(lab
     Path(str(lab.stamp) + ".moving").write_text("DIRECTION=forward\n")
     rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None))
     assert rc == 1 and "a move stopped half way" in verdict
+
+
+
+def test_a_rollback_leaves_off_a_service_the_move_it_undoes_turned_on(lab):
+    _units(lab, **{"kiwix-extra.service": "disabled stopped", "mariadb.service": "enabled running"})
+    env = {"ON_AT": f"kiwix@{lab.c1[:7]}:kiwix-extra.service", "OFF_AT": f"kiwix@{lab.c0[:7]}:kiwix-extra.service kiwix@{lab.c0[:7]}:mariadb.service"}
+    assert lab.run("upgrade", lab.manifest(), **env)[0] == 0 and _unit(lab, "kiwix-extra.service") == "enabled running"
+    rc, verdict, log = lab.run("rollback", **env)
+    assert rc == 0 and lab.head() == (lab.c0, "master"), log
+    assert _unit(lab, "kiwix-extra.service") == "disabled stopped"                 # as the older role leaves it
+    assert _unit(lab, "mariadb.service") == "enabled running"                      # on before the move and when the way back began
+
+
+def test_a_move_that_fails_both_ways_still_turns_back_on_what_its_roles_turned_off(lab):
+    _units(lab, **{"mariadb.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="kiwix kolibri", commit=lab.c2), OFF_ROLES="kiwix:mariadb.service", FAIL_ROLES="kolibri")
+    assert rc == 1 and "on the way back role kolibri failed too" in verdict and Path(str(lab.stamp) + ".moving").exists()
+    assert _unit(lab, "mariadb.service") == "enabled running", log
+
+
+def test_every_service_is_tried_when_one_will_not_start(lab):
+    _units(lab, **{"apache2.service": "enabled running", "mariadb.service": "enabled running", "nginx.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:apache2.service kiwix:mariadb.service kiwix:nginx.service",
+                               NOSTART="apache2.service nginx.service")
+    assert rc == 1 and "services apache2.service nginx.service (on when the move started, they would not start again)" in verdict, log
+    assert _unit(lab, "mariadb.service") == "enabled running"
+
+
+def test_a_unit_name_never_reaches_systemctl_as_an_option(lab):
+    _units(lab, **{"-h.service": "enabled running", "mariadb.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:-h.service kiwix:mariadb.service")
+    assert rc == 0, log
+    calls = (lab.units.parent / "units.calls").read_text().splitlines()
+    assert "enable --now -- mariadb.service" in calls and not [c for c in calls if "-h.service" in c]
+
+
+def test_a_role_left_only_on_the_long_lines_jump_is_not_left_on_a_step(lab):
+    rc, verdict, log = lab.run("preflight", lab.manifest(run="kolibri", extra="left.long=kiwix\n"))
+    assert rc == 1 and "reaches kiwix" in verdict
+
+
+def test_a_file_name_with_a_quote_a_tab_or_a_colon_reaches_its_role(lab):
+    base = lab.commit({"roles/kiwix/files/plain": "a\n"}, "base")
+    c3 = lab.commit({'roles/kiwix/files/a"b': "1\n", "roles/kolibri/files/tab\tname": "2\n", "roles/nginx/files/a:b.conf": "3\n"}, "c3")
+    assert _reach(lab, base, c3) == (0, ["kiwix", "kolibri", "nginx"])
+
+
+
+def test_a_rollback_of_a_patch_leaves_off_a_service_the_patch_turned_on(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0                              # on iiab-2026.12: the next slot is written from a stamp
+    c3 = lab.commit({"roles/kiwix/tasks/main.yml": "kiwix: 3\n"}, "c3")
+    _units(lab, **{"kiwix-extra.service": "disabled stopped"})
+    env = {"ON_AT": f"kiwix@{c3[:7]}:kiwix-extra.service", "OFF_AT": f"kiwix@{lab.c1[:7]}:kiwix-extra.service"}
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="kiwix kolibri", extra=f"patch.1={c3} 2026-12-20 security x\n", from_=None), **env)   # c3 is on c2
+    assert rc == 0 and _unit(lab, "kiwix-extra.service") == "enabled running", log
+    assert lab.history()[-1]["SERVICES"] == ""
+    rc, verdict, log = lab.run("rollback", **env)
+    assert rc == 0 and lab.head()[0] == lab.c1 and _unit(lab, "kiwix-extra.service") == "disabled stopped", log
+    assert "SERVICES" not in lab.stamped()                                         # the stamp put back carries no slot's lines

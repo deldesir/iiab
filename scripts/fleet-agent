@@ -566,18 +566,35 @@ def upgrade_edition(c: dict, res: dict) -> int:
     done = applied.read_text().split("\n") if applied.exists() else []
     head = f"EDITION={res.get('head')} COMMIT={res.get('head_commit')}" if res.get("head") and res.get("head_commit") else ""
     seen_file = STATE / "agent-seen-heads"
-    seen = seen_file.read_text().split("\n") if seen_file.exists() else ([head] if done else [])   # an agent that starts keeping heads has seen today's
+    if seen_file.exists():
+        seen = [s for s in seen_file.read_text().split("\n") if s]
+    else:
+        # an agent that starts keeping heads, or a site that starts naming them, counts the first head it is
+        # told as seen when it has applied editions already: what was published before is not news
+        seen = [head] if head and done else []
+        if seen:
+            STATE.mkdir(parents=True, exist_ok=True)
+            seen_file.write_text(head + "\n")
+    at_step = have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]
+    again = said in done and not at_step and bool(head) and head not in seen   # a step taken again, on the way to a new head
+
+    def keep_seen() -> None:
+        """The head this run was told, kept as seen; never while it is the reason for a move not yet made."""
+        if head and head not in seen and not again:
+            seen.append(head)
+            STATE.mkdir(parents=True, exist_ok=True)
+            seen_file.write_text("\n".join(seen[-50:]) + "\n")
 
     def record() -> None:
+        nonlocal again
         STATE.mkdir(parents=True, exist_ok=True)
         if said not in done:
             applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
-        if head and head not in seen:
-            seen_file.write_text("\n".join([*seen[-49:], head]).strip() + "\n")
-        elif not seen_file.exists() and seen:
-            seen_file.write_text("\n".join(seen).strip() + "\n")
-    if said in done and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
-        if not head or head in seen:
+        again = False
+        keep_seen()
+    if said in done and not at_step:
+        if not again:
+            keep_seen()
             print(f"edition {eid} already applied")      # applied once and moved back since on site: left where it was put
             return 0
         print(f"edition {eid} applied before and moved back since; its line has something new ({res.get('head')}): taken again on the way")
@@ -586,9 +603,11 @@ def upgrade_edition(c: dict, res: dict) -> int:
         print(f"edition {eid} already applied")
         return 0
     if not in_window(c):
+        keep_seen()
         print(f"edition {eid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
         return 0
     if why := frozen(c):
+        keep_seen()
         print(f"edition {eid} pending; this box is {why}")
         return 0
     if not EDITION_RUN.exists():
@@ -601,10 +620,13 @@ def upgrade_edition(c: dict, res: dict) -> int:
     tail = sh(f"tail -n 1 {log}")
     print(f"edition {eid}: rc={rc} {tail}")
     if rc == 3 and tail.startswith("EDITION-AHEAD"):
+        keep_seen()
         print(f"edition {eid}: this box is past it; nothing to do")
         return 0
     if rc == 0 and tail.startswith("EDITION-OK"):
         record()
+    else:
+        keep_seen()                                    # a step that failed is tried again on the next run (unless it was a step taken again)
     report(c)
     return 0 if rc == 0 else 1
 

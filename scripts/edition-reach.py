@@ -26,10 +26,12 @@ def git(checkout: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-c", "core.quotePath=false", "-C", checkout, *args], capture_output=True, text=True)
 
 
-def role_dirs(lines: str) -> set:
+def role_dirs(names: str, prefix: str = "") -> set:
+    """The roles of NUL-separated paths (git's -z: never quoted); `prefix` is git grep's `<commit>:`."""
     out = set()
-    for line in lines.splitlines():
-        path = line.split(":", 1)[-1] if ":" in line else line
+    for path in names.split("\0"):
+        if prefix and path.startswith(prefix):
+            path = path[len(prefix):]
         parts = path.split("/")
         if len(parts) >= 3 and parts[0] == "roles":
             out.add(parts[1])
@@ -48,7 +50,7 @@ def defaults(checkout: str, commit: str):
 
 
 def reach(checkout: str, since: str, until: str):
-    d = git(checkout, "diff", "--name-only", "--no-renames", since, until, "--", "roles/")   # a file moved between roles: both
+    d = git(checkout, "diff", "--name-only", "--no-renames", "-z", since, until, "--", "roles/")   # a file moved between roles: both
     if d.returncode != 0:
         return None
     changed = role_dirs(d.stdout)
@@ -64,8 +66,8 @@ def reach(checkout: str, since: str, until: str):
         keys |= more
     roles = {r for r in changed if not STAGE.match(r)}
     for k in sorted(keys):
-        g = git(checkout, "grep", "-l", "-w", "-e", k, until, "--", "roles/")
-        roles |= {r for r in role_dirs(g.stdout) if not STAGE.match(r)}
+        g = git(checkout, "grep", "-l", "-z", "-w", "-e", k, until, "--", "roles/")
+        roles |= {r for r in role_dirs(g.stdout, until + ":") if not STAGE.match(r)}
     frontier = set(roles)
     for _ in range(20):                           # the roles that include a reached role, until nothing new
         found = set()
@@ -74,9 +76,9 @@ def reach(checkout: str, since: str, until: str):
             # (a mention of the name elsewhere, such as include_tasks: nginx.yml, is not an include)
             named = r"^[[:space:]]*(-[[:space:]]*)?(name|role):[[:space:]]*['\"]?" + re.escape(r) + r"['\"]?[[:space:]]*$"
             bare = r"^[[:space:]]*-[[:space:]]*['\"]?" + re.escape(r) + r"['\"]?[[:space:]]*$"
-            g = git(checkout, "grep", "-l", "-E", "-e", named, until, "--", "roles/*/tasks/*", "roles/*/meta/*")
-            m = git(checkout, "grep", "-l", "-E", "-e", bare, until, "--", "roles/*/meta/*")
-            found |= {i for i in role_dirs(g.stdout + "\n" + m.stdout) if not STAGE.match(i)}
+            g = git(checkout, "grep", "-l", "-z", "-E", "-e", named, until, "--", "roles/*/tasks/*", "roles/*/meta/*")
+            m = git(checkout, "grep", "-l", "-z", "-E", "-e", bare, until, "--", "roles/*/meta/*")
+            found |= {i for i in role_dirs(g.stdout + "\0" + m.stdout, until + ":") if not STAGE.match(i)}
         found -= roles
         if not found:
             break

@@ -43,6 +43,7 @@ REACH=${REACH:-$(dirname "$(readlink -f "$0")")/edition-reach.py}   # what a mov
 REACH_PYTHONS=${REACH_PYTHONS:-python3 /usr/local/ansible/bin/python3 /usr/local/ansible/bin/python}   # the first with PyYAML reads it
 ROOT_FLOOR_GB=${ROOT_FLOOR_GB:-2}             # what a role run needs on / at the least
 SYSTEMCTL=${SYSTEMCTL:-systemctl}             # the services a move leaves as it found them
+UNIT_RE='^[A-Za-z0-9][A-Za-z0-9@._:-]*\.service$'   # a service unit's name, never an option
 LOG=${LOG:-/root/edition-run-$(date +%F).log}
 LOCK=${LOCK:-/run/lock/bench-release.lock}    # the release lock: a reboot from the hub waits for it
 BRANCH=fleet-edition
@@ -140,7 +141,10 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
-    setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null || { FAILED_ROLE="role $r"; return 1; }
+    if ! setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
+      keep_services || true                   # what the roles that ran turned off, on again before anything else
+      FAILED_ROLE="role $r"; return 1
+    fi
   done
   keep_services
 }
@@ -148,18 +152,21 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
 services_on() {
   LC_ALL=C comm -12 <($SYSTEMCTL list-unit-files --type=service --state=enabled --no-legend --plain 2>/dev/null </dev/null | awk '{ print $1 }' | LC_ALL=C sort -u) \
                     <($SYSTEMCTL list-units --type=service --state=running --no-legend --plain 2>/dev/null </dev/null | awk '{ print $1 }' | LC_ALL=C sort -u) \
-    | grep -E '^[A-Za-z0-9@._:-]+\.service$' | tr '\n' ' '
+    | grep -E "$UNIT_RE" | tr '\n' ' '
 }
-keep_services() {   # every service on when the move started, on again; one that will not start stops the list
-  local u
+keep_services() {   # every service on when the move started, on again; each is tried, and those that will not start fail the list
+  local u bad=()
   for u in ${SERVICES_ON:-}; do
-    [[ "$u" =~ ^[A-Za-z0-9@._:-]+\.service$ ]] || continue
-    $SYSTEMCTL cat "$u" >/dev/null 2>&1 </dev/null || { echo "   (service $u, on when the move started, is gone: its role removed it)"; continue; }
-    $SYSTEMCTL is-enabled --quiet "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet "$u" </dev/null 2>/dev/null && continue
+    [[ "$u" =~ $UNIT_RE ]] || continue
+    $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { echo "   (service $u, on when the move started, is gone: its role removed it)"; continue; }
+    $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet -- "$u" </dev/null 2>/dev/null && continue
     echo "-- service $u, on when the move started, was turned off by its roles: turned back on"
-    $SYSTEMCTL enable --now "$u" >/dev/null 2>&1 </dev/null || { FAILED_ROLE="service $u (on when the move started, it would not start again)"; return 1; }
+    $SYSTEMCTL enable --now -- "$u" >/dev/null 2>&1 </dev/null || bad+=("$u")
   done
-  return 0
+  [ ${#bad[@]} -eq 0 ] && return 0
+  if [ ${#bad[@]} -eq 1 ]; then FAILED_ROLE="service ${bad[0]} (on when the move started, it would not start again)"
+  else FAILED_ROLE="services ${bad[*]} (on when the move started, they would not start again)"; fi
+  return 1
 }
 checkout_to() {   # checkout_to <commit> <branch the box was on there>
   if [ "$2" = master ]; then git checkout -q -B master "$1"   # where the box stood on master (fetched again by its next refresh)
@@ -169,7 +176,7 @@ checkout_to() {   # checkout_to <commit> <branch the box was on there>
 pop() {   # pop <slot>: the stamp the box had before the move recorded in that slot, back in place
   [ -n "$1" ] && [ -r "$HISTORY/$1" ] || return 0
   if [ -n "$(sval EDITION "$HISTORY/$1")" ]; then
-    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
+    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
   else
     rm -f "$STAMP"                          # back where it was before its first edition
   fi
@@ -193,7 +200,14 @@ if [ "$MODE" = rollback ]; then
     POP=$(newest)
     BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
     read -r -a ROLES <<< "$(sval RUN "$HISTORY/$POP")"; AGAIN=$(sval REINSTALL "$HISTORY/$POP")
+    # the services on now that were on before the move it undoes (one that move turned on is left as the
+    # older roles leave it); a slot an older script wrote records none: those on now
     SERVICES_ON=$(services_on)
+    if grep -q '^SERVICES=' "$HISTORY/$POP"; then
+      before=" $(sval SERVICES "$HISTORY/$POP") "; kept=""
+      for u in $SERVICES_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
+      SERVICES_ON=$kept
+    fi
   else
     fail "this box records no move to return from ($HISTORY is empty)"
   fi
@@ -230,7 +244,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   done
   [ -n "$PY" ] || fail "no Python with PyYAML on this box (python3-yaml), so what the move reaches cannot be read: nothing was touched"
   reached=$("$PY" "$REACH" "$CHECKOUT" "$HEAD_NOW" "$TARGET") || fail "what the move reaches could not be read ($REACH): nothing was touched"
-  NAMED=" ${NAMED_RUN[*]:-} ${NAMED_REINSTALL[*]:-} "; LEFT=" $(mval left) $(mval left.long) "
+  NAMED=" ${NAMED_RUN[*]:-} ${NAMED_REINSTALL[*]:-} "; LEFT=" $(mval "left$LISTS") "
   HERE=() LOOSE=() STAGED=" "
   while read -r a b; do
     [ -n "$a" ] || continue
@@ -332,9 +346,9 @@ fi
 # the roles this move ran: the way back runs them again
 mkdir -p "$HISTORY"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; } > "$HISTORY/$SLOT.new"
 else
-  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" > "$HISTORY/$SLOT.new"
+  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" > "$HISTORY/$SLOT.new"
 fi
 mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT"
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)"

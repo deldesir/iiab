@@ -263,6 +263,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     m = read_edition(eid)
     if "iiab_edition" not in c:
         return None, f"not checked since editions came (fleet check {box['id']} first)"
+    if c.get("edition_moving"):                   # its stamp may already name the edition it was going to
+        return None, f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started"
     hm = maybe_edition(have) if have else {}
     behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
     if have and (have == eid or ((have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))) and not behind_its_own)):

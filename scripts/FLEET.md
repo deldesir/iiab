@@ -542,10 +542,13 @@ while it installs, written down nowhere (`mysql_enabled` is set by the install o
 nextcloud, wordpress, pbx or forgejo, and `postgresql_enabled` by moodle's), so `runrole mysql` alone
 stops and disables MariaDB on a box whose matomo needs it, at any commit. The move records the
 services that were enabled and running before its first role (in `.moving`, so a rollback that
-finishes a stopped move knows them too) and, after each list of roles, forward or back, turns back on
-any its roles turned off, saying so; one that will not start fails the move like a role that fails.
-A unit started by a timer or by `systemd-run` is not enabled and is left as it is. An edition that
-retires a service is installed again at its tag.
+finishes a stopped move knows them too, and in the move's history slot) and, after each list of
+roles, forward or back, and after a role that fails, turns back on any its roles turned off, saying
+so. Every one is tried; those that will not start fail the move like a role that fails. A plain
+rollback keeps on the services that were on both before the move it undoes and when it begins, so a
+service that move turned on is left as the older roles leave it. A unit started by a timer or by
+`systemd-run` is not enabled and is left as it is; a unit's name reaches `systemctl` only after
+`--`. An edition that retires a service is installed again at its tag.
 
 The hub plans each box's move from its last check, which reports the edition the box runs and the
 commit its checkout stands at: a box on the edition before is sent the manifest; a box further back
@@ -608,7 +611,8 @@ site serves editions (`fleet push` sends them); only a box the hub cannot reach 
 configuration says `EDITION_BY_AGENT=1`, and only it gets the upgrade timer): a box the hub reaches is
 moved by the hub alone, so a `fleet rollback` is never undone by the box's own timer. The fleet site
 answers the next step along the line together with the line's head; the agent keeps the record of
-every edition and commit it applied and of every head it has seen, and takes a step it applied before
+every edition and commit it applied and of every head it has been told (one that is the reason for a
+step taken again counts once that step is made), and takes a step it applied before
 again only on the way to a head it has not seen, so a box moved back on site stays where it was put
 until its line has a new edition or patch (a promotion only rewrites the stamp of a box standing on
 that commit). A box with a move stopped half way takes nothing and records nothing until the
