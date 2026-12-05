@@ -84,19 +84,37 @@ def cmd_upgrade(a, inv):
     catalog = load_catalog()
     require_targets(a)
     boxes = select_boxes(inv, a.ids, a.all)
-    if len(boxes) == 1:
-        require_bench(boxes[0], "a release of the distribution is not a bench manifest (not built yet)")
-    rid = a.release or inv.get("current_release") or None
+    from .editions import edition_for, heads, is_edition_id, line_of, read_edition, run_edition
+    named_edition = is_edition_id(a.release)
+    if len(boxes) == 1 and named_edition and is_frappe(boxes[0]):
+        sys.exit(f"fleet: {a.release} is an edition of the distribution: a box with a bench takes a bench release")
+    if len(boxes) == 1 and a.release and not named_edition and not is_frappe(boxes[0]):
+        sys.exit("fleet: a bench release is not an edition: name an edition (iiab-YYYY.MM), or none and the box takes its line's")
+    rid = None if named_edition else (a.release or inv.get("current_release") or None)
     if rid:
         read_manifest(rid)
-    print(f"upgrade {'(preflight) ' if a.preflight else ''}order: {', '.join(b['id'] for b in boxes)}; release: {rid or 'fork heads'}")
+    if named_edition:
+        read_edition(a.release)
+    bench_less = [b for b in boxes if not is_frappe(b)]
+    lines = f"; editions: current {heads(inv).get('current') or 'none'}, long {heads(inv).get('long') or 'none'}" if bench_less else ""
+    print(f"upgrade {'(preflight) ' if a.preflight else ''}order: {', '.join(b['id'] for b in boxes)}; release: {rid or ('none' if named_edition else 'fork heads')}"
+          + (f"; edition: {a.release}" if named_edition else lines))
     frozen_boxes = []
     for b in boxes:
+        eid = ""
         if not is_frappe(b):
-            print(f"== {b['id']}: skipped (no bench: a release of the distribution is not a bench manifest); the rollout goes on without it")
+            if a.release and not named_edition:
+                print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")
+                continue
+            eid = a.release if named_edition else edition_for(b, inv)
+            if not eid:
+                print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
+                continue
+        elif named_edition:
+            print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
             continue
         if b["mode"] == "push":
-            print(f"== {b['id']}: offline box; fleet-agent applies release {rid or '(none)'} itself inside its window")
+            print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
             continue
         if b["status"] in ("suspended", "offboarded") and not a.now:
             print(f"== {b['id']}: skipped ({b['status']})")
@@ -108,9 +126,9 @@ def cmd_upgrade(a, inv):
         if not a.preflight and not a.now and not in_window(b):
             print(f"== {b['id']}: outside its maintenance window {b.get('maintenance_window')} ({b.get('timezone')}); use --now")
             return 1
-        print(f"== {b['id']} {b['host']}")
-        ok = upgrade_box(b, rid, a.preflight, a.allow_discard)
-        log_action(f"upgrade {b['id']} release={rid} preflight={a.preflight} result={'ok' if ok else 'FAILED'}")
+        print(f"== {b['id']} {b['host']}" + (f" -> {eid}" if eid else ""))
+        ok = run_edition(b, eid, "preflight" if a.preflight else "upgrade") if eid else upgrade_box(b, rid, a.preflight, a.allow_discard)
+        log_action(f"upgrade {b['id']} {'edition=' + eid if eid else 'release=' + str(rid)} preflight={a.preflight} result={'ok' if ok else 'FAILED'}")
         if not ok:
             print(f"UPGRADE-FAILED {b['id']} — stopping the rollout")
             return 1
@@ -128,7 +146,9 @@ def cmd_upgrade(a, inv):
 def cmd_rollback(a, inv):
     """Undo the box's last upgrade (bench-rollback.sh on the box, followed like an upgrade)."""
     box = select_boxes(inv, [a.id], False)[0]
-    require_bench(box, "a release of the distribution is not a bench manifest (not built yet)")
+    if not is_frappe(box):
+        from .editions import rollback_edition
+        return rollback_edition(a, inv, box)
     if a.confirm and not re.fullmatch(r"\d{8}T\d{6}|[A-Za-z0-9_.-]{1,40}", a.confirm):        # before anything is sent to the box
         sys.exit("fleet: --confirm takes the stamp the plan printed, like 20261130T035852")
     if a.release and not a.no_restore and not a.dry_run:

@@ -85,11 +85,20 @@ def push(inv: dict, quiet: bool = False) -> int:
     base = conf["FLEET_SITE_URL"].rstrip("/")
     checks = latest_checks(inv)
     catalog = load_catalog()
-    releases = []
+    releases, editions = [], []
+    from .editions import edition_target, heads, is_edition
+    h = heads(inv)
     for p in sorted(RELEASES.glob("*.manifest")):
         m = read_manifest(p.stem)
+        if is_edition(m):
+            # an edition goes with its text: an offline box's agent fetches it whole from the fleet site
+            editions.append({"edition": p.stem, "line": m.get("line", "current"), "captured": m.get("captured"), "until": m.get("until", ""),
+                             "commit": m.get("commit", ""), "target": edition_target(m), "notes": m.get("notes", ""),
+                             "head_of": " ".join(ln for ln, e in sorted(h.items()) if e == p.stem), "manifest": p.read_text()})
+            continue
         releases.append({"release": p.stem, "captured": m.get("captured"), "notes": m.get("notes", ""), "apps": manifest_apps(m)})
     payload = {"current_release": inv.get("current_release") or "", "releases": releases, "boxes": [],
+               "editions": editions, "edition_heads": {k: h.get(k) or "" for k in ("current", "long")},
                "catalog": [{"service_id": k, **{kk: vv for kk, vv in v.items() if kk != "probes"}, "probes": json.dumps(v.get("probes") or v.get("hub_probes") or [])}
                            for k, v in catalog.get("services", {}).items()]}
     secret_present = bool(read_conf(PUSH_CONF).get("FLEET_AGENT_SECRET"))
@@ -97,7 +106,7 @@ def push(inv: dict, quiet: bool = False) -> int:
         c = checks.get(b["id"])
         payload["boxes"].append({
             "box_id": b["id"], "alias": b["alias"], "host": b["host"], "business": b["business"], "role": b["role"], "owner": b["owner"],
-            "platform": b.get("platform", "frappe"),
+            "platform": b.get("platform", "frappe"), "edition_line": "" if b.get("platform", "frappe") == "frappe" else b.get("edition_line") or "current",
             "profile": b.get("profile", ""), "plan": b.get("plan", ""), "status": b["status"], "canary_rank": b["canary_rank"],
             "timezone": b.get("timezone", ""), "maintenance_window": b.get("maintenance_window", ""),
             "connectivity": b["connectivity"], "services": b["services"],

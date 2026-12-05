@@ -175,12 +175,19 @@ def refresh_checkout(box: dict) -> tuple[bool, str]:
     """A box runs its roles from its own IIAB checkout, so before a run the checkout is brought to
     the published master, fast-forward only. A checkout with local changes, on another branch or
     unable to fast-forward is left as it is and the run stops: a role never runs from
-    a checkout that is behind or modified."""
+    a checkout that is behind or modified. A box that runs an edition of the distribution (its
+    checkout on the branch fleet-edition, D-035) is not moved: its roles run from its edition, and
+    only `fleet upgrade` moves it."""
     cmd = (f"cd {IIAB_CHECKOUT} && git status --porcelain --untracked-files=no | grep -q . && echo IIAB-DIRTY && exit 1; "
+           f"[ \"$(git rev-parse --abbrev-ref HEAD)\" = fleet-edition ] && {{ echo IIAB-EDITION $(git rev-parse --short HEAD)"
+           f" $(grep -m1 '^EDITION=' /etc/iiab/fleet-edition 2>/dev/null | cut -d= -f2-); exit 0; }}; "
            f"[ \"$(git rev-parse --abbrev-ref HEAD)\" = master ] || {{ echo IIAB-BRANCH $(git rev-parse --abbrev-ref HEAD); exit 1; }}; "
            f"git fetch -q origin master && git merge -q --ff-only origin/master && echo IIAB-OK $(git rev-parse --short HEAD)")
     rc, out = run_on(box, cmd, timeout=300)
     last = (out.strip().splitlines() or [""])[-1]
+    if rc == 0 and last.startswith("IIAB-EDITION"):
+        parts = last.split()
+        return True, f"IIAB checkout at {parts[1] if len(parts) > 1 else '?'}, the box's edition {parts[2] if len(parts) > 2 else '(unrecorded)'}: the roles run from it, not from master"
     if rc != 0 or not last.startswith("IIAB-OK"):
         return False, f"the IIAB checkout on the box was not brought to master ({last or f'rc={rc}'}): fix it there first"
     return True, f"IIAB checkout at {last.split()[-1]}"

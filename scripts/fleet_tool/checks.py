@@ -16,6 +16,7 @@ from .config import (CATALOG, HUB_BACKUPS, INVENTORY, LEVELS, SCRIPTS, STATE, fr
                      select_boxes, state, targets_of)
 from .keys import held as owner_keys_held, judge as judge_root_keys
 from .releases import heads_of, manifest_apps, read_manifest
+from .editions import digest_lines as edition_digest_lines, judge_edition
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
 from .state import latest_check, latest_checks, write_check
 from .transport import box_http_code, http_code, local_addresses, rdap_fetch, run_local, run_on, scp_to, tailscale_status, tls_days_left
@@ -70,9 +71,11 @@ def hub_backup_age_hours(host: str) -> float | None:
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
               "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
-              "iiab_release", "content_root", "content_mount", "content_free_gb")
+              "iiab_release", "content_root", "content_mount", "content_free_gb", "iiab_edition", "edition_line", "edition_until", "edition_commit",
+              "python_version")
 PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": "",
-                  "iiab_release": "", "content_root": "", "content_mount": "", "content_free_gb": ""}
+                  "iiab_release": "", "content_root": "", "content_mount": "", "content_free_gb": "", "iiab_edition": "", "edition_line": "",
+                  "edition_until": "", "edition_commit": "", "python_version": ""}
 
 
 def probe_command(bench: str, site: str, since: str, units: list[str], targets: list[str]) -> str:
@@ -307,6 +310,10 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             f("CRIT", "offsite", f"pipeline off-box copy is {oa} h old")
         elif str(oa).isdigit() and int(oa) > 36:
             f("WARN", "offsite", f"pipeline off-box copy is {oa} h old")
+    pv = re.match(r"(\d+)\.(\d+)", raw.get("python_version") or "")
+    if pv and (int(pv[1]), int(pv[2])) < (3, 10):
+        f("WARN", "python", f"Python {raw['python_version']} on this box: the fleet agent needs 3.10 or newer (its lease, report and backup cannot run)")
+    judge_edition(box, raw, inv, dt.datetime.now(ZoneInfo(box.get("timezone") or "UTC")).date(), f)
     cur = inv.get("current_release") or ""
     if cur and raw.get("heads"):
         want = manifest_apps(read_manifest(cur))
@@ -485,6 +492,7 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
     lines = [f"Fleet {now}: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.items() if v) + f" of {len(inv['boxes'])}"
              + (f"; {n_due} lease{'s' if n_due > 1 else ''} to renew" if n_due else ""),
              f"Release: {inv.get('current_release') or 'none'}"]
+    lines += edition_digest_lines(inv, checks, dt.datetime.now(tz).date())   # nothing on a fleet that carries no edition
     lines += leases
     lines += retention_lines(inv, dt.datetime.now(tz).date())     # offboarded boxes still here: the wipe due, until they are removed
     lines += [f"    · {n}" for n in (lease_notes or [])]
@@ -499,6 +507,8 @@ def build_digest(inv: dict, checks: dict[str, dict], hub_notes: list[str] | None
         if is_frappe(b):
             bits += [f"bak {fmt_age(c.get('hub_backup_age_h') if b['mode'] == 'pull' else c.get('box_backup_age_h'))}", f"err {c.get('errorlog_rows_today', '?')}"]
         else:
+            if c.get("iiab_edition"):
+                bits.append(f"edition {c['iiab_edition']}")
             bits.append(f"release {c.get('iiab_release') or '?'}")
             if c.get("content_free_gb"):
                 bits.append(f"content {c['content_free_gb']}G")
@@ -563,7 +573,7 @@ def cmd_check(a, inv):
                   f" domain {fmt_days(r.get('domain_days_left'))} ({r.get('domain_registrar') or '?'})")
         else:
             print(f"   disk {r.get('disk_free_gb', '?')}G ram {r.get('ram_avail_mb', '?')}M content {r.get('content_free_gb') or '?'}G"
-                  f" release {r.get('iiab_release') or '?'}"
+                  f" release {r.get('iiab_release') or '?'} edition {r.get('iiab_edition') or 'none'}"
                   f" bak hub {fmt_age(r.get('hub_backup_age_h'))} box {fmt_age(r.get('box_backup_age_h'))} tls {fmt_days(r.get('tls_days_left'))}"
                   f" domain {fmt_days(r.get('domain_days_left'))} ({r.get('domain_registrar') or '?'})")
         for x in r.get("findings", []):

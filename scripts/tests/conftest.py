@@ -17,7 +17,8 @@ for k, v in {"FLEET_INVENTORY": "fleet.yml", "FLEET_RELEASES": "releases", "FLEE
              "FLEET_AGENT_CONF": "agent/fleet-agent.conf", "FLEET_AGENT_STATE": "agent/state", "FLEET_LEASE": "agent/fleet-lease.json",
              "FLEET_LEASE_PUB": "agent/fleet-lease.pub", "FLEET_LEASE_CODE": "agent/fleet-lease.code", "FLEET_LEASE_NGINX": "agent/nginx/fleet-lease.conf",
              "FLEET_LEASE_NGINX_IIAB": "agent/nginx/conf.d/fleet-lease.conf", "FLEET_NGINX_SERVER_CONF": "agent/nginx/server.conf",
-             "FLEET_IIAB_ENV": "agent/iiab.env", "FLEET_BOX_BACKUPS": "agent/backups"}.items():
+             "FLEET_IIAB_ENV": "agent/iiab.env", "FLEET_BOX_BACKUPS": "agent/backups", "FLEET_EDITION_STAMP": "agent/fleet-edition",
+             "FLEET_EDITION_RUN": "agent/root/edition-run.sh", "FLEET_EDITION_MANIFEST": "agent/root/edition.manifest"}.items():
     os.environ[k] = str(_SCRATCH / v)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -159,8 +160,8 @@ def scratch(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PUSH_CONF", tmp_path / "fleet.conf")
     monkeypatch.setattr(config, "VARS_DIR", tmp_path / "vars")
     # modules that imported the names bind their own copies: point those too
-    import fleet_tool.checks as checks, fleet_tool.deploy as deploy, fleet_tool.identity as identity, fleet_tool.lifecycle as lifecycle, fleet_tool.releases as releases, fleet_tool.site as site, fleet_tool.state as state, fleet_tool.transport as transport_, fleet_tool.upgrade as upgrade  # noqa: E401
-    for mod in (checks, deploy, identity, lifecycle, releases, site, state, transport_, upgrade):
+    import fleet_tool.checks as checks, fleet_tool.deploy as deploy, fleet_tool.editions as editions, fleet_tool.identity as identity, fleet_tool.lifecycle as lifecycle, fleet_tool.releases as releases, fleet_tool.site as site, fleet_tool.state as state, fleet_tool.transport as transport_, fleet_tool.upgrade as upgrade  # noqa: E401
+    for mod in (checks, deploy, editions, identity, lifecycle, releases, site, state, transport_, upgrade):
         for name in ("INVENTORY", "CATALOG", "RELEASES", "STATE", "PUSH_CONF", "HUB_BACKUPS", "OFFBOARD_DIR", "VARS_DIR"):
             if hasattr(mod, name):
                 monkeypatch.setattr(mod, name, getattr(config, name))
@@ -171,7 +172,8 @@ GOOD_PROBE = (0, "\n".join([
     "targets=active active active", "failed_units=0", "failed_list=", "errorlog_rows_today=3", "open_shifts=1", "hotel_business_date=",
     "disk_free_gb=40", "ram_avail_mb=2000", "load1=0.2", "box_backup_age_h=5", "maintenance_mode=0", "uptime_s=900000",
     "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "units=",
-    "iiab_release=8.3", "content_root=/library", "content_mount=/", "content_free_gb=20"]))
+    "iiab_release=8.3", "content_root=/library", "content_mount=/", "content_free_gb=20",
+    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "python_version=3.12.3"]))
 HEADS = (0, "frappe=" + "a" * 40 + "\nerpnext=" + "b" * 40)
 HOTEL_PROBE = (0, GOOD_PROBE[1].replace("hotel_business_date=", "hotel_business_date=" + dt.date.today().isoformat()))
 # A box that carries the distribution without a bench: no targets, the bench's questions unanswered,
@@ -180,7 +182,8 @@ IIAB_PROBE = (0, "\n".join([
     "targets=", "failed_units=0", "failed_list=", "errorlog_rows_today=?", "open_shifts=?", "hotel_business_date=",
     "disk_free_gb=120", "ram_avail_mb=1500", "load1=0.1", "box_backup_age_h=?", "maintenance_mode=", "uptime_s=900000",
     "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",",
-    "units=active", "iiab_release=8.3", "content_root=/library", "content_mount=/library", "content_free_gb=80"]))
+    "units=active", "iiab_release=8.3", "content_root=/library", "content_mount=/library", "content_free_gb=80",
+    "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "python_version=3.12.3"]))
 
 BENCH_LESS_BOX = """  - id: box-004
     alias: school

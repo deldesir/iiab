@@ -1,0 +1,236 @@
+"""edition-run.sh, run for real: a bare repository stands in for the fork, a clone for the box's
+checkout, and a fake runrole records the roles it is asked to run (failing the ones named in
+FAIL_ROLES). Nothing here reaches a box or the system's files: every path the script touches is
+given to it in its environment."""
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "edition-run.sh"
+GIT = ["git", "-c", "user.name=lab", "-c", "user.email=lab@example.test", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+       "-c", "init.defaultBranch=master", "-c", "advice.detachedHead=false"]
+
+
+def _git(cwd, *args):
+    return subprocess.run([*GIT, "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(seed, files: dict, msg: str) -> str:
+    for rel, text in files.items():
+        p = seed / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-q", "-m", msg)
+    _git(seed, "push", "-q", "origin", "HEAD:master")
+    return _git(seed, "rev-parse", "HEAD")
+
+
+class Lab:
+    """c0: the box as installed; c1: the kiwix role changed (the edition's cut); c2: a default the
+    kolibri role reads changed (a patch); the nginx role changes in c1 too, but this box did not
+    install it."""
+
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.origin, self.seed, self.box = tmp / "origin.git", tmp / "seed", tmp / "box"
+        subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
+        subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
+        _git(self.seed, "remote", "add", "origin", str(self.origin))
+        self.c0 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 1\n", "roles/kolibri/tasks/main.yml": "port: '{{ kolibri_port }}'\n",
+                                      "roles/nginx/tasks/main.yml": "nginx: 1\n", "roles/3-base-server/tasks/main.yml": "stage: 1\n",
+                                      "vars/default_vars.yml": "kolibri_port: 8009\nkiwix_port: 3000\n"}, "c0")
+        self.c1 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 2\n", "roles/nginx/tasks/main.yml": "nginx: 2\n",
+                                      "roles/3-base-server/tasks/main.yml": "stage: 2\n"}, "c1")
+        self.c2 = _commit(self.seed, {"vars/default_vars.yml": "kolibri_port: 8010\nkiwix_port: 3000\n"}, "c2")
+        subprocess.run([*GIT, "clone", "-q", str(self.origin), str(self.box)], check=True)
+        _git(self.box, "reset", "-q", "--hard", self.c0)          # installed at c0; the fork has moved on since
+        self.etc = tmp / "etc"
+        self.etc.mkdir()
+        (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\n")
+        (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\n")
+        self.calls = tmp / "calls"
+        rr = tmp / "runrole"
+        rr.write_text('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "%s"\n'
+                      'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\nexit 0\n' % self.calls)
+        rr.chmod(0o755)
+        self.stamp = self.etc / "fleet-edition"
+        self.log = tmp / "edition-run.log"
+
+    def manifest(self, name="iiab-2026.12", commit=None, extra="", line="current", until="2027-06-30", os_ver="ubuntu-2404") -> Path:
+        p = self.tmp / f"{name}.manifest"
+        p.write_text(f"# a lab edition\nrelease={name}\nkind=edition\nline={line}\ncaptured=2026-12-05T00:00:00Z\ncommit={commit or self.c1}\n"
+                     f"base=8.3\nos={os_ver}\nuntil={until}\n{extra}")
+        return p
+
+    def run(self, mode, manifest=None, **env):
+        e = {**os.environ, "MODE": mode, "CHECKOUT": str(self.box), "STAMP": str(self.stamp), "IIAB_ENV": str(self.etc / "iiab.env"),
+             "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.tmp / "runrole"), "LOG": str(self.log),
+             "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
+             "GIT_CONFIG_VALUE_0": "false", **env}
+        if manifest:
+            e["MANIFEST"] = str(manifest)
+        r = subprocess.run(["bash", str(SCRIPT)], env=e, capture_output=True, text=True, timeout=120)
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        return r.returncode, (lines[-1] if lines else ""), "\n".join(lines)
+
+    def head(self):
+        return _git(self.box, "rev-parse", "HEAD"), _git(self.box, "rev-parse", "--abbrev-ref", "HEAD")
+
+    def ran(self):
+        out = self.calls.read_text().split("\n") if self.calls.exists() else []
+        self.calls.unlink(missing_ok=True)
+        return [x for x in out if x]
+
+    def stamped(self):
+        if not self.stamp.exists():
+            return {}
+        return dict(line.split("=", 1) for line in self.stamp.read_text().splitlines() if "=" in line)
+
+
+@pytest.fixture
+def lab(tmp_path):
+    return Lab(tmp_path)
+
+
+def test_a_preflight_changes_nothing_and_names_the_roles_that_would_run(lab):
+    rc, verdict, log = lab.run("preflight", lab.manifest())
+    assert (rc, verdict) == (0, "EDITION-PREFLIGHT-OK"), log
+    assert "roles that would run: kiwix" in log and "nginx" not in log.split("roles that would run:")[1]   # not installed here
+    assert "stage role 3-base-server changed" in log
+    assert lab.head() == (lab.c0, "master") and not lab.stamp.exists() and lab.ran() == []
+
+
+def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 0 and verdict.startswith("EDITION-OK: iiab-2026.12 (current line, patched until 2027-06-30)"), log
+    assert lab.head() == (lab.c1, "fleet-edition")
+    assert _git(lab.box, "rev-parse", "master") == lab.c0                    # the branch it came from is left where it was
+    assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
+    s = lab.stamped()
+    assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"], s["PREVIOUS_COMMIT"], s["PREVIOUS_BRANCH"]) == \
+        ("iiab-2026.12", "current", "2027-06-30", lab.c1, lab.c0, "master")
+    assert not Path(str(lab.stamp) + ".moving").exists() and not Path(str(lab.stamp) + ".prev").exists()
+
+
+def test_a_patch_lands_inside_the_edition_and_the_way_back_goes_one_step_at_a_time(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    lab.ran()
+    patched = lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security kolibri's port\n")
+    rc, verdict, log = lab.run("upgrade", patched)
+    assert rc == 0, log
+    assert lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kolibri {lab.c2[:7]}"]   # a changed default reaches the role that reads it
+    assert lab.stamped()["COMMIT"] == lab.c2 and lab.stamped()["EDITION"] == "iiab-2026.12"
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK"), log
+    assert lab.head() == (lab.c1, "fleet-edition") and lab.ran() == [f"kolibri {lab.c1[:7]}"]
+    assert lab.stamped()["COMMIT"] == lab.c1
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0, log
+    assert lab.head() == (lab.c0, "master") and lab.ran() == [f"kiwix {lab.c0[:7]}"]
+    assert not lab.stamp.exists()                                             # back where it was before its first edition
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 1 and "records no edition to return from" in verdict
+
+
+def test_a_role_that_fails_returns_the_box_to_where_it_started(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), FAIL_ROLES=f"kiwix@{lab.c1[:7]}")      # fails under the edition only
+    assert rc == 1 and verdict.startswith("EDITION-FAILED: role kiwix failed under iiab-2026.12; the box is back at"), log
+    assert lab.head() == (lab.c0, "master")
+    assert lab.ran() == [f"kiwix {lab.c1[:7]}", f"kiwix {lab.c0[:7]}"]       # tried under the edition, then run again from where it was
+    assert not lab.stamp.exists() and not Path(str(lab.stamp) + ".moving").exists()
+
+
+def test_a_way_back_that_fails_too_says_the_box_needs_a_hand(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), FAIL_ROLES="kiwix")                    # fails at both commits
+    assert rc == 1 and "on the way back role kiwix failed too" in verdict and "needs a hand" in verdict, log
+    assert lab.head() == (lab.c0, "master") and not lab.stamp.exists()       # the checkout is returned all the same
+    lab.ran()
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    lab.ran()
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n"), FAIL_ROLES=f"kolibri@{lab.c2[:7]}")
+    assert rc == 1 and "the box is back at" in verdict, log
+    assert lab.head() == (lab.c1, "fleet-edition") and lab.stamped()["COMMIT"] == lab.c1
+
+
+def test_an_edition_cut_for_another_system_is_refused_untouched(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(os_ver="debian-12"))
+    assert rc == 1 and "was cut for debian-12; this box runs ubuntu-2404" in verdict
+    assert lab.head() == (lab.c0, "master") and lab.ran() == []
+
+
+def test_a_checkout_with_local_changes_or_on_another_branch_is_refused(lab):
+    (lab.box / "roles/kiwix/tasks/main.yml").write_text("a hand's change\n")
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 1 and "has local changes" in verdict
+    _git(lab.box, "checkout", "-q", "--", ".")
+    _git(lab.box, "checkout", "-q", "-b", "someones-branch")
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 1 and "on branch someones-branch" in verdict and lab.ran() == []
+
+
+def test_a_checkout_ahead_of_the_edition_is_not_moved_back(lab):
+    _git(lab.box, "reset", "-q", "--hard", lab.c2)
+    rc, verdict, log = lab.run("preflight", lab.manifest())
+    assert rc == 1 and "is ahead of iiab-2026.12" in verdict
+    assert lab.head() == (lab.c2, "master")
+
+
+def test_a_commit_the_fork_does_not_hold_is_refused(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit="f" * 40))
+    assert rc == 1 and "is not on the fork" in verdict and lab.head() == (lab.c0, "master")
+
+
+def test_the_content_set_is_weighed_against_the_room_where_it_would_go(lab):
+    shelf = lab.tmp / "library" / "zims"
+    shelf.mkdir(parents=True)
+    (shelf / "held.zim").write_bytes(b"x" * 10)
+    ok = lab.manifest(extra=f"content.{shelf}/held.zim=2026-11-01 10\ncontent.{shelf}/small.zim=2026-11-01 20\n")
+    rc, verdict, log = lab.run("preflight", ok)
+    assert rc == 0 and "content: 1 file(s) of iiab-2026.12's set not on this box yet" in log, log
+    huge = lab.manifest(extra=f"content.{shelf}/new/huge.zim=2026-11-01 {10 ** 18}\n")
+    rc, verdict, log = lab.run("upgrade", huge)
+    assert rc == 1 and "content set needs" in verdict and lab.head() == (lab.c0, "master")
+
+
+def test_the_same_edition_again_keeps_the_way_back(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    prev = lab.stamped()["PREVIOUS_COMMIT"]
+    rc, verdict, log = lab.run("upgrade", lab.manifest(line="long", until="2028-06-30"))   # promoted: the same commit, a later end
+    assert rc == 0 and "already" in verdict, log
+    s = lab.stamped()
+    assert (s["LINE"], s["UNTIL"], s["PREVIOUS_COMMIT"]) == ("long", "2028-06-30", prev)
+
+
+def test_a_move_that_stopped_half_way_is_refused_until_it_is_rolled_back(lab):
+    Path(str(lab.stamp) + ".moving").write_text(f"TO_COMMIT={lab.c1}\nFROM_COMMIT={lab.c0}\nFROM_BRANCH=master\nFROM_EDITION=\n")
+    _git(lab.box, "checkout", "-q", "-B", "fleet-edition", lab.c1)           # the power went after the checkout moved
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 1 and "stopped half way" in verdict
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0, log
+    assert lab.head() == (lab.c0, "master") and not Path(str(lab.stamp) + ".moving").exists() and not lab.stamp.exists()
+
+
+def test_one_run_at_a_time(lab):
+    import fcntl
+    with open(lab.tmp / "release.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 1 and "another upgrade or rollback is running" in verdict and lab.head() == (lab.c0, "master")
+
+
+def test_a_role_the_edition_names_is_reinstalled(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="reinstall=kiwix\n"))
+    assert rc == 0 and lab.ran() == [f"--reinstall kiwix {lab.c1[:7]}"], log
+
+
+def test_a_rollback_to_a_named_edition_makes_it_the_boxs(lab):
+    assert lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n"))[0] == 0
+    lab.ran()
+    rc, verdict, log = lab.run("rollback", lab.manifest("iiab-2026.09", commit=lab.c0, until="2027-03-31"))
+    assert rc == 0, log
+    assert lab.head() == (lab.c0, "fleet-edition") and lab.stamped()["EDITION"] == "iiab-2026.09"
+    assert sorted(lab.ran()) == [f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"]

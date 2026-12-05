@@ -290,10 +290,11 @@ def test_a_bench_less_box_joins_the_digest_and_the_shops_lines_do_not_change(scr
     assert "content 80G" in out.split("box-004")[1]
 
 
-def test_a_command_that_needs_a_bench_refuses_a_box_without_one(scratch, fake, bench_less):
-    for argv in (["upgrade", "box-004"], ["rollback", "box-004"]):
-        with pytest.raises(SystemExit, match="carries the distribution without a bench"):
-            cli.main(argv)
+def test_a_bench_release_is_refused_to_a_box_without_a_bench(scratch, fake, bench_less):
+    with pytest.raises(SystemExit, match="a bench release is not an edition"):
+        cli.main(["upgrade", "box-004", "--release", "2026.10-r1"])
+    with pytest.raises(SystemExit, match="goes back to an edition"):
+        cli.main(["rollback", "box-004", "--release", "2026.10-r1", "--now"])
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]     # nothing was sent to the box
 
 
@@ -365,15 +366,15 @@ def test_the_probe_reads_the_content_root_the_box_itself_records(tmp_path):
 
 
 def test_a_rollout_goes_on_without_a_box_that_has_no_bench(scratch, fake, bench_less, capsys, monkeypatch):
-    """Named alone, a box without a bench is refused; in a rollout it is skipped with a line and
-    the shops take the release."""
+    """With no edition published on its line, a box without a bench is skipped with a line, named
+    alone or in a rollout, and the shops take the release."""
     monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
-    with pytest.raises(SystemExit, match="carries the distribution without a bench"):
-        cli.main(["upgrade", "box-004", "--now"])
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert "== box-004: skipped (no edition published on its current line yet)" in capsys.readouterr().out
     _script_bench_run(fake, "shop.example.test", "bench-upgrade", "UPGRADE-OK 2026.10-r1")
     assert cli.main(["upgrade", "box-002", "box-004", "--now"]) == 0
     out = capsys.readouterr().out
-    assert "== box-004: skipped (no bench" in out and "UPGRADE-OK" in out and "post-upgrade check OK" in out
+    assert "== box-004: skipped (no edition" in out and "UPGRADE-OK" in out and "post-upgrade check OK" in out
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
 
 
@@ -416,10 +417,13 @@ def test_onboarding_a_box_without_a_bench_gives_no_erp_advice(scratch, fake, cap
 
 
 def test_the_agent_does_not_run_a_bench_upgrade_on_a_box_without_one(scratch, capsys, monkeypatch):
+    """A fleet site that predates editions answers the shops' release to everybody: a box without a
+    bench applies nothing, and never the bench's script."""
     agent = _agent()
-    monkeypatch.setattr(agent, "post_json", lambda *a, **k: pytest.fail("the hub was asked for a bench manifest"))
+    monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "2026.10-r1", "manifest": "release=2026.10-r1\nfrappe=" + "a" * 40 + "\n"}})
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: pytest.fail("a script was run"))
     assert agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"}) == 0
-    assert "no bench on this box" in capsys.readouterr().out
+    assert "no edition for this box on the hub" in capsys.readouterr().out
 
 
 def test_deploy_agent_leaves_the_bench_script_off_a_box_without_a_bench(scratch, fake, bench_less, monkeypatch, capsys):
@@ -431,6 +435,7 @@ def test_deploy_agent_leaves_the_bench_script_off_a_box_without_a_bench(scratch,
     assert cli.main(["deploy-agent", "box-004"]) == 0
     copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
     assert "/usr/local/sbin/fleet-probe" in copied and "/etc/iiab/fleet-agent.conf" in copied and "/root/bench-upgrade.sh" not in copied
+    assert "/root/edition-run.sh" in copied                                   # its own way to its release: the edition
 
 
 def test_the_vars_store_is_a_setting_and_a_test_cannot_reach_the_hubs(scratch, fake, capsys):
@@ -766,7 +771,7 @@ def test_lease_deploy_on_a_box_without_a_bench_installs_its_nightly_copy(lease_k
     assert "/etc/iiab/fleet-agent.conf" in copied                                          # but its agent is told what it carries, never left to guess
 
 
-def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_timer_not_the_upgrade(scratch, fake, bench_less, monkeypatch):
+def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_and_the_edition_timers(scratch, fake, bench_less, monkeypatch):
     import fleet_tool.deploy as deploy
     monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
     monkeypatch.setattr(deploy, "STATE", scratch / "state")
@@ -774,7 +779,9 @@ def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_timer_not_the
     fake.hosts["school.example.test"]["run"]["systemctl daemon-reload"] = (0, "reported: ok")
     assert cli.main(["deploy-agent", "box-004"]) == 0
     copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
-    assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and "/etc/systemd/system/fleet-agent-upgrade.timer" not in copied
+    assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and "/etc/systemd/system/fleet-agent-upgrade.timer" in copied
+    started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "enable --now" in c[2]]
+    assert started and "fleet-agent-upgrade.timer" in started[0] and "fleet-agent-backup.timer" in started[0]
 
 
 # ---- the lease's second ladder, on a box without a bench --------------------------------------
