@@ -3,7 +3,7 @@
 The inventory (/etc/iiab/fleet.yml) is the source of truth: one record per box with its
 role, owner, plan, status, canary rank, maintenance window, connectivity class and the
 catalog services it carries (scripts/fleet-catalog.yml). Nothing here edits it except
-`onboard`, `rename`, `suspend`, `resume`, `offboard`, `manifest set-current` and `edition publish|promote|follow`.
+`onboard`, `rename`, `suspend`, `resume`, `offboard`, `manifest set-current` and `edition publish|promote|follow|resume`.
 Identity: every box has an id (box-NNN, given once at onboarding, never reused), an alias
 (short slug the people use; may change) and a host (the customer's domain). Commands
 accept id, alias or host; output shows "id alias".
@@ -14,7 +14,8 @@ accept id, alias or host; output shows "id alias".
                                           /var/lib/fleet/checks/<id>/ and the digest
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
-  fleet edition cut ID --from BOX [--until DATE] [--run ROLE..] [--reinstall ROLE..] [--leave ROLE..] | list | show ID
+  fleet edition cut ID --from BOX [--until DATE] [--run ROLE..] [--reinstall ROLE..] [--leave ROLE..] [--retire UNIT..] | list | show ID
+               | resume BOX (lift the pause a way back left: its editions move again)
                | patch ID --kind security --commit SHA [--run|--reinstall|--leave ROLE..] --note T | patch ID --kind content --from BOX --note T
                | rehearse ID --on BOX [--for long] [--now] | publish ID | promote ID | follow BOX current|long
                                           the distribution's dated editions for the boxes without a bench (D-035):
@@ -152,6 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="roles a box installs again when it moves to this edition (default: none)")
     c.add_argument("--run", nargs="*", metavar="ROLE", help="roles run by name on every move to it, a stage role included, in this order (default: none)")
     c.add_argument("--leave", nargs="*", metavar="ROLE", help="roles that changed since the line's head and need no run on its boxes")
+    c.add_argument("--retire", nargs="*", metavar="UNIT", help="units the edition retires: a move leaves them off (a .service, .socket or .timer)")
     c.add_argument("--notes"); c.add_argument("--force", action="store_true", help="cut again an edition that is not published yet")
     ps.add_parser("list", help="every edition, the heads of the two lines marked")
     c = ps.add_parser("show", help="an edition's manifest"); c.add_argument("id")
@@ -161,6 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--run", nargs="*", metavar="ROLE", help="security: roles the patch changes, run by name on the move")
     c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="security: roles the patch changes, installed again on the move")
     c.add_argument("--leave", nargs="*", metavar="ROLE", help="security: roles the patch changes that need no run")
+    c.add_argument("--retire", nargs="*", metavar="UNIT", help="security: units the patch retires (a move leaves them off)")
     c = ps.add_parser("rehearse", help="the edition installed over the one before on a box of our own: up, back, up again, checked"); c.add_argument("id")
     c.add_argument("--on", required=True, help="a box without a bench, owner self, at the head of the line rehearsed for"); c.add_argument("--now", action="store_true")
     c.add_argument("--for", dest="for_line", choices=["current", "long"], help="the line whose head it installs over (default: its own; long before a promotion)")

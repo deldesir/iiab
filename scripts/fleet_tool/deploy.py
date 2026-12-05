@@ -52,9 +52,11 @@ def cmd_deploy_agent(a, inv):
     scp_to(box, SCRIPTS / "fleet-agent", "/usr/local/sbin/fleet-agent")
     scp_to(box, SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
     # the box's own way to its release: the bench's upgrade, or the distribution's edition (D-035)
-    scp_to(box, UPGRADE_SCRIPT if is_frappe(box) else EDITION_SCRIPT, "/root/bench-upgrade.sh" if is_frappe(box) else "/root/edition-run.sh")
+    # a box without a bench: the scripts under a new name, renamed in place below, so a run that is
+    # reading /root/edition-run.sh keeps its own copy (bash reads a script as it goes)
+    scp_to(box, UPGRADE_SCRIPT if is_frappe(box) else EDITION_SCRIPT, "/root/bench-upgrade.sh" if is_frappe(box) else "/root/edition-run.sh.new")
     if not is_frappe(box):
-        scp_to(box, EDITION_REACH, "/root/edition-reach.py")
+        scp_to(box, EDITION_REACH, "/root/edition-reach.py.new")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
     by_agent = is_frappe(box) or box["mode"] == "push"     # its release taken by its agent: a shop, or a box without a bench offline
     wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if by_agent else ()) + \
@@ -63,7 +65,8 @@ def cmd_deploy_agent(a, inv):
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
     timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if by_agent else "") + ("" if is_frappe(box) else " fleet-agent-backup.timer")
     off = "" if by_agent else "{ systemctl disable --now fleet-agent-upgrade.timer 2>/dev/null; true; } && "   # one an earlier deploy left
-    rc, out = run_on(box, f"systemctl daemon-reload && {off}systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
+    swap = "" if is_frappe(box) else "mv -f /root/edition-run.sh.new /root/edition-run.sh && mv -f /root/edition-reach.py.new /root/edition-reach.py && "
+    rc, out = run_on(box, f"{swap}systemctl daemon-reload && {off}systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
     log_action(f"deploy-agent {box['id']} rc={rc}")

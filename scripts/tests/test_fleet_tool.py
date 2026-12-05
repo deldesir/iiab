@@ -441,7 +441,9 @@ def test_deploy_agent_leaves_the_bench_script_off_a_box_without_a_bench(scratch,
     assert cli.main(["deploy-agent", "box-004"]) == 0
     copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
     assert "/usr/local/sbin/fleet-probe" in copied and "/etc/iiab/fleet-agent.conf" in copied and "/root/bench-upgrade.sh" not in copied
-    assert "/root/edition-run.sh" in copied                                   # its own way to its release: the edition
+    assert "/root/edition-run.sh.new" in copied                               # its own way to its release: the edition
+    started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "daemon-reload" in c[2]]
+    assert started[0].startswith("mv -f /root/edition-run.sh.new /root/edition-run.sh && mv -f /root/edition-reach.py.new /root/edition-reach.py && ")
 
 
 def test_the_vars_store_is_a_setting_and_a_test_cannot_reach_the_hubs(scratch, fake, capsys):

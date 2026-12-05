@@ -176,9 +176,11 @@ def test_the_rollout_moves_a_box_without_a_bench_to_its_lines_edition(scratch, f
     out = capsys.readouterr().out
     assert f"== box-004 school.example.test -> {THIS}" in out and "post-upgrade check OK" in out and "UPGRADE-OK" in out
     sent = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
-    assert sent == ["/root/edition-run.sh", "/root/edition-reach.py", "/root/edition.manifest"]
+    assert sent == ["/root/edition-run.sh.new", "/root/edition-reach.py.new", "/root/edition.manifest.new"]   # under new names
     started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "systemd-run" in c[2]]
     assert "--setenv=MODE=upgrade" in started[0] and "--setenv=MANIFEST=/root/edition.manifest" in started[0]
+    assert started[0].startswith("mv -f /root/edition-run.sh.new /root/edition-run.sh && mv -f /root/edition-reach.py.new /root/edition-reach.py"
+                                 " && mv -f /root/edition.manifest.new /root/edition.manifest && systemd-run ")      # renamed in place as the run starts
     _checked(edition=THIS, commit=C1)                                             # the box reports the edition it now runs
     assert cli.main(["upgrade", "box-004", "--preflight"]) == 0
     assert "--setenv=MODE=preflight" in [c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]][-1]
@@ -427,14 +429,15 @@ def test_an_offline_box_without_a_bench_takes_its_edition_itself(tmp_path, monke
     monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: iiab-2026.12" if "tail" in cmd else "")
     assert agent.upgrade(c) == 0
     (argv, env), = ran
-    assert argv[-1] == str(agent.EDITION_RUN) and env["MODE"] == "upgrade" and env["MANIFEST"] == str(agent.EDITION_MANIFEST)
+    assert argv[0] == "systemd-run" and "--wait" in argv and argv[-1] == str(agent.EDITION_RUN)                # in a unit of its own
+    assert "--setenv=MODE=upgrade" in argv and f"--setenv=MANIFEST={agent.EDITION_MANIFEST}" in argv
     assert agent.EDITION_MANIFEST.read_text() == text
     ran.clear()
     agent.EDITION_STAMP.unlink(missing_ok=True)                                              # moved back on site: no stamp, and the hold
-    agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text("SINCE=2026-12-05T00:00:00Z\n")
+    agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text("ID=0123456789ab\nSINCE=2026-12-05T00:00:00Z\n")
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "iiab-2026.12", "kind": "edition", "manifest": text,
-                                                                         "head": "iiab-2026.12", "head_commit": C1}})
-    assert agent.upgrade(c) == 0 and ran == [] and "editions are paused since a move back" in capsys.readouterr().out
+                                                                         "head": "iiab-2026.12", "head_commit": C1, "resume": ""}})
+    assert agent.upgrade(c) == 0 and ran == [] and "editions are paused since" in capsys.readouterr().out
     agent.EDITION_STAMP.with_name("fleet-edition.hold").unlink()
     promoted = text.replace("until=2027-06-30", "until=2028-06-30").replace("line=current", "line=long")
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "iiab-2026.12", "kind": "edition", "manifest": promoted}})
@@ -594,7 +597,7 @@ def test_a_box_further_back_is_sent_its_whole_path(scratch, fake, bench_less, mo
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["upgrade", "box-004", "--now"]) == 0
     assert "from iiab-2026.06 over iiab-2026.09, iiab-2026.12" in capsys.readouterr().out
-    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest.new")[2]
     sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
     assert (sent["from"], sent["run"]) == ("iiab-2026.06", "calibre-web kiwix")           # the roles of every edition it passes
     state.write_check({"id": "box-004", "checked_at": "2026-12-05T01:00:00+00:00", "status": "OK", "iiab_edition": "iiab-2025.01", "iiab_commit": "f" * 40,
@@ -655,7 +658,7 @@ def test_a_box_that_missed_its_own_patch_is_sent_that_patchs_roles_with_the_next
     _checked(edition="iiab-2026.09", commit="a" * 40)                              # on the edition before, without its patch
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["upgrade", "box-004", "--now"]) == 0
-    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest.new")[2]
     sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
     assert (sent["from"], sent["run"]) == ("iiab-2026.09", "kolibri kiwix")
 
@@ -723,7 +726,7 @@ def test_the_copy_for_a_box_further_back_carries_what_every_edition_on_its_path_
     _checked(edition="iiab-2026.06", commit="a" * 40)
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["upgrade", "box-004", "--now"]) == 0
-    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest.new")[2]
     sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
     assert sent["left"] == "nginx"                                               # left by iiab-2026.09, which the box passes
 
@@ -802,8 +805,9 @@ def _pause_file(agent):
 
 
 def test_a_paused_box_takes_nothing_whatever_its_line_publishes_until_its_own_pause_is_resumed(tmp_path, monkeypatch, capsys):
-    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1}
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1, "resume": ""}
     agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: moved")
     agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
     _paused(agent)
     assert agent.upgrade(AGENT_C) == 0 and ran == [] and "fleet edition resume box-004" in capsys.readouterr().out
@@ -824,12 +828,6 @@ def test_a_later_pause_is_not_lifted_by_the_word_given_for_an_earlier_one(tmp_pa
     assert agent.upgrade(AGENT_C) == 0 and ran == [] and _pause_file(agent).exists()
 
 
-def test_a_pause_without_an_id_is_resumed_by_the_word_held(tmp_path, monkeypatch):
-    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": "held"}
-    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
-    _paused(agent, "")
-    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and not _pause_file(agent).exists()
 
 
 def test_fleet_agent_resume_lifts_the_pause_on_the_box(tmp_path, monkeypatch, capsys):
@@ -859,7 +857,7 @@ def test_the_check_warns_of_a_paused_offline_box_with_the_command(scratch, fake,
     for have in ("iiab-2026.09", ""):
         raw = checks.parse_probe(_probe_with(iiab_edition=have, edition_commit="a" * 40 if have else "", edition_hold="0123456789ab")[1], [])
         found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
-        assert [x["level"] for x in found] == ["WARN"] and "paused since a move back on the box (pause 0123456789ab)" in found[0]["message"]
+        assert [x["level"] for x in found] == ["WARN"] and "paused since a way back on the box (pause 0123456789ab)" in found[0]["message"]
         assert "fleet edition resume box-004" in found[0]["message"]
 
 
@@ -883,3 +881,140 @@ def test_fleet_edition_resume_on_a_box_the_hub_reaches_removes_the_pause(scratch
     fake.hosts["school.example.test"]["run"]["rm -f /etc/iiab/fleet-edition.hold"] = (0, "resumed")
     assert cli.main(["edition", "resume", "box-004"]) == 0
     assert any(c[0] == "run_on" and "rm -f /etc/iiab/fleet-edition.hold" in c[2] for c in fake.calls)
+
+
+def test_a_pause_without_an_id_or_without_a_site_that_carries_resumes_is_lifted_on_the_box_only(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": "held"}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    _paused(agent, "")
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "pause without an ID: fleet-agent resume on the box" in capsys.readouterr().out
+    _paused(agent)
+    answer.pop("resume")                                                                     # a fleet site that predates resumes
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "carries no resume yet: fleet-agent resume on the box" in capsys.readouterr().out
+
+
+def test_the_agent_tells_a_move_under_way_from_one_that_stopped(tmp_path, monkeypatch, capsys):
+    import fcntl
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12})
+    monkeypatch.setattr(agent, "RELEASE_LOCK", tmp_path / "release.lock")
+    agent.EDITION_STAMP.with_name("fleet-edition.moving").write_text("DIRECTION=forward\n")
+    with open(tmp_path / "release.lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)                                                       # a move holds the lock
+        assert agent.upgrade(AGENT_C) == 0 and "a move is under way" in capsys.readouterr().out
+    assert agent.upgrade(AGENT_C) == 1 and "a move stopped half way" in capsys.readouterr().out
+
+
+def test_a_paused_box_the_hub_reaches_is_moved_no_further_before_its_resume(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_hold="0123456789ab")
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    sent, why = editions.plan_move(box, inv, THIS)
+    assert sent is None and "paused since a way back on it (pause 0123456789ab): fleet edition resume box-004" in why
+    raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, edition_hold="0123456789ab")[1], [])
+    found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert found[0]["level"] == "WARN" and "then fleet upgrade box-004" in found[0]["message"]
+    fake.hosts["school.example.test"]["run"]["rm -f /etc/iiab/fleet-edition.hold"] = (0, "resumed")
+    assert cli.main(["edition", "resume", "box-004"]) == 0                                    # a person has looked
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    assert box["edition_resume"] == "0123456789ab" and editions.plan_move(box, inv, THIS)[0] is not None
+    found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert [x["level"] for x in found] == ["INFO"] and "is resumed" in found[0]["message"]
+
+
+def test_fleet_edition_resume_reads_the_boxs_newest_report_and_never_names_held(scratch, fake, bench_less, monkeypatch):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
+    import fleet_tool.site as site
+    monkeypatch.setattr(site, "push", lambda inv, quiet=False: 0)
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_hold="aaaaaaaaaaaa")             # the hub's last check: an older pause
+    monkeypatch.setattr(site, "latest_report", lambda box: {"checked_at": "x", "raw": {"edition_hold": "bbbbbbbbbbbb"}})
+    assert cli.main(["edition", "resume", "box-004"]) == 0
+    assert "edition_resume: bbbbbbbbbbbb" in (scratch / "fleet.yml").read_text()
+    monkeypatch.setattr(site, "latest_report", lambda box: {"checked_at": "x", "raw": {"edition_hold": "held"}})
+    with pytest.raises(SystemExit, match="pause without an ID"):
+        cli.main(["edition", "resume", "box-004"])
+
+
+def test_the_check_on_a_paused_box_still_says_its_end_and_where_it_can_go(scratch, fake, bench_less):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
+    _edition(scratch, eid="iiab-2026.03", commit="a" * 40, extra="until=2026-09-30\n", published=True)
+    _head(scratch, current=THIS)
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.03", edition_commit="a" * 40, edition_until="2026-09-30", edition_hold="0123456789ab")[1], [])
+    msgs = [x["message"] for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert any("paused" in m for m in msgs) and any("stopped being patched on 2026-09-30" in m for m in msgs)
+    raw = checks.parse_probe(_probe_with(iiab_commit="e" * 40, edition_hold="0123456789ab")[1], [])        # on no edition, at no edition's commit
+    msgs = [x["message"] for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert any("at a commit no edition carries" in m for m in msgs)
+
+
+def test_the_rollout_says_a_paused_offline_box_waits_for_its_resume(scratch, fake, bench_less, monkeypatch, capsys):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
+    _no_sleep(monkeypatch)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=none\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="", commit=C1, edition_hold="0123456789ab")
+    cli.main(["upgrade", "box-004", "--now"])
+    assert "paused since a way back on it (pause 0123456789ab): it takes iiab-2026.12 only after fleet edition resume box-004" in capsys.readouterr().out
+
+
+def test_an_edition_retires_units_at_its_cut_and_its_patches_and_every_path_carries_them(scratch, fake, bench_less, monkeypatch):
+    _catalog_with_rows(scratch)
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    with pytest.raises(SystemExit, match="--retire takes unit names"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--retire", "old-thing.conf"])
+    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--retire", "old-thing.service"]) == 0
+    assert releases.read_manifest(THIS)["retire"] == "old-thing.service"
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=kolibri\nprevious=none\nretire=gone.timer\n", published=True)
+    _edition(scratch, eid="iiab-2026.09", commit="b" * 40, extra="run=calibre-web\nprevious=iiab-2026.06\n", published=True)
+    _set_keys = editions._set_keys
+    _set_keys(THIS, {"previous": "iiab-2026.09", "published": "2026-12-05"})
+    _head(scratch, current=THIS)
+    _checked(edition="", commit="0" * 40)
+    monkeypatch.setattr(editions, "changed_roles", lambda since, until: [])
+    box = next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004")
+    sent, how = editions.plan_move(box, config.load_inventory(), THIS)
+    keys = dict(ln.split("=", 1) for ln in Path(sent).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert keys["retire"].split() == ["gone.timer", "old-thing.service"]
+
+
+def test_the_check_says_a_checkout_moved_by_hand_since_its_last_move(scratch, fake, bench_less):
+    _edition(scratch, commit=C1, published=True)
+    _head(scratch, current=THIS)
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    raw = checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit="e" * 40)[1], [])
+    msgs = [x["message"] for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert any("has moved by hand since its last move" in m and "remove /etc/iiab/fleet-edition" in m for m in msgs)
+
+
+def test_the_agent_reads_the_moves_verdict_from_its_log_not_from_the_units_exit(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12})   # systemd-run answers 0
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-FAILED: role kiwix failed under iiab-2026.12")
+    assert agent.upgrade(AGENT_C) == 1 and len(ran) == 1
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-AHEAD: this box runs iiab-2027.03")
+    assert agent.upgrade(AGENT_C) == 0 and "this box is past it" in capsys.readouterr().out
+
+
+def test_a_long_line_jump_carries_the_units_retired_by_the_editions_it_passes_over(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra=f"line=long\nprevious=none\npatch.1={'b' * 40} 2026-07-01 security x\n", published=True)
+    _edition(scratch, eid="iiab-2027.03", commit=C1, published=True,
+             extra="line=long\nprevious=iiab-2026.12\nprevious.long=iiab-2026.06\nrun.long=kiwix\nretire.long=gone.timer\n")
+    _head(scratch, long="iiab-2027.03")
+    cli.main(["edition", "follow", "box-004", "long"])
+    _checked(edition="iiab-2026.06", commit="a" * 40)                                      # behind its own patch: sent a copy
+    monkeypatch.setattr(editions, "changed_roles", lambda since, until: [])
+    inv = config.load_inventory()
+    sent, how = editions.plan_move(next(b for b in inv["boxes"] if b["id"] == "box-004"), inv, "iiab-2027.03")
+    keys = dict(ln.split("=", 1) for ln in Path(sent).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert "gone.timer" in keys["retire"].split()

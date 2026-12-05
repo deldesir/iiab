@@ -537,19 +537,26 @@ never holds a run started at a console. It prints the roles and files that chang
 commit, for the record. A role that fails sends the box back to the commit it started from, with
 those roles run again, and says so.
 
-A move never leaves off a service that was enabled and running when it started. A role run on its
+A move never leaves off a unit (a service, a socket, a timer) that was enabled and running when it
+started (a socket or a timer: active), nor disabled one that was enabled. A role run on its
 own is not the full install: the distribution turns some services on by a fact another role sets
 while it installs, written down nowhere (`mysql_enabled` is set by the install of matomo, mediawiki,
 nextcloud, wordpress, pbx or forgejo, and `postgresql_enabled` by moodle's), so `runrole mysql` alone
-stops and disables MariaDB on a box whose matomo needs it, at any commit. The move records the
-services that were enabled and running before its first role (in `.moving`, so a rollback that
-finishes a stopped move knows them too, and in the move's history slot) and, after each list of
-roles, forward or back, and after a role that fails, turns back on any its roles turned off, saying
-so. Every one is tried; those that will not start fail the move like a role that fails. A plain
-rollback keeps on the services that were on both before the move it undoes and when it begins, so a
-service that move turned on is left as the older roles leave it. A unit started by a timer or by
+stops and disables MariaDB on a box whose matomo needs it, at any commit. The move records the units
+that were enabled and running, and those enabled but not running (a service that had failed, or was
+stopped by hand), before its first role (in `.moving`, so a rollback that finishes a stopped move
+knows them too, and in the move's history slot) and, after each list of roles, forward or back, and
+after a role that fails, turns back on any its roles turned off and enables again any they disabled
+(without starting one that was not running), saying so. Every one is tried; those that will not
+start fail the move like a role that fails. An `X_enabled = True` line of `/etc/iiab/iiab.ini` that
+the roles turned to `False` is put back too, unless `local_vars.yml` sets that option to False. A
+plain rollback keeps on the units that were on both before the move it undoes and when it begins,
+so a unit that move turned on is left as the older roles leave it. A unit started by a timer or by
 `systemd-run` is not enabled and is left as it is; a unit's name reaches `systemctl` only after
-`--`. An edition that retires a service is installed again at its tag.
+`--`. An edition that retires a unit names it (`fleet edition cut … --retire UNIT`, or on a patch):
+a move leaves it as its roles leave it, `iiab.ini` stays as the roles wrote it, every path through
+that edition carries the name (the hub's copies, the long line's jump), and a rollback of that move
+turns it back on if it was on before.
 
 The hub plans each box's move from its last check, which reports the edition the box runs and the
 commit its checkout stands at: a box on the edition before is sent the manifest; a box further back
@@ -614,14 +621,28 @@ where the box stands (its edition and commit, or on no edition its checkout's co
 answers the edition right after it on the recorded path to its line's head (its own edition's newest
 patch first; for a box on no edition standing at an edition's tag or patch, that edition), the same
 walk as the hub's, and names the head. A way back that ends (`fleet rollback`, or `MODE=rollback` on
-the box, including the one that finishes a move stopped half way) leaves
-`/etc/iiab/fleet-edition.hold`, a pause with its own ID, and a move forward that ends removes it. A
-paused box takes no edition by its agent, whatever its line publishes, until a person resumes it:
-`fleet edition resume ID` on the hub reads the pause's ID from the box's last report and sends it
-through the fleet site (a word given for one pause never lifts a later one), or `fleet-agent resume`
-on the box. Only a person knows why a box was moved back; a security patch waits while it is paused.
-The check warns of a paused box, with the command, every night until it is resumed. A box with a
-move stopped half way takes nothing until the rollback that finishes it.
+the box, including the one that finishes a move stopped half way), and a move that fails and returns
+the box to where it started, leave `/etc/iiab/fleet-edition.hold`: a pause with its own ID (and why),
+which a move forward that ends removes. If the pause cannot be written, the record of the move stays,
+so the box takes nothing until the way back is run again. A paused box takes no edition by its agent,
+whatever its line publishes, and the hub moves it no further (on every box, the ones it reaches
+included), until a person resumes it: `fleet edition resume ID` reads the pause's ID from the box's
+newest report (an offline box's, through the fleet site; the hub's last check otherwise), keeps it in
+the inventory and sends it through the fleet site, and on a box the hub reaches removes the file; a
+word given for one pause never lifts a later one. `fleet-agent resume` on the box lifts it too, and is
+the only way to lift a pause without an ID, or one on a box whose fleet site predates resumes (the
+fleet site is updated before the agents). Only a person knows why a box was moved back; a security
+patch waits while it is paused. The check warns of a paused box, with the command, every night until
+it is resumed, says when the resume is given, and still says when its edition stopped being patched.
+A box with a move stopped half way takes nothing until the rollback that finishes it; a move under
+way is told apart from one that stopped by the release lock it holds. The agent runs a move in a unit
+of its own (`systemd-run`), as the hub does, so the limit on the agent's own unit never stops a move
+half way, and reads the move's verdict from its log. The hub and `deploy-agent` copy the box's scripts
+and manifest under a new name and rename them in place, so a run reading the old ones keeps them. A
+check that finds the checkout moved by hand since the box's last move (the stamp's commit is not the
+checkout's) says so: the next edition moves it from there, or finds it past; a box installed again
+over a kept `/etc/iiab` has its stamp files removed on the box, and then takes editions as a box on
+no edition.
 
 ### The distribution's administration console, on request
 

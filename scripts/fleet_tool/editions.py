@@ -199,6 +199,21 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
         print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
 
 
+def _units(names) -> list[str]:
+    """--retire: unit names (a service, a socket, a timer), never an option."""
+    units = list(dict.fromkeys(names or []))
+    bad = [u for u in units if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9@._:-]*\.(service|socket|timer)", u)]
+    if bad:
+        sys.exit(f"fleet: --retire takes unit names (a .service, .socket or .timer): {', '.join(bad)}")
+    return units
+
+
+def path_retired(path: list[str]) -> list[str]:
+    """The units every edition on a path retires, and on a long-line edition those of the current
+    editions its jump passes over (retire.long): one list whichever line, a unit retired is retired."""
+    return list(dict.fromkeys(u for e in reversed(path) for k in ("retire", "retire.long") for u in (maybe_edition(e).get(k) or "").split()))
+
+
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
     """The editions a box on `have` (or on none) passes through to reach `eid`, along the chain each
     edition records (previous=, previous.long= for the long line's jump), and the roles they name;
@@ -235,14 +250,17 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     return [], list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
 
 
-def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
+def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None, retire: list[str] | None = None) -> Path:
     """A copy of the edition's manifest for one box: the edition it must stand on (from=) and the roles
     of its whole path, so that one move carries it as far as the steps would."""
     from .config import STATE
-    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left="))]
+    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left=", "retire="))]
     if left is None:
         left = (maybe_edition(eid).get("left") or "").split()
-    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}"]
+    if retire is None:
+        retire = (maybe_edition(eid).get("retire") or "").split()
+    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}",
+              f"retire={' '.join(dict.fromkeys(retire))}"]
     p = STATE / f"edition-{box['id']}-{eid}.manifest"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n")
@@ -265,6 +283,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         return None, f"not checked since editions came (fleet check {box['id']} first)"
     if c.get("edition_moving"):                   # its stamp may already name the edition it was going to
         return None, f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started"
+    if paused(box, c):
+        return None, f"paused since a way back on it (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
     hm = maybe_edition(have) if have else {}
     behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
     if have and (have == eid or ((have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))) and not behind_its_own)):
@@ -286,7 +306,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         loose = [r for r in (changed or []) if r not in set(run) | set(again) | set(left)] if changed is not None else ["(unreadable)"]
         if loose:
             return None, f"its jump from {commit[:10]} reaches roles no edition on its path names ({', '.join(loose)}): it is installed again at the edition's tag"
-    return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
+    retire = path_retired(path) + ((hm.get("retire") or "").split() if behind_its_own else [])
+    return copy_for(box, eid, have, run, again, left, retire), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
 def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None) -> str:
@@ -298,17 +319,21 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
         sys.exit(f"fleet: {EDITION_SCRIPT} missing")
     env = [f"--setenv=MODE={mode}"]
     try:
-        scp_to(box, EDITION_SCRIPT, "/root/edition-run.sh")
-        scp_to(box, EDITION_REACH, "/root/edition-reach.py")
+        # under new names, renamed in place as the run starts: a run reading the old ones keeps them
+        scp_to(box, EDITION_SCRIPT, "/root/edition-run.sh.new")
+        scp_to(box, EDITION_REACH, "/root/edition-reach.py.new")
+        swap = ["/root/edition-run.sh", "/root/edition-reach.py"]
         if eid:
-            scp_to(box, manifest or manifest_path(eid), "/root/edition.manifest", "0644")
+            scp_to(box, manifest or manifest_path(eid), "/root/edition.manifest.new", "0644")
             env.append("--setenv=MANIFEST=/root/edition.manifest")
+            swap.append("/root/edition.manifest")
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"   could not copy the edition's run to the box ({e.__class__.__name__}); nothing was started there")
         return "failed"
     unit = f"edition-run-{int(time.time())}"
     log, start = box_log(box, "edition-run")
-    rc, out = run_on(box, f"systemd-run --unit={unit} --collect --setenv=HOME=/root {' '.join(env)} /bin/bash /root/edition-run.sh")
+    moves = " && ".join(f"mv -f {p}.new {p}" for p in swap)
+    rc, out = run_on(box, f"{moves} && systemd-run --unit={unit} --collect --setenv=HOME=/root {' '.join(env)} /bin/bash /root/edition-run.sh")
     if rc != 0:
         print(f"   could not start the edition's run: {out}")
         return "failed"
@@ -412,6 +437,7 @@ def cut(a, inv):
     left = set(getattr(a, "leave", None) or [])
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*run_also, *left]):
         sys.exit("fleet: --run and --leave take role names")
+    retire = _units(getattr(a, "retire", None))
     if [r for r in reinstall if re.match(r"\d-", r)]:
         sys.exit("fleet: a stage is run, never installed again: name it in --run")
     known = {row["role"] for row in rows.values()}
@@ -436,7 +462,7 @@ def cut(a, inv):
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
              f"release={eid}", "kind=edition", f"line={line}", f"captured={stamp}", f"cut_from={box['id']}", f"commit={kv['commit']}",
              f"base={kv['base']}", f"revision={kv.get('revision', '')}", f"os={kv['os']}", f"until={until}", f"reinstall={' '.join(reinstall)}",
-             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}"]
+             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}", f"retire={' '.join(retire)}"]
     if a.notes:
         lines.append(f"notes={a.notes}")
     for sid, row in sorted(rows.items()):
@@ -514,6 +540,7 @@ def patch(a, inv):
         left = set(getattr(a, "leave", None) or [])
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*add_run, *add_again, *left]):
             sys.exit("fleet: --run, --reinstall and --leave take role names")
+        retire = _units(getattr(a, "retire", None))
         if [r for r in add_again if re.match(r"\d-", r)]:
             sys.exit("fleet: a stage is run, never installed again: name it in --run")
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
@@ -525,6 +552,10 @@ def patch(a, inv):
             values["reinstall"] = " ".join(dict.fromkeys((m.get("reinstall") or "").split() + add_again))
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
+        if retire:
+            values["retire"] = " ".join(dict.fromkeys((m.get("retire") or "").split() + retire))
+            if "run.long" in m:
+                values["retire.long"] = " ".join(dict.fromkeys((m.get("retire.long") or "").split() + retire))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
             values["run.long"] = " ".join(dict.fromkeys((m.get("run.long") or "").split() + add_run))
             values["reinstall.long"] = " ".join(dict.fromkeys((m.get("reinstall.long") or "").split() + add_again))
@@ -610,7 +641,9 @@ def rehearse(a, inv):
         sent = copy_for(box, a.id, prev, (m.get("run") or "").split(), (m.get("reinstall") or "").split())
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
         _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
-        sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
+        in_range = [p.stem for p in sorted(RELEASES.glob("iiab-*.manifest")) if (e := maybe_edition(p.stem)) and (e.get("published") or p.stem == a.id)
+                    and (not prev or p.stem > prev) and p.stem <= a.id]
+        sent = copy_for(box, a.id, prev, run_long, again_long, left_long, path_retired(list(reversed(in_range))))
     before = _data_listing(box, catalog)
     record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
@@ -746,17 +779,18 @@ def promote(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
-    run_long, again_long, left_long = [], [], set()
+    run_long, again_long, left_long, retire_long = [], [], set(), []
     for p in sorted(RELEASES.glob("iiab-*.manifest")):
         e = maybe_edition(p.stem)
         if e and e.get("published") and (not prev or p.stem > prev) and p.stem <= a.id:
             run_long += (e.get("run") or "").split()
             again_long += (e.get("reinstall") or "").split()
             left_long |= set((e.get("left") or "").split())
+            retire_long += (e.get("retire") or "").split()
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
     _set_keys(a.id, {"line": "long", "until": until, "promoted": _today().isoformat(), "previous.long": prev or "none",
                      "run.long": " ".join(dict.fromkeys(run_long)), "reinstall.long": " ".join(dict.fromkeys(again_long)),
-                     "left.long": " ".join(sorted(left_long))})
+                     "left.long": " ".join(sorted(left_long)), "retire.long": " ".join(dict.fromkeys(retire_long))})
     h["long"] = a.id
     save_inventory(inv)
     log_action(f"edition promote {a.id} until={until}")
@@ -784,16 +818,25 @@ def resume(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
     if is_frappe(box):
         sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition")
-    if box["mode"] != "push":
-        rc, out = run_on(box, "rm -f /etc/iiab/fleet-edition.hold && echo resumed")
-        log_action(f"edition resume {box['id']} rc={rc}")
-        print(f"{label(box)}: the hub moves it itself (fleet upgrade {box['id']}); " + ("its pause is removed" if rc == 0 else f"the pause could not be removed: {out[-200:]}"))
-        return 0 if rc == 0 else 1
     from .state import latest_check
-    pause = (latest_check(box["id"]) or {}).get("edition_hold") or ""
+    if box["mode"] != "push":
+        pause = pause_of(latest_check(box["id"]) or {})
+        rc, out = run_on(box, "rm -f /etc/iiab/fleet-edition.hold && echo resumed")
+        if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", pause):
+            box["edition_resume"] = pause         # its last check still reports it until the next one
+            save_inventory(inv)
+        log_action(f"edition resume {box['id']} rc={rc}")
+        print(f"{label(box)}: " + (f"its pause is removed; fleet upgrade {box['id']} moves it" if rc == 0 else f"the pause could not be removed: {out[-200:]}"))
+        return 0 if rc == 0 else 1
+    from .site import latest_report
+    rep = latest_report(box)                      # the box's own newest report first: a later pause has a new ID
+    raw = (rep or {}).get("raw") if isinstance(rep, dict) and not rep.get("error") and rep.get("raw") else (latest_check(box["id"]) or {})
+    pause = str((raw or {}).get("edition_hold") or "")
     if not pause:
         sys.exit(f"fleet: {label(box)} reports no pause in its last report (fleet check {box['id']} once it has reported again)")
-    if not re.fullmatch(r"[0-9a-f]{12}|held", pause):
+    if pause == "held":
+        sys.exit(f"fleet: {label(box)} has a pause without an ID, which no word from the hub can name: fleet-agent resume on the box lifts it")
+    if not re.fullmatch(r"[0-9a-f]{12}", pause):
         sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
     box["edition_resume"] = pause
     save_inventory(inv)
@@ -833,6 +876,40 @@ def rollback_edition(a, inv, box: dict) -> int:
     return 0 if ok else 1
 
 
+def pause_of(raw: dict) -> str:
+    """The pause a box reports (its ID; "held" for one without), or ""."""
+    p = str(raw.get("edition_hold") or "")
+    return p if re.fullmatch(r"[0-9a-f]{12}|held", p) else ("held" if p else "")
+
+
+def paused(box: dict, raw: dict) -> bool:
+    """Paused, and not resumed by name since: a resume names the pause's own ID."""
+    p = pause_of(raw)
+    return bool(p) and (p == "held" or box.get("edition_resume") != p)
+
+
+def edition_commits() -> set[str]:
+    """Every commit an edition was cut at or patched to: where a box on no edition can take one."""
+    out = set()
+    for p in RELEASES.glob("iiab-*.manifest"):
+        m = maybe_edition(p.stem)
+        if m:
+            out |= {m.get("commit") or ""} | {c for _, c, *_ in patches(m)}
+    return {c for c in out if re.fullmatch(r"[0-9a-f]{40}", c)}
+
+
+STALE_FIX = "if it was installed again over a kept /etc/iiab, remove /etc/iiab/fleet-edition, /etc/iiab/fleet-edition.history and /etc/iiab/fleet-edition.hold on the box: it then takes editions as a box on no edition"
+
+
+def stale_stamp(raw: dict) -> bool:
+    """The stamp's commit and the checkout's differ while no move is under way: the checkout was moved by
+    hand since its last move (kept by hand further on master, which the next edition moves from; or a box
+    installed again over a kept /etc/iiab, whose stamp then no longer says where it stands)."""
+    stamped, here = raw.get("edition_commit") or "", raw.get("iiab_commit") or ""
+    return (not raw.get("edition_moving") and bool(raw.get("iiab_edition")) and re.fullmatch(r"[0-9a-f]{40}", stamped) is not None
+            and re.fullmatch(r"[0-9a-f]{40}", here) is not None and stamped != here)
+
+
 def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     """The check's reading of a box without a bench: the edition it runs (its stamp, read by the
     probe), whether that edition is still patched (the hub's manifest first: a promotion moves the
@@ -849,10 +926,28 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
         f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
-    if raw.get("edition_hold") and box["mode"] == "push":
-        pause = raw["edition_hold"] if re.fullmatch(r"[0-9a-f]{12}|held", raw["edition_hold"]) else "held"
-        f("WARN", "edition", f"its editions are paused since a move back on the box (pause {pause}), on {have or 'no edition'}:"
-                             f" fleet edition resume {box['id']} lets its agent move it again")
+    if stale_stamp(raw):                          # said, and the reading goes on: the next edition moves the box from where it stands
+        f("INFO", "edition", f"its checkout ({raw['iiab_commit'][:7]}) has moved by hand since its last move ({have} at {raw['edition_commit'][:7]}):"
+                             f" the next edition moves it from there, or finds it past; {STALE_FIX}")
+    p = pause_of(raw)
+    if p:
+        if p == "held":
+            how = "a pause without an ID: fleet-agent resume on the box lifts it"
+        elif box.get("edition_resume") == p:
+            how = None
+        elif not have and str(raw.get("iiab_commit") or "") not in edition_commits():
+            how = (f"fleet edition resume {box['id']} lifts it; it stands on no edition, at a commit no edition carries, so it then takes one from the"
+                   " hub when the hub reaches it (fleet upgrade), or once installed again at an edition's tag")
+        else:
+            how = f"fleet edition resume {box['id']} lifts it, once a person has looked" + ("" if box["mode"] == "push" else f", then fleet upgrade {box['id']}")
+        if how:
+            f("WARN", "edition", f"its editions are paused since a way back on the box (pause {p}), on {have or 'no edition'}: {how}")
+        else:
+            f("INFO", "edition", f"its pause ({p}) is resumed: " + ("its agent moves it at its next run, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"))
+        m = maybe_edition(have) if have else {}
+        until = m.get("until") or raw.get("edition_until") or ""
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", until) and today > dt.date.fromisoformat(until):
+            f("WARN", "edition", f"edition {have} stopped being patched on {until}")
         return
     move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
     if not have:

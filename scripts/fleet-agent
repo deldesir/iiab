@@ -524,6 +524,7 @@ EDITION_STAMP = Path(os.environ.get("FLEET_EDITION_STAMP", "/etc/iiab/fleet-edit
 EDITION_RUN = Path(os.environ.get("FLEET_EDITION_RUN", "/root/edition-run.sh"))                # copied by fleet deploy-agent
 EDITION_MANIFEST = Path(os.environ.get("FLEET_EDITION_MANIFEST", "/root/edition.manifest"))
 IIAB_CHECKOUT = Path(os.environ.get("FLEET_IIAB_CHECKOUT", "/opt/iiab/iiab"))                   # where a box on no edition stands
+RELEASE_LOCK = Path(os.environ.get("FLEET_RELEASE_LOCK", "/run/lock/bench-release.lock"))          # held by a move under way
 
 
 def edition_target(text: str) -> str:
@@ -547,6 +548,9 @@ def upgrade_edition(c: dict, res: dict) -> int:
         print("no edition for this box on the hub (none published on its line, or the fleet site predates editions)")
         return 0
     if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
+        if move_under_way():
+            print(f"edition {eid} pending: a move is under way on this box")
+            return 0
         print(f"edition {eid} pending: a move stopped half way on this box (fleet rollback, or MODE=rollback bash {EDITION_RUN}, finishes it)")
         return 1
     want = {"EDITION": eid, "COMMIT": edition_target(text), "UNTIL": "", "LINE": ""}
@@ -566,10 +570,16 @@ def upgrade_edition(c: dict, res: dict) -> int:
     hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
     if hold.exists():
         kept = dict(line.partition("=")[::2] for line in hold.read_text().splitlines() if "=" in line)
-        pause = kept.get("ID", "") if re.fullmatch(r"[0-9a-f]{12}", kept.get("ID", "")) else "held"
-        if res.get("resume") != pause:
-            print(f"edition {eid} not taken: this box's editions are paused since a move back ({kept.get('SINCE', '')}, pause {pause}):"
-                  f" fleet edition resume {c.get('FLEET_BOX_ID') or '<id>'} on the hub, or fleet-agent resume on the box")
+        pause = kept.get("ID", "") if re.fullmatch(r"[0-9a-f]{12}", kept.get("ID", "")) else ""
+        why = f"this box's editions are paused since {kept.get('SINCE', '') or 'a way back'}" + (f" ({kept['WHY']})" if kept.get("WHY") else "")
+        if not pause:                                  # a pause no hub can name: lifted on the box only
+            print(f"edition {eid} not taken: {why}, by a pause without an ID: fleet-agent resume on the box lifts it")
+            return 0
+        if "resume" not in res:                        # a fleet site that predates resumes carries no word
+            print(f"edition {eid} not taken: {why} (pause {pause}); this fleet site carries no resume yet: fleet-agent resume on the box")
+            return 0
+        if str(res.get("resume") or "") != pause:
+            print(f"edition {eid} not taken: {why} (pause {pause}): fleet edition resume {c.get('FLEET_BOX_ID') or '<id>'} on the hub, or fleet-agent resume on the box")
             return 0
         print(f"resumed from the hub (pause {pause}): it moves again, a step at a time")
         hold.unlink(missing_ok=True)
@@ -587,15 +597,32 @@ def upgrade_edition(c: dict, res: dict) -> int:
         return 1
     EDITION_MANIFEST.write_text(text)
     log = EDITION_RUN.parent / f"edition-run-{dt.date.today():%Y-%m-%d}.log"
-    rc = subprocess.run(["bash", str(EDITION_RUN)],
-                        env={**os.environ, "HOME": "/root", "MODE": "upgrade", "MANIFEST": str(EDITION_MANIFEST), "LOG": str(log)}).returncode
+    # in a unit of its own, as the hub runs it: the agent's own unit has a time limit, and a move that
+    # outlives it goes on to its end (the agent is the one stopped); the verdict is the log's last line
+    unit = f"fleet-edition-agent-{dt.datetime.now():%Y%m%d%H%M%S}"
+    rc = subprocess.run(["systemd-run", "--wait", "--quiet", "--collect", f"--unit={unit}", "--setenv=HOME=/root", "--setenv=MODE=upgrade",
+                         f"--setenv=MANIFEST={EDITION_MANIFEST}", f"--setenv=LOG={log}", "/bin/bash", str(EDITION_RUN)]).returncode
     tail = sh(f"tail -n 1 {log}")
     print(f"edition {eid}: rc={rc} {tail}")
-    if rc == 3 and tail.startswith("EDITION-AHEAD"):
+    if tail.startswith("EDITION-AHEAD"):
         print(f"edition {eid}: this box is past it; nothing to do")
         return 0
     report(c)
-    return 0 if rc == 0 else 1
+    return 0 if tail.startswith("EDITION-OK") else 1
+
+
+def move_under_way() -> bool:
+    """A move holds the release lock while it runs: free, a .moving left behind is a move that stopped."""
+    import fcntl
+    try:
+        with open(RELEASE_LOCK, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
 
 
 def resume_editions() -> int:

@@ -18,7 +18,8 @@ for k, v in {"FLEET_INVENTORY": "fleet.yml", "FLEET_RELEASES": "releases", "FLEE
              "FLEET_LEASE_PUB": "agent/fleet-lease.pub", "FLEET_LEASE_CODE": "agent/fleet-lease.code", "FLEET_LEASE_NGINX": "agent/nginx/fleet-lease.conf",
              "FLEET_LEASE_NGINX_IIAB": "agent/nginx/conf.d/fleet-lease.conf", "FLEET_NGINX_SERVER_CONF": "agent/nginx/server.conf",
              "FLEET_IIAB_ENV": "agent/iiab.env", "FLEET_BOX_BACKUPS": "agent/backups", "FLEET_EDITION_STAMP": "agent/fleet-edition",
-             "FLEET_EDITION_RUN": "agent/root/edition-run.sh", "FLEET_EDITION_MANIFEST": "agent/root/edition.manifest"}.items():
+             "FLEET_EDITION_RUN": "agent/root/edition-run.sh", "FLEET_EDITION_MANIFEST": "agent/root/edition.manifest",
+             "FLEET_RELEASE_LOCK": "agent/release.lock", "FLEET_IIAB_CHECKOUT": "agent/iiab"}.items():
     os.environ[k] = str(_SCRATCH / v)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

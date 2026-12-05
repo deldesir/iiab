@@ -117,7 +117,13 @@ def cmd_upgrade(a, inv):
             print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
             continue
         if b["mode"] == "push":
-            print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
+            from .editions import pause_of, paused
+            from .state import latest_check
+            last = latest_check(b["id"]) or {}
+            if eid and paused(b, last):
+                print(f"== {b['id']}: offline box, paused since a way back on it (pause {pause_of(last)}): it takes {eid} only after fleet edition resume {b['id']}")
+            else:
+                print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
             continue
         if b["status"] in ("suspended", "offboarded") and not a.now:
             print(f"== {b['id']}: skipped ({b['status']})")

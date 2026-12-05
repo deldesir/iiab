@@ -34,16 +34,18 @@ d="@UNITS@"
 echo "$*" >> "$d.calls"
 u="${@: -1}"                                   # the unit: the last word, after any -- or --now
 case "$1" in
-  list-unit-files) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw enabled "$f" && echo "$(basename "$f") enabled enabled"; done; exit 0 ;;
-  list-units) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw running "$f" && echo "$(basename "$f") loaded active running x"; done; exit 0 ;;
+  list-unit-files) for f in "$d"/*.service "$d"/*.socket "$d"/*.timer; do [ -e "$f" ] || continue; grep -qw enabled "$f" && echo "$(basename "$f") enabled enabled"; done; exit 0 ;;
+  list-units) for f in "$d"/*.service "$d"/*.socket "$d"/*.timer; do [ -e "$f" ] || continue; grep -qw running "$f" && echo "$(basename "$f") loaded active running x"; done; exit 0 ;;
   cat) [ -e "$d/$u" ] ;;
   is-enabled) grep -qw enabled "$d/$u" 2>/dev/null ;;
   is-active) grep -qw running "$d/$u" 2>/dev/null ;;
-  enable) for n in $NOSTART; do [ "$n" = "$u" ] && exit 1; done; [ -e "$d/$u" ] && echo "enabled running" > "$d/$u" ;;
+  enable) for n in $NOSTART; do [ "$n" = "$u" ] && exit 1; done; [ -e "$d/$u" ] || exit 1
+          if [[ " $* " == *" --now "* ]]; then echo "enabled running" > "$d/$u"; else sed -i 's/^disabled/enabled/' "$d/$u"; fi ;;
   *) exit 0 ;;
 esac
 """
 OFF_LINES = """for o in $OFF_ROLES; do [ "${o%%:*}" = "$1" ] && echo "disabled stopped" > "@UNITS@/${o#*:}"; done
+for o in $INI_OFF; do [ "${o%%:*}" = "$1" ] && sed -i "s/^${o#*:} = True$/${o#*:} = False/" "@ETC@/iiab.ini"; done
 for o in $ON_AT; do [ "${o%%:*}" = "$1@$(git rev-parse --short HEAD)" ] && echo "enabled running" > "@UNITS@/${o#*:}"; done
 for o in $OFF_AT; do [ "${o%%:*}" = "$1@$(git rev-parse --short HEAD)" ] && echo "disabled stopped" > "@UNITS@/${o#*:}"; done
 for k in $KILL_AT; do if [ "$k" = "$1" ]; then exec 9>&-; p=$PPID; [ "$(ps -o comm= -p "$p" | tr -d ' ')" = setsid ] && p=$(ps -o ppid= -p "$p" | tr -d ' '); kill -9 "$p"; fi; done
@@ -84,7 +86,7 @@ class Lab:
         sc = tmp / "systemctl"
         sc.write_text(SYSTEMCTL_FAKE.replace("@UNITS@", str(self.units)))
         sc.chmod(0o755)
-        rr.write_text(rr.read_text().replace("exit 0\n", "") + OFF_LINES.replace("@UNITS@", str(self.units)) + "exit 0\n")
+        rr.write_text(rr.read_text().replace("exit 0\n", "") + OFF_LINES.replace("@UNITS@", str(self.units)).replace("@ETC@", str(tmp / "etc")) + "exit 0\n")
         self.stamp = self.etc / "fleet-edition"
         self.log = tmp / "edition-run.log"
 
@@ -107,7 +109,8 @@ class Lab:
     def run(self, mode, manifest=None, **env):
         e = {**os.environ, "MODE": mode, "CHECKOUT": str(self.box), "STAMP": str(self.stamp), "IIAB_ENV": str(self.etc / "iiab.env"),
              "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.tmp / "runrole"), "LOG": str(self.log),
-             "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.tmp / "systemctl"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
+             "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.tmp / "systemctl"),
+             "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
              "GIT_CONFIG_VALUE_0": "false", **env}
         if manifest:
             e["MANIFEST"] = str(manifest)
@@ -149,7 +152,7 @@ def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box
     assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
     s = lab.stamped()
     assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"]) == ("iiab-2026.12", "current", "2027-06-30", lab.c1)
-    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": ""}]   # where it was, and what the move ran
+    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": "", "ENABLED": "", "RETIRED": ""}]   # where it was, and what the move ran
     assert not Path(str(lab.stamp) + ".moving").exists()
 
 
@@ -519,7 +522,7 @@ def test_a_rollback_started_at_a_console_never_waits_on_the_keyboard(lab):
     assert lab.run("upgrade", lab.manifest())[0] == 0
     e = {**os.environ, "MODE": "rollback", "CHECKOUT": str(lab.box), "STAMP": str(lab.stamp), "IIAB_ENV": str(lab.etc / "iiab.env"),
          "IIAB_STATE": str(lab.etc / "iiab_state.yml"), "RUNROLE": str(lab.tmp / "runrole"), "LOG": str(lab.log), "LOCK": str(lab.tmp / "release.lock"),
-         "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(lab.tmp / "systemctl")}
+         "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(lab.tmp / "systemctl"), "IIAB_INI": str(lab.etc / "iiab.ini"), "LOCAL_VARS": str(lab.etc / "local_vars.yml")}
     proc = subprocess.Popen(["bash", str(SCRIPT)], env=e, stdin=subprocess.PIPE)            # stdin left open, as a terminal's is
     try:
         assert proc.wait(timeout=60) == 0
@@ -689,3 +692,61 @@ def test_a_way_back_that_ends_leaves_a_hold_and_a_move_forward_removes_it(lab):
     assert said() == "edition_hold=held"
     hold.unlink()
     assert said() == "edition_hold="
+
+
+
+def _ini(lab, text):
+    (lab.etc / "iiab.ini").write_text(text)
+
+
+def test_a_socket_or_timer_on_and_a_unit_enabled_but_not_running_are_kept(lab):
+    _units(lab, **{"kiwix.socket": "enabled running", "backup.timer": "enabled running", "mariadb.service": "enabled stopped"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:kiwix.socket kiwix:backup.timer kiwix:mariadb.service")
+    assert rc == 0, log
+    assert _unit(lab, "kiwix.socket") == "enabled running" and _unit(lab, "backup.timer") == "enabled running"
+    assert _unit(lab, "mariadb.service") == "enabled stopped"                          # enabled again, never started
+    assert "unit kiwix.socket, on when the move started" in log and "enabled again, not started" in log
+
+
+def test_a_unit_an_edition_retires_is_left_off_and_comes_back_with_the_way_back(lab):
+    _units(lab, **{"old-thing.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="retire=old-thing.service\n"), OFF_ROLES="kiwix:old-thing.service")
+    assert rc == 0 and _unit(lab, "old-thing.service") == "disabled stopped", log
+    assert lab.history()[-1]["RETIRED"] == "old-thing.service"
+    rc, verdict, log = lab.run("rollback", OFF_ROLES="kiwix:old-thing.service")
+    assert rc == 0 and _unit(lab, "old-thing.service") == "enabled running", log      # on before the move it undoes
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="retire=--now.service\n"))
+    assert rc == 1 and "not a unit's name" in verdict
+
+
+def test_an_enabled_line_of_iiab_ini_the_roles_turned_off_is_put_back(lab):
+    _ini(lab, "[mysql]\nmysql_enabled = True\n[kiwix]\nkiwix_enabled = True\n")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), INI_OFF="kiwix:mysql_enabled")
+    assert rc == 0 and "mysql_enabled = True" in (lab.etc / "iiab.ini").read_text() and "put back" in log, log
+    assert lab.run("rollback", INI_OFF="kiwix:mysql_enabled")[0] == 0 and "mysql_enabled = True" in (lab.etc / "iiab.ini").read_text()
+    (lab.etc / "local_vars.yml").write_text("mysql_enabled: False\n")                     # said False on purpose: left
+    assert lab.run("upgrade", lab.manifest(), INI_OFF="kiwix:mysql_enabled")[0] == 0
+    assert "mysql_enabled = False" in (lab.etc / "iiab.ini").read_text()
+
+
+def test_iiab_ini_is_left_as_the_roles_wrote_it_when_the_edition_retires_a_unit(lab):
+    _ini(lab, "mysql_enabled = True\n")
+    assert lab.run("upgrade", lab.manifest(extra="retire=mariadb.service\n"), INI_OFF="kiwix:mysql_enabled")[0] == 0
+    assert "mysql_enabled = False" in (lab.etc / "iiab.ini").read_text()
+
+
+def test_a_move_that_fails_and_returns_the_box_pauses_it(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), FAIL_ROLES=f"kiwix@{lab.c1[:7]}")
+    assert rc == 1 and verdict.endswith("and paused"), log
+    hold = dict(line.split("=", 1) for line in Path(str(lab.stamp) + ".hold").read_text().splitlines())
+    assert re.fullmatch(r"[0-9a-f]{12}", hold["ID"]) and hold["WHY"] == "role kiwix failed under iiab-2026.12"
+
+
+def test_a_way_back_whose_pause_cannot_be_written_keeps_the_record_of_the_move(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    Path(str(lab.stamp) + ".hold.new").mkdir()                                         # the pause cannot be written
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 1 and "its pause could not be written" in verdict
+    assert Path(str(lab.stamp) + ".moving").exists() and lab.head() == (lab.c0, "master")   # back, and the box takes nothing
+    Path(str(lab.stamp) + ".hold.new").rmdir()
+    assert lab.run("rollback")[0] == 0 and Path(str(lab.stamp) + ".hold").exists() and not Path(str(lab.stamp) + ".moving").exists()
