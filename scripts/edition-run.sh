@@ -33,6 +33,7 @@ IIAB_ENV=${IIAB_ENV:-/etc/iiab/iiab.env}
 IIAB_STATE=${IIAB_STATE:-/etc/iiab/iiab_state.yml}
 RUNROLE=${RUNROLE:-./runrole}                 # the distribution's own; it runs from the top of the checkout
 REACH=${REACH:-$(dirname "$(readlink -f "$0")")/edition-reach.py}   # what a move reaches: the same reading as the hub's
+REACH_PYTHONS=${REACH_PYTHONS:-python3 /usr/local/ansible/bin/python3 /usr/local/ansible/bin/python}   # the first with PyYAML reads it
 ROOT_FLOOR_GB=${ROOT_FLOOR_GB:-2}             # what a role run needs on / at the least
 LOG=${LOG:-/root/edition-run-$(date +%F).log}
 LOCK=${LOCK:-/run/lock/bench-release.lock}    # the release lock: a reboot from the hub waits for it
@@ -41,7 +42,7 @@ exec >>"$LOG" 2>&1   # plain append, as bench-upgrade.sh: a tee would lose the l
 
 fail() { echo "EDITION-FAILED: $*"; exit 1; }
 # one key of a key=value file, read literally (a key may hold a path with dots in it)
-sval() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$2" 2>/dev/null; }
+sval() { [ -n "$2" ] || return 0; awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$2" 2>/dev/null </dev/null; }
 mval() { sval "$1" "$MANIFEST"; }
 # the commit an edition puts a box on: its newest patch that carries a commit, else the cut itself
 target_of() {
@@ -81,9 +82,10 @@ else
     WANT_FROM=$(mval from); LISTS=""
     [ "$WANT_FROM" = "${FROM_EDITION:-none}" ] || [ "$FROM_EDITION" = "$EDITION" ] \
       || fail "this copy of $EDITION is for a box on ${WANT_FROM}; this box runs ${FROM_EDITION:-no edition}: nothing was touched"
-  elif [ "$FROM_EDITION" = "$EDITION" ] || [ "${FROM_EDITION:-none}" = "$(mval previous)" ]; then
+  elif [ -z "$FROM_EDITION" ]; then
+    LISTS=""; AT_TAG=1                          # from no edition without the hub's copy: only a box installed at this edition's tag or a patch of it
+  elif [ "$FROM_EDITION" = "$EDITION" ] || [ "$FROM_EDITION" = "$(mval previous)" ]; then
     LISTS=""                                    # a patch of its own edition, or the edition its line had before
-    [ -z "$FROM_EDITION" ] && AT_TAG=1          # from no edition without the hub's copy: only a box installed at the edition's tag
   elif [ "$LINE" = long ] && [ -n "$FROM_EDITION" ] && [ "$FROM_EDITION" = "$(mval previous.long)" ]; then
     LISTS=".long"                               # the long line's jump, from its head before
   elif [ -n "$FROM_EDITION" ] && [[ "$FROM_EDITION" > "$EDITION" ]]; then
@@ -105,7 +107,8 @@ HEAD_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 # installed at an edition's tag (a detached checkout)
 case "$HEAD_BRANCH" in master|"$BRANCH"|HEAD) ;; *) fail "the checkout is on branch $HEAD_BRANCH, neither master nor $BRANCH: nothing was touched" ;; esac
 HEAD_NOW=$(git rev-parse HEAD)
-EDITION_COMMITS=" $(mval commit) $(awk -F= '/^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); print a[1] }' "$MANIFEST" | tr '\n' ' ') "
+EDITION_COMMITS=""
+[ -n "$MANIFEST" ] && EDITION_COMMITS=" $(mval commit) $(awk -F= '/^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); print a[1] }' "$MANIFEST" | tr '\n' ' ') "
 if [ -n "${AT_TAG:-}" ] && [[ "$EDITION_COMMITS" != *" $HEAD_NOW "* ]]; then
   fail "a box on no edition is moved by the hub, which reads the roles its jump reaches, or installed at $EDITION's tag: nothing was touched"
 fi
@@ -193,18 +196,29 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   # every stage whose own directory changed, must be named by the edition (run=, reinstall=) or left on
   # purpose (left=); a list short of the box's own move stops it here. What runs: the stages named,
   # first, then the named roles this move reaches, of those the box installed.
-  reached=$(python3 "$REACH" "$CHECKOUT" "$HEAD_NOW" "$TARGET") || fail "what the move reaches could not be read ($REACH): nothing was touched"
+  PY=""
+  for p in $REACH_PYTHONS; do
+    command -v "$p" >/dev/null 2>&1 && "$p" -c 'import yaml' 2>/dev/null && { PY=$p; break; }
+  done
+  [ -n "$PY" ] || fail "no Python with PyYAML on this box (python3-yaml), so what the move reaches cannot be read: nothing was touched"
+  reached=$("$PY" "$REACH" "$CHECKOUT" "$HEAD_NOW" "$TARGET") || fail "what the move reaches could not be read ($REACH): nothing was touched"
   NAMED=" ${NAMED_RUN[*]:-} ${NAMED_REINSTALL[*]:-} "; LEFT=" $(mval left) $(mval left.long) "
-  HERE=() LOOSE=()
+  HERE=() LOOSE=() STAGED=" "
   while read -r a b; do
     [ -n "$a" ] || continue
-    if [ "$a" = stage ]; then [[ "$NAMED" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
+    if [ "$a" = stage ]; then STAGED+=" $b"; [[ "$NAMED" == *" $b "* || "$LEFT" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
     installed "$a" || continue
     HERE+=("$a")
     [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
   done <<< "$reached"
   [ ${#LOOSE[@]} -eq 0 ] || fail "the move from $(git rev-parse --short HEAD) reaches ${LOOSE[*]}, which $EDITION does not name (run=, reinstall= or left=): the hub sends a box further back the roles of its whole path; nothing was touched"
-  for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) [[ " ${ROLES[*]:-} " == *" $r "* ]] || ROLES+=("$r") ;; esac; done
+  outside=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- . ':(exclude)roles/' | wc -l)
+  for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
+    case "$r" in [0-9]-*) ;; *) continue ;; esac
+    [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
+    if [[ "$STAGED" == *" $r "* ]] || [ "$outside" -gt 0 ]; then ROLES+=("$r")
+    else echo "stage $r, named by $EDITION, is not reached by this move: not run"; fi
+  done
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
@@ -214,7 +228,6 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   done
   for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
   AGAIN=${AGAIN# }
-  outside=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- . ':(exclude)roles/' | wc -l)
   echo "since $(git rev-parse --short HEAD): reached $(echo $reached | tr '\n' ' '); installed here and reached: ${HERE[*]:-none}; $outside file(s) changed outside the roles"
 else
   if git merge-base --is-ancestor "$TARGET" "$HEAD_NOW"; then

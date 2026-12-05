@@ -179,7 +179,7 @@ def changed_roles(since: str, until: str) -> list[str] | None:
                "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
     if not (re.fullmatch(r"[0-9a-f]{40}", since or "") and re.fullmatch(r"[0-9a-f]{40}", until or "")):
         return None                               # a commit is 40 hex digits: anything else, from a box's report or a manifest, is never handed to git
-    rc, out, _ = run_local(["python3", str(EDITION_REACH), IIAB_CHECKOUT, since, until])
+    rc, out, _ = run_local([sys.executable, str(EDITION_REACH), IIAB_CHECKOUT, since, until])
     if rc != 0:
         return None
     return sorted({ln.split()[-1] for ln in out.splitlines() if ln.strip()})
@@ -199,11 +199,11 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
         print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
 
 
-def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str]] | None:
+def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
     """The editions a box on `have` (or on none) passes through to reach `eid`, along the chain each
     edition records (previous=, previous.long= for the long line's jump), and the roles they name;
     None when no recorded chain leads from where it stands."""
-    path, run, again = [], [], []
+    path, run, again, left = [], [], [], []
     cur = eid
     while cur and cur != (have or "none"):
         m = maybe_edition(cur)
@@ -214,31 +214,35 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str]] | 
         suffix = ".long" if jump_long else ""
         run = (m.get("run" + suffix) or "").split() + run
         again = (m.get("reinstall" + suffix) or "").split() + again
+        left = (m.get("left" + suffix) or "").split() + left
         cur = m.get("previous.long") if jump_long else m.get("previous")
         if cur is None:
             return None                           # an edition never published records no edition before it
     if cur != (have or "none"):
         return None
-    return path, list(dict.fromkeys(run)), list(dict.fromkeys(again))
+    return path, list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
 
 
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     """The roles a promotion's jump would name: every current edition published after the long head."""
-    run, again = [], []
+    run, again, left = [], [], []
     for p in sorted(RELEASES.glob("iiab-*.manifest")):
         e = maybe_edition(p.stem)
         if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
             run += (e.get("run") or "").split()
             again += (e.get("reinstall") or "").split()
-    return [], list(dict.fromkeys(run)), list(dict.fromkeys(again))
+            left += (e.get("left") or "").split()
+    return [], list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
 
 
-def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str]) -> Path:
+def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
     """A copy of the edition's manifest for one box: the edition it must stand on (from=) and the roles
     of its whole path, so that one move carries it as far as the steps would."""
     from .config import STATE
-    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from="))]
-    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}"]
+    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left="))]
+    if left is None:
+        left = (maybe_edition(eid).get("left") or "").split()
+    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}"]
     p = STATE / f"edition-{box['id']}-{eid}.manifest"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n")
@@ -268,19 +272,19 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     found = path_lists(eid, have)
     if not found:
         return None, f"no recorded path from {have or 'no edition'} to {eid}: it is installed again at the edition's tag"
-    path, run, again = found
+    path, run, again, left = found
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
         run = list(dict.fromkeys((hm.get("run") or "").split() + run))
         again = list(dict.fromkeys((hm.get("reinstall") or "").split() + again))
+        left = list(dict.fromkeys((hm.get("left") or "").split() + left))
     if not have:
         if not commit:
             return None, f"on no edition and its checkout's commit is not known yet (fleet check {box['id']})"
         changed = changed_roles(commit, edition_target(m))
-        left = {r for e in path for r in (maybe_edition(e).get("left") or "").split()}
-        loose = [r for r in (changed or []) if r not in set(run) | set(again) | left] if changed is not None else ["(unreadable)"]
+        loose = [r for r in (changed or []) if r not in set(run) | set(again) | set(left)] if changed is not None else ["(unreadable)"]
         if loose:
             return None, f"its jump from {commit[:10]} reaches roles no edition on its path names ({', '.join(loose)}): it is installed again at the edition's tag"
-    return copy_for(box, eid, have, run, again), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
+    return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
 def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None) -> str:
@@ -496,6 +500,13 @@ def patch(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.commit[:10]} does not descend from {a.id}'s {cur[:10]}: a box on the edition could not fast-forward to it"
                      f" (a patch is a commit on the edition's own branch, edition/{a.id}, on top of what it carries)")
+        later = [p.stem for p in sorted(RELEASES.glob("iiab-*.manifest")) if (s := maybe_edition(p.stem)).get("published")
+                 and a.id in (s.get("previous"), s.get("previous.long"))]
+        for nxt in later:
+            rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", a.commit, edition_target(maybe_edition(nxt))])
+            if rc != 0:
+                sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
+                         f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
         add_run = list(dict.fromkeys(getattr(a, "run", None) or []))
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
@@ -596,8 +607,8 @@ def rehearse(a, inv):
     if line == m.get("line", "current"):
         sent = copy_for(box, a.id, prev, (m.get("run") or "").split(), (m.get("reinstall") or "").split())
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
-        _, run_long, again_long = path_lists_for_long(a.id, prev)
-        sent = copy_for(box, a.id, prev, run_long, again_long)
+        _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
+        sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
     before = _data_listing(box, catalog)
     record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
@@ -811,8 +822,9 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
     if not have:
         if head:
-            f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade {box['id']} moves it to {head}"
-                                 " unless its checkout is past it (then it is installed again at the edition's tag)")
+            f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); " + (
+                f"its agent takes {head} only when the box is installed at its tag" if box["mode"] == "push" else
+                f"fleet upgrade {box['id']} moves it to {head} unless its checkout is past it (then it is installed again at the edition's tag)"))
         return
     m = maybe_edition(have)
     until = m.get("until") or raw.get("edition_until") or ""

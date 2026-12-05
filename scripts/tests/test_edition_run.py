@@ -441,3 +441,59 @@ def test_the_way_back_to_master_puts_master_where_the_box_stood(lab):
     _git(lab.box, "branch", "-q", "-f", "master", lab.c2)                        # master moved by hand since
     assert lab.run("rollback")[0] == 0
     assert lab.head() == (lab.c0, "master") and not lab.stamp.exists()
+
+
+PY310 = "/root/.local/share/uv/python/cpython-3.10-linux-x86_64-gnu/bin/python3.10"
+
+
+def test_a_box_at_the_tag_of_a_later_edition_takes_it_without_the_hubs_copy(lab):
+    _git(lab.box, "fetch", "-q", "origin")
+    _git(lab.box, "checkout", "-q", "--detach", lab.c1)                      # installed at iiab-2026.12's tag; the line had an edition before
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None, previous="iiab-2026.09"))
+    assert rc == 0 and lab.stamped()["EDITION"] == "iiab-2026.12", log
+
+
+def test_a_changed_stage_left_on_purpose_is_left(lab):
+    c3 = lab.commit({"roles/2-common/tasks/packages.yml": "packages: 2\n"}, "c3")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix kolibri", extra="left=2-common\n"))
+    assert rc == 0 and lab.ran() == [f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"], log
+
+
+def test_a_named_stage_runs_only_when_its_move_reaches_it(lab):
+    assert lab.run("upgrade", lab.manifest(run="kiwix 2-common"))[0] == 0     # c0 -> c1: no stage changed, nothing outside the roles
+    assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
+    c3 = lab.commit({"scripts/iiab-network": "#!/bin/sh\n"}, "c3")           # a script the stage installs
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix kolibri 2-common", extra=f"patch.1={c3} 2026-12-20 security x\n"))
+    assert rc == 0 and lab.ran()[0] == f"2-common {c3[:7]}", log
+
+
+def test_a_mention_of_a_roles_name_is_not_an_include(lab):
+    base = lab.commit({"roles/kiwix/tasks/main.yml": "- include_tasks: nginx.yml\n", "roles/kolibri/tasks/main.yml": "- include_role:\n    name: nginx\n"}, "base")
+    c3 = lab.commit({"roles/nginx/tasks/main.yml": "nginx: 3\n"}, "c3")
+    rc, out = _reach(lab, base, c3)
+    assert rc == 0 and out == ["kolibri", "nginx"]                            # kiwix only names a file called nginx.yml
+
+
+def test_the_reading_falls_back_to_a_python_that_has_pyyaml(lab):
+    import shutil
+    if not Path(PY310).exists() or subprocess.run([PY310, "-c", "import yaml"]).returncode == 0:
+        pytest.skip("no Python without PyYAML here to stand for a box's system Python")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), REACH_PYTHONS=f"{PY310} {shutil.which('python3')}")
+    assert rc == 0, log
+    assert lab.run("rollback")[0] == 0
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), REACH_PYTHONS=PY310)
+    assert rc == 1 and "no Python with PyYAML" in verdict
+
+
+def test_a_rollback_started_at_a_console_never_waits_on_the_keyboard(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    e = {**os.environ, "MODE": "rollback", "CHECKOUT": str(lab.box), "STAMP": str(lab.stamp), "IIAB_ENV": str(lab.etc / "iiab.env"),
+         "IIAB_STATE": str(lab.etc / "iiab_state.yml"), "RUNROLE": str(lab.tmp / "runrole"), "LOG": str(lab.log), "LOCK": str(lab.tmp / "release.lock"),
+         "ROOT_FLOOR_GB": "0"}
+    proc = subprocess.Popen(["bash", str(SCRIPT)], env=e, stdin=subprocess.PIPE)            # stdin left open, as a terminal's is
+    try:
+        assert proc.wait(timeout=60) == 0
+    finally:
+        proc.kill()
+        proc.stdin.close()
+    assert lab.head() == (lab.c0, "master")

@@ -6,7 +6,8 @@ for the move it is about to make, so the two read the same thing.
 
 A role is reached when its directory changed; when it reads a default that changed (compared as
 YAML, so a list or a folded value that changed inside counts) or a default whose value is built from
-one that changed; or when it includes a role that is reached (followed until nothing new is found).
+one that changed; or when it includes a role that is reached (an include_role or import_role naming it,
+or a dependency in its meta; followed until nothing new is found).
 0-init runs before every role, the retired roles under 0-DEPRECATED-ROLES run nowhere, and the
 stages (1-prep … 9-local-addons) include everything: none of them is reached through a default or an
 include, only through its own directory. Exit 2 when the checkout cannot answer.
@@ -69,8 +70,13 @@ def reach(checkout: str, since: str, until: str):
     for _ in range(20):                           # the roles that include a reached role, until nothing new
         found = set()
         for r in sorted(frontier):
-            g = git(checkout, "grep", "-l", "-w", "-e", r, until, "--", "roles/*/tasks/*", "roles/*/meta/*")
-            found |= {i for i in role_dirs(g.stdout) if not STAGE.match(i)}
+            # an include names the role: `name: r` under include_role/import_role, `role: r`, or `- r` in meta's dependencies
+            # (a mention of the name elsewhere, such as include_tasks: nginx.yml, is not an include)
+            named = r"^[[:space:]]*(-[[:space:]]*)?(name|role):[[:space:]]*['\"]?" + re.escape(r) + r"['\"]?[[:space:]]*$"
+            bare = r"^[[:space:]]*-[[:space:]]*['\"]?" + re.escape(r) + r"['\"]?[[:space:]]*$"
+            g = git(checkout, "grep", "-l", "-E", "-e", named, until, "--", "roles/*/tasks/*", "roles/*/meta/*")
+            m = git(checkout, "grep", "-l", "-E", "-e", bare, until, "--", "roles/*/meta/*")
+            found |= {i for i in role_dirs(g.stdout + "\n" + m.stdout) if not STAGE.match(i)}
         found -= roles
         if not found:
             break

@@ -497,7 +497,10 @@ the inventory's `editions:` names the head of each.
 What a change reaches is read the same way on the hub and on the box, by `scripts/edition-reach.py`:
 the role directories that changed; the roles that read a default that changed (compared as YAML, so
 a list or a folded value changed inside counts) or a default built from one; the roles that include
-a reached role, followed until nothing new turns up; and, by their own directory only, the stages.
+a reached role (an `include_role` or `import_role` naming it, or a dependency in its meta, not a mere
+mention of the name), followed until nothing new turns up; and, by their own directory only, the
+stages. It runs under a Python with PyYAML: the hub's own, and on the box the system's `python3` or
+the distribution's Ansible environment.
 `0-init` runs before every role and the retired roles under `0-DEPRECATED-ROLES` run nowhere, so
 neither is reached. How a reached role is run is the edition's word: `cut` and `patch` stop until
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
@@ -520,10 +523,11 @@ another branch; a commit the fork does not hold; an edition that does not carry 
 hold on the partition where it would go (the run does not fetch content) and less than 2 GB on `/`.
 The box reads what its own move reaches, from the commit it stands at to the edition's: every
 reached role it installed, and every stage whose directory changed, must be named by the manifest it
-was given (or left), or the move stops before anything is touched, so a list short of the box's own
+was given or left on purpose, or the move stops before anything is touched, so a list short of the box's own
 move never lets a role be skipped. The upgrade then moves the checkout, fast-forward only, onto the
-branch `fleet-edition`, and runs through the distribution's own `runrole` the stages named, first,
-then the named roles this move reaches, of those the box installed (a named role this move does not
+branch `fleet-edition`, and runs through the distribution's own `runrole` the stages named that this
+move reaches (their directory changed, or files outside the roles did, such as a script a stage
+installs), first, then the named roles this move reaches, of those the box installed (a named role this move does not
 reach, or the box never installed, is said and not run, so a move installs nothing new and installs
 nothing again that it did not change; a role to install again whose lines a failed reinstall took
 out of the state file gets a plain run, which installs it); each runs in a session of its own, so `runrole`'s question on a terminal
@@ -537,10 +541,11 @@ is sent a copy carrying its whole path, in one move; a box on no edition is move
 roles its jump from its own commit reaches are named, or left, by the editions on its path; a box
 with no recorded path, or never checked since editions came, waits and is named. Without the hub's
 copy (an offline box, by its agent), a box on no edition takes an edition only when it was
-installed at the edition's tag (`git clone --branch iiab-2026.12`, a detached checkout) or at one of
-its patches; its first upgrade stamps it. An offline box's agent tells the fleet site the edition and
+installed at that edition's tag (`git clone --branch iiab-2026.12`, a detached checkout) or at one of
+its patches, whichever edition came before it on its line; its first upgrade stamps it. An offline box's agent tells the fleet site the edition and
 commit it stands at, and is answered the next step along its line: its own edition's newest patch
-first, then the edition that records its own as the one before, so a box that missed a quarter steps
+first, then the edition that records its own as the one before (on the long line, only the edition
+promoted over it), so a box that missed a quarter steps
 forward an edition at a time, inside its window.
 
 Every move is recorded: the edition the box runs in `/etc/iiab/fleet-edition`, which the probe
@@ -569,8 +574,9 @@ one it now puts boxes on (a patch added after it); `promote` refuses one not reh
 line's head, not run a quarter, older than that head, or not carrying it. A patch to a published
 edition reaches its boxes at their next upgrade without a new rehearsal (a security fix is due
 within days, D-009); its commit must be on the fork's master or an edition branch, descend from what
-the edition carries, and the roles it reaches are named as at the cut (they join the edition's
-lists). `fleet upgrade --release` takes a published edition only.
+the edition carries, and be carried by every edition already published after it (merged there first,
+or its boxes could not move on), and the roles it reaches are named as at the cut (they join the
+edition's lists). `fleet upgrade --release` takes a published edition only.
 
 In a rollout, a box without a bench that fails its move, or whose check after it is CRIT, stops the
 editions' rollout and never the shops'; one outside its window, or with no move planned, waits; the
@@ -586,9 +592,9 @@ first); the digest names the heads of both lines and the boxes on an
 edition that stops within four months or has stopped. The cut on the fork, a signed tag at the commit published and
 a release page with the two paragraphs `publish` writes, is made by whoever publishes it. An offline
 box takes its edition from its agent inside its window, as a shop takes its release, once the fleet
-site serves editions (`fleet push` sends them); the agent keeps the record of the edition and commit
-it applied, so a box moved back by hand stays where it was put until its line has a new edition or
-patch (a promotion only rewrites the stamp of a box standing on that commit).
+site serves editions (`fleet push` sends them); the agent keeps the record of every edition and commit
+it applied and never applies one of them again, so a box moved back by hand stays where it was put
+until its line has a new edition or patch (a promotion only rewrites the stamp of a box standing on that commit).
 
 ### The distribution's administration console, on request
 

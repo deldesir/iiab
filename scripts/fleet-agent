@@ -558,12 +558,14 @@ def upgrade_edition(c: dict, res: dict) -> int:
     # What the agent applied is its record, as a shop's release is: a box moved back by hand (or by the
     # hub) stays where it was put until its line has a new edition or a new patch. A promotion changes
     # only the line and the end of patching: the box standing on that commit has its stamp rewritten.
-    if applied.exists() and applied.read_text().strip() == said and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
-        print(f"edition {eid} already applied")
+    done = applied.read_text().split("\n") if applied.exists() else []
+    if said in done and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
+        print(f"edition {eid} already applied")          # applied once and moved back since (by hand, or by the hub): left where it was put
         return 0
     if all(have.get(k) == v for k, v in want.items()):
         STATE.mkdir(parents=True, exist_ok=True)
-        applied.write_text(said + "\n")
+        if said not in done:
+            applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
         print(f"edition {eid} already applied")
         return 0
     if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
@@ -589,7 +591,8 @@ def upgrade_edition(c: dict, res: dict) -> int:
         return 0
     if rc == 0 and tail.startswith("EDITION-OK"):
         STATE.mkdir(parents=True, exist_ok=True)
-        applied.write_text(said + "\n")
+        if said not in done:
+            applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
     report(c)
     return 0 if rc == 0 else 1
 

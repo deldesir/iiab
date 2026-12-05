@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -620,7 +621,7 @@ def test_the_hub_reads_a_change_with_the_boxs_own_reading(scratch, fake, bench_l
     monkeypatch.setattr(fake, "run_local", lambda argv: seen.append(argv) or ((0, "kiwix\nrivebot\nstage 2-common\n", "") if "edition-reach.py" in " ".join(argv)
                                                                              else (0, "", "")))
     assert editions.changed_roles(C1, C2) == ["2-common", "kiwix", "rivebot"]           # a stage that changed must be named too
-    assert any(a[:2] == ["python3", str(config.EDITION_REACH)] for a in seen)           # the script the box runs, not a second reading
+    assert any(a[:2] == [sys.executable, str(config.EDITION_REACH)] for a in seen)      # the script the box runs, under the tool's own Python
     monkeypatch.setattr(fake, "run_local", lambda argv: (2, "", "unreadable") if "edition-reach.py" in " ".join(argv) else (0, "", ""))
     assert editions.changed_roles(C1, C2) is None
 
@@ -708,3 +709,52 @@ def test_a_commit_a_box_reports_is_never_handed_to_git_unless_it_is_one(scratch,
     assert editions.changed_roles("--output=/x", C2) is None and not [a for a in seen if "--output=/x" in a]
     r = subprocess.run(["python3", str(config.EDITION_REACH), "/nonexistent", "--output=/tmp/x", C2], capture_output=True, text=True)
     assert r.returncode == 2 and "40 hex digits" in r.stderr
+
+
+def test_the_copy_for_a_box_further_back_carries_what_every_edition_on_its_path_left(scratch, fake, bench_less, monkeypatch):
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=kolibri\nprevious=none\n", published=True)
+    _edition(scratch, eid="iiab-2026.09", commit="b" * 40, extra="run=calibre-web\nleft=nginx\nprevious=iiab-2026.06\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.06", commit="a" * 40)
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    copy = next(c for c in fake.calls if c[0] == "scp_to" and c[3] == "/root/edition.manifest")[2]
+    sent = dict(ln.split("=", 1) for ln in Path(copy).read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert sent["left"] == "nginx"                                               # left by iiab-2026.09, which the box passes
+
+
+def test_a_patch_must_reach_every_edition_published_after_it(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra="run=kiwix\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    def git(argv):
+        if "--contains" in argv:
+            return 0, "  origin/edition/iiab-2026.09\n", ""
+        if "--is-ancestor" in argv:
+            return (1, "", "") if argv[-1] == C1 else (0, "", "")             # the patch is not in iiab-2026.12
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", git)
+    with pytest.raises(SystemExit, match="iiab-2026.12 is published after iiab-2026.09 and does not carry"):
+        cli.main(["edition", "patch", "iiab-2026.09", "--kind", "security", "--commit", "e" * 40, "--note", "a fix"])
+
+
+def test_the_agent_never_applies_again_what_it_applied_before(tmp_path, monkeypatch, capsys):
+    patch = f"release=iiab-2026.09\nkind=edition\nline=current\ncommit={'a' * 40}\nuntil=2027-03-31\npatch.1={'b' * 40} d security x\n"
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.09", "kind": "edition", "manifest": patch})
+    (agent.STATE).mkdir(parents=True, exist_ok=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.09 COMMIT={'b' * 40}\nEDITION=iiab-2026.12 COMMIT={C1}\n")
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")   # rolled back twice, to the cut
+    c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
+    assert agent.upgrade(c) == 0 and ran == [] and "already applied" in capsys.readouterr().out
+
+
+def test_an_offline_box_on_no_edition_is_told_the_truth(scratch, fake, bench_less):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
+    _edition(scratch, published=True)
+    _head(scratch, current=THIS)
+    inv = config.load_inventory()
+    raw = checks.parse_probe(_probe_with()[1], [])
+    r = checks.evaluate(next(b for b in inv["boxes"] if b["id"] == "box-004"), raw, inv, config.load_catalog())
+    assert any("its agent takes iiab-2026.12 only when the box is installed at its tag" in x["message"] for x in r["findings"])
