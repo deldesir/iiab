@@ -83,34 +83,58 @@ PAUSED_PATHS = r"^/erp/(app($|/)|$|shop|products|item/|category/|categories|coll
 # The second ladder, for a box that carries the distribution and sells nothing (D-036 in the
 # blueprint): the bar on every page the box's nginx serves itself (a page an app serves compressed
 # through a proxy cannot carry it); `restricted` pauses the institution's half — the admin console,
-# the uploads, the facility, device and coach pages, the file store's settings, the notebooks' admin —
-# and the reading goes on; `readonly` refuses the writes — uploads, new accounts, saved progress,
-# wiki edits, files, notebooks — while signing in to read still works.
+# the uploads, the facility, device and coach pages, the book library's and the wiki's accounts and
+# uploads, the file store's settings, the notebooks' admin — and the reading goes on; `readonly`
+# refuses the writes — uploads, new accounts, wiki edits, files, notebooks — while signing in to read
+# still works, and a course's progress is still kept (Kolibri opens no content without it).
 # The bar goes on every page nginx serves itself, except people's own files: the USB library's
-# listing and what it holds, the file store's WebDAV and its shares.
-STAFF_PATHS_IIAB = r"^/(?!usb(/|$)|local_content(/|$)|nextcloud/(remote|public)\.php|nextcloud/(index\.php/)?s/)"
+# listing and what it holds, the file store's WebDAV and its shares. Nor in the USB upload form,
+# which the USB pages pull in through a subrequest: a subrequest shares the page's variables, so
+# the bar set there would land in the teacher's own file once that file is long enough.
+STAFF_PATHS_IIAB = r"^/(?!usb(/|$)|local_content(/|$)|upload2usb(/|$)|nextcloud/(remote|public)\.php|nextcloud/(index\.php/)?s/)"
 # Matched against $uri, which nginx has already decoded and normalised (no //, no /./, no %61), so a
 # spelling of a path cannot slip past what the locations then serve. /usb is the reading of the USB
 # library; its upload form posts to /upload2usb/, which is paused.
-PAUSED_PATHS_IIAB = (r"^/((admin|kolibri/[A-Za-z0-9-]+/(facility|device|coach)|nextcloud/(index\.php/)?settings|jupyterhub/hub/admin)($|/)"
+PAUSED_PATHS_IIAB = (r"^/((admin|kolibri/(?!api/)[A-Za-z0-9-]+/(facility|device|coach)|nextcloud/(index\.php/)?settings|jupyterhub/hub/admin)($|/)"
                      r"|munin|awstats|cgi-bin/awstats|matomo|iiab-cmd-service)")
+# The pages paused that are named in a query or spelt in more than one way, matched without regard
+# to case against "$request_method $uri?$args" (the path decoded, the query as sent): the book
+# library's administration, upload and registration on each of its three doors, and the wiki's
+# account creation, upload, rights and blocks, by its pretty path, by index.php's path and by its
+# title parameter (any title= that names one: PHP takes the last, a pause takes them all).
+# MediaWiki's own English aliases (MakeSysop and MakeBot for UserRights, BlockIP and BlockUser for
+# Block) and its title spellings (a leading colon, blanks around the colon and after the name, as
+# underscores, spaces, plus signs or %20) are matched too.
+_BLANK = r"([_ +]|%20)*"
+WIKI_MANAGEMENT = (r"((:|%3[Aa])" + _BLANK + r")?Special" + _BLANK + r"(:|%3[Aa])" + _BLANK
+                   + r"(CreateAccount|Upload|UploadStash|UserRights|MakeSysop|MakeBot|Block|BlockIP|BlockUser|Unblock|Import)" + _BLANK)
+PAUSED_REQUESTS_IIAB = (r"^[A-Z]+ /((books|libros|livres)/(admin|upload|register)([/?]|$)"
+                        r"|wiki/" + WIKI_MANAGEMENT + r"([/?]|$)|w/index\.php/" + WIKI_MANAGEMENT + r"([/?]|$)"
+                        r"|w/index\.php\?(.*&)?title=" + WIKI_MANAGEMENT + r"(&|/|$))")
 # What the restricted stage refuses besides the pages it pauses: the USB upload (its form shows, it
 # does not take). The read-only stage refuses that and every write below.
 UPLOAD_PATHS_IIAB = r"^(POST|PUT) /upload2usb/"
 # Writes, matched against "$request_method $uri?$args", with every sign-in left alone (reading behind
 # a login is still reading): Kolibri's session, Nextcloud's login, Calibre-Web's login on each of its
-# three doors, MediaWiki's login form and nothing else under that name. WebDAV's own writing methods
-# too, and the notebooks' kernels and terminals (code that runs writes files).
+# three doors, MediaWiki's login form and nothing else under that name. The book library's reader
+# keeps its place (its bookmark), as Kolibri keeps a course's progress. Kolibri's progress logger is
+# left alone too: its viewer opens no video, document or exercise until it has started a progress
+# session, a guest's included, so refusing it would stop the reading. WebDAV's own writing methods
+# too, the notebooks' kernels and terminals (code that runs writes files) and their extension
+# manager (it installs packages), and the wiki's rollback and patrol links, which write by GET.
+# The wiki's sign-out from its menu posts through its API, which carries the edits too and which
+# nginx cannot tell apart: at read-only that link fails, and the sign-out page's own form works.
 # The wiki's own pretty paths (/wiki/...) are rewritten to index.php inside their location, after
 # this check: a POST to them is refused here, its login page excepted. A login exemption on index.php
 # holds only when the query names one title. The notebooks' running kernels and terminals are refused
 # on their websockets too, for a named server as for the default one.
 WRITE_PATHS_IIAB = (r"^((POST|PUT|PATCH|DELETE|MKCOL|MOVE|COPY|PROPPATCH|LOCK|UNLOCK) /("
-                    r"upload2usb/|kolibri/api/(?!auth/session(/|\?))|nextcloud/(?!(index\.php/)?login(/|\?))"
+                    r"upload2usb/|kolibri/api/(?!auth/session(/|\?)|logger/)|nextcloud/(?!(index\.php/)?login(/|\?))"
                     r"|w/index\.php(?!\?(?!.*title=.*title=)(.*&)?title=Special(:|%3[Aa])User(Login|Logout)(&|$))|w/api\.php|w/rest\.php"
-                    r"|wiki/(?!Special(:|%3[Aa])User(Login|Logout)(/|\?))|(books|libros|livres)/(?!(login|advsearch|ajax/view)(/|\?))"
-                    r"|jupyterhub/user/[^/]+(/[^/]+)?/api/(contents|kernels|terminals|sessions)|jupyterhub/hub/api|iiab-cmd-service)"
-                    r"|GET /jupyterhub/user/[^/]+(/[^/]+)?/(api/kernels/[^/]+/(channels|iopub|shell|stdin)|terminals/websocket))")
+                    r"|wiki/(?!Special(:|%3[Aa])User(Login|Logout)(/|\?))|(books|libros|livres)/(?!(login|advsearch|ajax/view|ajax/bookmark)(/|\?))"
+                    r"|jupyterhub/user/[^/]+(/[^/]+)?/(lab/)?api/(contents|kernels|terminals|sessions|extensions)|jupyterhub/hub/api|iiab-cmd-service)"
+                    r"|GET /jupyterhub/user/[^/]+(/[^/]+)?/(api/kernels/[^/]+/(channels|iopub|shell|stdin)|terminals/websocket)"
+                    r"|GET /(w/index\.php|wiki/[^?]*)\?(.*&)?action=(rollback|markpatrolled)(&|$))")
 WRITE_PATHS = (r"^(POST|PUT|PATCH|DELETE) /erp/(api/resource/|api/v2/document/|api/method/("
                r"frappe\.desk\.form\.save\.savedocs|frappe\.client\.(insert|insert_many|save|submit|cancel|delete|set_value|rename_doc|bulk_update)"
                r"|frappe\.desk\.doctype\.bulk_update\.|frappe\.model\.workflow\.apply_workflow|frappe\.desk\.form\.utils\.|frappe\.desk\.reportview\.delete_items"
@@ -350,7 +374,8 @@ def render_nginx(stage: str, st: dict, today: dt.date, platform: str = "frappe")
         if stage in ("restricted", "readonly"):
             lines += [f"location = /__fleet_lease_paused {{ internal; default_type text/html; return 503 '{paused_page(st, platform, stage)}'; }}",
                       f'if ($uri ~ "{PAUSED_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}',
-                      'set $fleet_lease_write "$request_method $uri?$args";']
+                      'set $fleet_lease_write "$request_method $uri?$args";',
+                      f'if ($fleet_lease_write ~* "{PAUSED_REQUESTS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}']
         if stage == "restricted":
             lines.append(f'if ($fleet_lease_write ~ "{UPLOAD_PATHS_IIAB}") {{ rewrite ^ /__fleet_lease_paused last; }}')
         if stage == "readonly":
@@ -385,14 +410,6 @@ def sh(cmd: str) -> str:
         return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=120).stdout.strip()
     except subprocess.TimeoutExpired:
         return ""
-
-
-def run(cmd: str) -> int:
-    """Like sh, for a command whose outcome matters more than its output: the exit status (124 on a timeout)."""
-    try:
-        return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=300).returncode
-    except subprocess.TimeoutExpired:
-        return 124
 
 
 def parse_probe(out: str) -> dict:
@@ -568,12 +585,6 @@ def lease_state(lease: dict, today: dt.date) -> tuple[str, int]:
     return "readonly", left
 
 
-def bench_cmd(c: dict, args: str) -> str:
-    bench = c.get("BENCH") or "/home/frappe/frappe-bench"
-    # a login shell: bench lives in the bench user's ~/.local/bin, which a plain bash -c never sees
-    return f"sudo -u \"$(stat -c %U {bench})\" -H bash -lc 'cd {bench} && bench --site {c.get('SITE') or 'site.local'} {args}'"
-
-
 BOX_BACKUPS = Path(os.environ.get("FLEET_BOX_BACKUPS", "/library/backups/box"))
 KEEP_COPIES_DAYS = 7
 # What a copy leaves out: what an app can rebuild (thumbnails, caches), its bin and its old versions,
@@ -682,25 +693,6 @@ def maintenance_flag(c: dict) -> bool:
         return False
 
 
-def maintenance(c: dict, on: bool) -> int:
-    """Flip the site's maintenance mode and restart the web service (its workers cache the site
-    config). Turning it ON is all or nothing: when a step fails the flag is taken back, because
-    the caller then records "not set", and a flag left behind that record would never be lifted
-    by a renewal (a paid-up shop in maintenance at its next restart). The take-back is a second
-    command, so it also runs after a timeout; and it never touches a flag that was already on
-    before this run (a suspension from the hub, an operator's own): that one is not the agent's.
-    Turning it OFF that fails halfway is simply run again on the next check."""
-    reload_web = "{ " + bench_cmd(c, "clear-cache") + " >/dev/null 2>&1; systemctl restart frappe-bench-frappe-web.service; }"
-    off = bench_cmd(c, "set-maintenance-mode off") + " && " + reload_web
-    if not on:
-        return run(off)
-    was_on = maintenance_flag(c)
-    rc = run(bench_cmd(c, "set-maintenance-mode on") + " && " + reload_web)
-    if rc and not was_on:
-        run(off)
-    return rc
-
-
 def put(path: Path, text: str) -> None:
     """Whole or not at all: a file cut short by a full disk or a power cut would stop every later run."""
     tmp = path.with_name("." + path.name + ".tmp")     # a dot-file: `include conf.d/*` never reads a half-written one
@@ -715,30 +707,22 @@ def current_nginx(platform: str = "frappe") -> str:
 
 def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, platform: str = "frappe") -> tuple[str, str, str]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
-    what is enforced afterwards. Only what this agent set is ever undone: an operator's own
-    maintenance mode is not touched. A bench failure changes nothing that was enforced before
-    (the pause stays up on the way down) and is retried on the next run. `text` is the nginx
-    include the new stage wants (empty for none); it is written when it differs from what is
+    what is enforced afterwards. The stage is nginx's alone: the agent never touches a site's
+    maintenance mode. `text` is the nginx include the new stage wants (empty for none); it is
+    written when it differs from what is
     there, so the bar's day count moves daily. The third value says whether nginx serves what
     was written: "ok"; "pending" when it refused the change (`retry` on the next run: the pages
     are still the stage before, which matters most on the way down, where a renewed shop would
     stay paused); "absent" when this box's nginx does not read the include at all."""
     notes = []
-    # The read-only stage is nginx's: the writes refused, the site up for reading, reports,
-    # exports and sign-in. An agent before 2026-12-03 enforced it with the bench's maintenance
-    # mode; a box that is still in that mode under this agent's own readonly is brought to the
-    # new form, whatever the lease now says. An operator's own maintenance mode outside a
-    # readonly stage is never touched.
-    # only the old form (its include holds no write refusal): once nginx holds the new form, a
-    # maintenance mode is the hub's or an operator's. Lifted after nginx has taken the new text,
-    # never before, so a refused reload leaves the shop read-only as it was.
-    migrate = old == "readonly" and platform == "frappe" and "$fleet_lease_write" not in current_nginx(platform) and maintenance_flag(c)
     served = "ok"
-    if text != current_nginx(platform) or retry:
+    # A change of stage reloads nginx even when the file already reads as wanted: a run that wrote
+    # it and stopped before its reload left nginx serving the stage before.
+    if text != current_nginx(platform) or retry or old != new:
         before = current_nginx(platform)
         put(lease_nginx_path(platform), text)
         words = ({"notice": "renewal notice shown on the box's pages", "restricted": "the box's management paused (console, uploads, accounts), the reading continues",
-                  "readonly": "read-only: uploads, accounts and progress refused, the reading continues"} if platform == "iiab"
+                  "readonly": "read-only: uploads, accounts and edits refused, the reading continues"} if platform == "iiab"
                  else {"notice": "renewal notice shown on the staff pages", "restricted": "desk and storefront paused, the notice on the till",
                        "readonly": "read-only: writes refused, the notice on the staff pages"})
         what = words.get(new, "notice and pause removed")
@@ -757,10 +741,27 @@ def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, pla
         notes.append(what if served == "ok" else what + " (nginx did not take it: the pages are still the stage before, and that text is kept; tried again on the next run)")
         if rolled_back:
             return "; ".join(notes), old, served       # what is enforced is still the stage before
-    if migrate and served == "ok":
-        rc = maintenance(c, False)
-        notes.append("maintenance mode off" if not rc else f"maintenance mode not lifted (bench rc={rc}); retried on the next run")
     return "; ".join(notes), new, served
+
+
+OLD_READONLY_HEAD = "# written by fleet-agent lease: stage readonly"
+NGINX_TOKEN_ROOM = 4000                       # nginx reads one quoted token into a 4096-byte buffer
+
+
+def longest_quoted(text: str) -> int:
+    """The longest single-quoted string of an nginx text, in bytes, quotes included; a quote nginx
+    reads escaped (\\') stays inside its string."""
+    return max((len(m.encode()) for m in re.findall(r"'(?:[^'\\]|\\.)*'", text)), default=0)
+
+
+def old_form_readonly(platform: str) -> bool:
+    """A shop held read-only by an agent before 2026-12-03: its include names the read-only stage and
+    holds no write refusal, because the bench's maintenance mode did the refusing. The agent brings
+    the include to the new form and never touches the maintenance mode: nothing on the box tells the
+    agent's old flag from the hub's pause or an operator's, so it is left for `fleet resume`, which
+    the check names."""
+    text = current_nginx(platform)
+    return platform == "frappe" and text.startswith(OLD_READONLY_HEAD) and "$fleet_lease_write" not in text
 
 
 def nginx_includes(platform: str = "frappe") -> bool:
@@ -814,8 +815,10 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         else:
             le = doc["lease"]
             st["state"], st["days_left"] = lease_state(le, today)
+            # the provider's name and contact go into nginx's quoted strings, twice each: bounded, so the
+            # file stays under nginx's limit for one token whatever the lease carries
             st.update(issued=le.get("issued"), expires=le["expires"], grace_days=le.get("grace_days", 0), ladder=bool(le.get("ladder")),
-                      provider=le.get("provider") or "", contact=le.get("contact") or "")
+                      provider=str(le.get("provider") or "")[:120], contact=str(le.get("contact") or "")[:160])
     # the ladder, where it is on: the notice bar a fortnight ahead, then the pause, then read-only
     want = st["state"] if st["ladder"] and st["state"] in ("notice", "restricted", "readonly") else ""
     unlocked = unlock_day()
@@ -827,17 +830,35 @@ def lease(c: dict, today: dt.date | None = None) -> int:
     forced = suspended() if platform == "iiab" else None
     if forced:
         # the hub's pause on demand: at least the restricted stage, until the hub lifts it; a box already
-        # read-only past its grace stays read-only, and the day code does not lift what the hub asked for
-        want = "readonly" if st["ladder"] and st["state"] == "readonly" else "restricted"
+        # read-only past its grace stays read-only. The day code lifts the lease's own stage for the
+        # day and never what the hub asked for: the restricted pause holds.
+        want = "readonly" if st["ladder"] and st["state"] == "readonly" and unlocked != today else "restricted"
         st["suspended"] = forced
     text = render_nginx(want, st, today, platform) if want else ""
+    while text and longest_quoted(text) > NGINX_TOKEN_ROOM and (st.get("provider") or st.get("contact")):
+        # escaped into HTML, JSON and nginx's quotes, a long or accented name can pass nginx's limit for
+        # one token, and the stage would never be shown: the names are shortened until the file fits
+        st["provider"], st["contact"] = (st.get("provider") or "")[:len(st.get("provider") or "") // 2], (st.get("contact") or "")[:len(st.get("contact") or "") // 2]
+        text = render_nginx(want, st, today, platform)
     retry = prev.get("nginx") == "pending"
+    old_form = old_form_readonly(platform) and maintenance_flag(c)
     if want != (prev.get("enforced") or "") or text != current_nginx(platform) or retry:
         st["applied"], st["enforced"], served = apply_stage(c, prev.get("enforced") or "", want, text, retry, platform)
         if served != "ok":
             st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
     elif st["enforced"] and not nginx_includes(platform):
         st["nginx"] = "absent"                    # still true on a run that had nothing to change
+    if old_form:
+        st["applied"] = "; ".join(x for x in (st.get("applied"), "the maintenance mode an older agent set is left on: fleet resume lifts it"
+                                              " (on an offline box, bench set-maintenance-mode off on the box)") if x)
+    # The other platform's file, left by a record since corrected (a bench added, a platform mistaken):
+    # emptied, so its bar and its pause do not stay where nothing would ever lift them.
+    other = lease_nginx_path("frappe" if platform == "iiab" else "iiab")
+    if other.exists() and other.read_text().startswith("# written by fleet-agent lease"):
+        put(other, "")
+        took = nginx_reload()
+        st["applied"] = "; ".join(x for x in (st.get("applied"), f"the lease file of the box's former platform emptied ({other})"
+                                              + ("" if took else ": nginx did not reload, its next start reads it empty")) if x)
     put(sp, json.dumps(st, indent=1))
     print(f"lease: {st['state']}" + (f" (expires {st['expires']}, {st['days_left']:+d} d, ladder {'on' if st['ladder'] else 'off'})" if "expires" in st else "")
           + (f"; enforced: {st['enforced']}" if st["enforced"] else "") + (f"; {st['applied']}" if st.get("applied") else "") + (("; UNLOCKED TODAY BY THE DAY CODE" + ("; THE HUB'S PAUSE HOLDS" if st.get("suspended") else "")) if st.get("unlocked") else "")
