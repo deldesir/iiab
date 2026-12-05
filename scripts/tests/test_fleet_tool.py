@@ -1328,21 +1328,23 @@ def _flag(tmp_path, on):
     conf.write_text(json.dumps({"maintenance_mode": 1 if on else 0}))
 
 
-def _obedient_bench(agent, tmp_path, monkeypatch, fail=lambda cmd: False):
-    """The agent's bench commands recorded, and the flag turned as the bench would turn it."""
-    ran = []
+def _bench_recorder(agent, monkeypatch):
+    """Every command the agent sends that names the bench or its maintenance mode, recorded and not
+    run; everything else (openssl's check of the lease, nginx) runs as it would."""
+    ran, real = [], subprocess.run
 
-    def run(cmd):
-        ran.append(cmd)
-        if fail(cmd):
-            return 1
-        if "set-maintenance-mode off" in cmd:
-            _flag(tmp_path, False)
-        elif "set-maintenance-mode on" in cmd:
-            _flag(tmp_path, True)
-        return 0
-    monkeypatch.setattr(agent, "run", run)
+    def rec(argv, *a, **k):
+        text = argv if isinstance(argv, str) else " ".join(map(str, argv))
+        if "bench" in text or "maintenance" in text:
+            ran.append(text)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return real(argv, *a, **k)
+    monkeypatch.setattr(agent.subprocess, "run", rec)
     return ran
+
+
+def _obedient_bench(agent, tmp_path, monkeypatch):
+    return _bench_recorder(agent, monkeypatch)
 
 
 def _old_form_shop(lease, tmp_path, monkeypatch, expires, issued):
@@ -1372,7 +1374,7 @@ def test_the_agent_never_lifts_a_maintenance_mode(lease_key, tmp_path, monkeypat
         assert agent.maintenance_flag(c) and not any("maintenance" in r for r in ran), case
         text = agent.LEASE_NGINX.read_text()
         assert "$fleet_lease_write" in text or text == "", case                # the include brought to the new form (or lifted)
-        assert any("fleet resume lifts it" in n for n in notes), (case, notes)
+        assert any("fleet resume lifts it" in n for n in notes) and not any("new form" in n for n in notes), (case, notes)
     inv = config.load_inventory()
     from conftest import GOOD_PROBE
     raw = checks.parse_probe(GOOD_PROBE[1].replace("maintenance_mode=0", "maintenance_mode=1"), [])
@@ -1380,6 +1382,23 @@ def test_the_agent_never_lifts_a_maintenance_mode(lease_key, tmp_path, monkeypat
     res = checks.evaluate(_box(inv, "box-002"), raw, inv, config.load_catalog())
     assert [f["message"] for f in res["findings"] if f["code"] == "maintenance"] == [
         "site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): fleet resume box-002 lifts it"]
+    offline = dict(_box(inv, "box-002"), connectivity="offline", mode="push")
+    res = checks.evaluate(offline, raw, inv, config.load_catalog())
+    assert [f["message"] for f in res["findings"] if f["code"] == "maintenance"] == [
+        "site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): on the box, bench --site site.local set-maintenance-mode off"
+        " (the hub does not reach an offline box)"]
+    res = checks.evaluate(dict(_box(inv, "box-002"), status="offboarded"), raw, inv, config.load_catalog())
+    assert not [f for f in res["findings"] if f["code"] == "maintenance"]     # resume would make an offboarded box active again
+
+
+def test_the_probe_says_maintenance_as_0_or_1(tmp_path):
+    for stored, said in (("1", "1"), ("true", "1"), ("0", "0"), ("false", "0")):
+        site = tmp_path / stored / "sites" / "site.local"
+        site.mkdir(parents=True)
+        (site / "site_config.json").write_text('{"maintenance_mode": ' + stored + "}")
+        env = {**os.environ, "B": str(tmp_path / stored), "S": "site.local", "TARGETS": "", "UNITS": "", "IIAB_ENV": "/nonexistent", "LOCAL_VARS": "/nonexistent"}
+        raw = checks.parse_probe(subprocess.run(["bash", str(checks.PROBE)], capture_output=True, text=True, timeout=60, env=env).stdout, [])
+        assert raw["maintenance_mode"] == said, stored
 
 
 def test_a_paused_shop_whose_pause_was_undone_on_the_box_is_said(scratch, fake):
@@ -2045,7 +2064,7 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     monkeypatch.setattr(agent, "LEASE_PUB", lease.pub_path())
     monkeypatch.setattr(agent, "LEASE_NGINX", tmp_path / "fleet-lease.conf")
     ran = []
-    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    ran = _bench_recorder(agent, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     monkeypatch.setattr(agent, "nginx_includes", lambda *a: True)
     c = {"FLEET_BOX_ID": "box-002", "TIMEZONE": "UTC", "BENCH": str(_lab_bench(tmp_path)), "SITE": "site.local"}
@@ -2677,7 +2696,7 @@ def test_the_agent_survives_an_unreadable_record_and_still_lifts_what_it_set(lea
     lease = lease_key
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
     ran = []
-    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    ran = _bench_recorder(agent, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
     assert agent.lease(c, dt.date(2026, 12, 20)) == 0                  # past the grace: read-only, no bench call
@@ -2700,7 +2719,7 @@ def test_the_agent_tries_nginx_again_until_the_pages_follow_the_lease(lease_key,
     import datetime as dt
     lease = lease_key
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    _bench_recorder(agent, monkeypatch)
     reloads = []
     monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
@@ -2728,7 +2747,7 @@ def test_the_agent_reloads_nginx_again_when_the_record_of_a_refused_reload_is_lo
     import datetime as dt
     lease = lease_key
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    _bench_recorder(agent, monkeypatch)
     reloads = []
     monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
     agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})))
@@ -2748,7 +2767,7 @@ def test_a_box_whose_nginx_does_not_read_the_include_says_so_and_is_not_called_p
     import datetime as dt
     lease = lease_key
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    _bench_recorder(agent, monkeypatch)
     monkeypatch.setattr(agent, "nginx_includes", lambda *a: False)
     reloads = []
     monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
@@ -3050,7 +3069,7 @@ def test_the_day_code_agrees_between_hub_and_agent_and_unlocks_one_day_only(leas
     # the box: the same code from the same secret; accepted for the day and the day before; the ladder lifts for the day
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
     monkeypatch.setattr(agent, "LEASE_CODE", tmp_path / "fleet-lease.code")
-    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    _bench_recorder(agent, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     agent.LEASE_CODE.write_bytes(secret + b"\n")
     assert agent.daycode(secret, "box-002", today) == code
@@ -3085,7 +3104,7 @@ def test_a_lease_handed_over_by_hand_is_verified_before_it_is_written(lease_key,
     real_key = lease.LEASE_KEY
     capsys.readouterr()
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "run", lambda cmd: 0)
+    _bench_recorder(agent, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     assert agent.apply_line(c, "not a lease") == 2 and not agent.LEASE.exists()
     other_key = tmp_path / "other.key"

@@ -412,14 +412,6 @@ def sh(cmd: str) -> str:
         return ""
 
 
-def run(cmd: str) -> int:
-    """Like sh, for a command whose outcome matters more than its output: the exit status (124 on a timeout)."""
-    try:
-        return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=300).returncode
-    except subprocess.TimeoutExpired:
-        return 124
-
-
 def parse_probe(out: str) -> dict:
     """The probe's key=value lines, as the hub's check parses them (fleet_tool/checks.py)."""
     raw = {}
@@ -593,12 +585,6 @@ def lease_state(lease: dict, today: dt.date) -> tuple[str, int]:
     return "readonly", left
 
 
-def bench_cmd(c: dict, args: str) -> str:
-    bench = c.get("BENCH") or "/home/frappe/frappe-bench"
-    # a login shell: bench lives in the bench user's ~/.local/bin, which a plain bash -c never sees
-    return f"sudo -u \"$(stat -c %U {bench})\" -H bash -lc 'cd {bench} && bench --site {c.get('SITE') or 'site.local'} {args}'"
-
-
 BOX_BACKUPS = Path(os.environ.get("FLEET_BOX_BACKUPS", "/library/backups/box"))
 KEEP_COPIES_DAYS = 7
 # What a copy leaves out: what an app can rebuild (thumbnails, caches), its bin and its old versions,
@@ -721,10 +707,9 @@ def current_nginx(platform: str = "frappe") -> str:
 
 def apply_stage(c: dict, old: str, new: str, text: str, retry: bool = False, platform: str = "frappe") -> tuple[str, str, str]:
     """Move the box from the stage the agent last enforced to the one the lease asks for, and say
-    what is enforced afterwards. Only what this agent set is ever undone: an operator's own
-    maintenance mode is not touched. A bench failure changes nothing that was enforced before
-    (the pause stays up on the way down) and is retried on the next run. `text` is the nginx
-    include the new stage wants (empty for none); it is written when it differs from what is
+    what is enforced afterwards. The stage is nginx's alone: the agent never touches a site's
+    maintenance mode. `text` is the nginx include the new stage wants (empty for none); it is
+    written when it differs from what is
     there, so the bar's day count moves daily. The third value says whether nginx serves what
     was written: "ok"; "pending" when it refused the change (`retry` on the next run: the pages
     are still the stage before, which matters most on the way down, where a renewed shop would
@@ -863,8 +848,9 @@ def lease(c: dict, today: dt.date | None = None) -> int:
             st["nginx"] = served                  # "pending" or "absent": read by the probe, so the hub's check says it too
     elif st["enforced"] and not nginx_includes(platform):
         st["nginx"] = "absent"                    # still true on a run that had nothing to change
-    if old_form and not old_form_readonly(platform):
-        st["applied"] = "; ".join(x for x in (st.get("applied"), "the include brought to the new form; the maintenance mode an older agent set is left on: fleet resume lifts it") if x)
+    if old_form:
+        st["applied"] = "; ".join(x for x in (st.get("applied"), "the maintenance mode an older agent set is left on: fleet resume lifts it"
+                                              " (on an offline box, bench set-maintenance-mode off on the box)") if x)
     # The other platform's file, left by a record since corrected (a bench added, a platform mistaken):
     # emptied, so its bar and its pause do not stay where nothing would ever lift them.
     other = lease_nginx_path("frappe" if platform == "iiab" else "iiab")
