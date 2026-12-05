@@ -432,7 +432,8 @@ use, so a newcomer at read-only gets a server where nothing can be saved or run)
 progress is still kept at read-only: Kolibri opens no video, document or exercise until it has
 started a progress session, so refusing it would stop the reading. The wiki's sign-out from its
 menu posts through the wiki's API, which also carries its edits, and is refused with them; its
-sign-out page's own form works. Paths are
+sign-out page's own form works. The book library's reader keeps its place at read-only, as a course
+keeps its progress. Paths are
 matched on the path nginx has already normalised; the refused request is rewritten to an internal
 location of the file, with its own type, so nothing else the box serves changes type and an app's
 own 503 stays its own; the bar is kept out of people's own files (the USB library under both its names, the file
@@ -445,7 +446,8 @@ not a lock, and its enforcement is nginx's**: on the box's own network the apps 
 own ports (Kolibri's, for one), which it does not cover, and nginx cannot read a request's body, so
 a form crafted to name a login page in its address (or a parameter spelt in percent-codes) and an
 edit in its body still reaches the wiki. The wiki's special pages are matched by their English
-names; a wiki whose content language was changed answers to localised names the ladder does not
+names and MediaWiki's English aliases, in the spellings its titles take (a leading colon, blanks
+around the colon); a name with a percent-coded letter in a query is not; a wiki whose content language was changed answers to localised names the ladder does not
 know. The file store's text editor writes through a session it opens even to show a note, so at
 read-only a note is read from the file list or downloaded, not opened in the editor. Its pause on demand (`fleet suspend`, and the nightly dunning past
 the grace) is at least the restricted stage — a box already read-only past its grace stays

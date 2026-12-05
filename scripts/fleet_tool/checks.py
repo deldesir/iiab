@@ -288,6 +288,8 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
         f("WARN", "errorlog", f"{el} Error Log rows today")
     if str(raw.get("maintenance_mode")) == "1" and not suspended:
         f("WARN", "maintenance", "site is in maintenance mode but not suspended")
+    elif suspended and is_frappe(box) and str(raw.get("maintenance_mode")) == "0":
+        f("WARN", "maintenance", f"the fleet records this shop paused, and its site is not in maintenance mode: fleet suspend {box['id']} again, or fleet resume to clear the record")
     up = raw.get("uptime_s", "?")
     if str(up).isdigit() and int(up) < 86400:
         f("INFO", "rebooted", f"booted {int(up) // 3600} h ago")
@@ -350,7 +352,7 @@ def judge_lease(raw: dict, f, suspended: bool = False) -> None:
     elif state == "readonly" and (raw.get("platform") or "frappe") != "frappe":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: uploads, accounts and edits refused, the reading continues" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
-        f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: writes refused" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
     if lagging == "absent" and (raw.get("platform") or "frappe") != "frappe":

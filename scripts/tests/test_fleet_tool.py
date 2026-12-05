@@ -458,7 +458,7 @@ def test_the_lease_words_and_the_content_words_fit_the_box(scratch, bench_less):
     assert said(school, {"platform": "iiab", "lease": "restricted 2026-11-20 restricted ok"}) == ["lease expired 2026-11-20; the box's management paused, the reading continues"]
     assert said(school, {"platform": "iiab", "lease": "restricted 2026-11-20 - ok"}) == ["lease expired 2026-11-20; the box's management paused, the reading continues (not enforced on the box)"]
     assert said(school, {"platform": "iiab", "lease": "readonly 2026-11-01 readonly ok"}) == ["lease past its grace (expired 2026-11-01); read-only: uploads, accounts and edits refused, the reading continues"]
-    assert said(shop, {"platform": "frappe", "lease": "readonly 2026-11-01 readonly!absent ok"})[0].endswith("maintenance mode (not enforced on the box)")   # read-only never claims what nginx did not take
+    assert said(shop, {"platform": "frappe", "lease": "readonly 2026-11-01 readonly!absent ok"})[0].endswith("read-only: writes refused (not enforced on the box)")   # read-only never claims what nginx did not take
     assert said(school, {"platform": "iiab", "content_root": "/library", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library: free 6 GB"]
     assert said(school, {"platform": "iiab", "content_root": "/library/zims", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library/zims on /library: free 6 GB"]
 
@@ -820,7 +820,11 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
                                            "GET /libros/register?", "GET /wiki/Special:CreateAccount?", "POST /wiki/Special:CreateAccount?",
                                            "GET /wiki/Special:Upload?", "GET /wiki/special:createaccount?", "GET /w/index.php/Special:UserRights/X?",
                                            "GET /w/index.php?title=Special:CreateAccount", "GET /w/index.php?title=Special%3ACreateAccount&returnto=X",
-                                           "GET /w/index.php?title=Main_Page&title=Special:Upload", "GET /w/index.php?action=view&title=Special:Block/Bob"))
+                                           "GET /w/index.php?title=Main_Page&title=Special:Upload", "GET /w/index.php?action=view&title=Special:Block/Bob",
+                                           "GET /wiki/Special:BlockIP?", "GET /wiki/Special:BlockUser/Bob?", "GET /wiki/Special:MakeSysop?",
+                                           "GET /wiki/:Special:Upload?", "GET /wiki/Special_:Upload?", "GET /wiki/Special:_Upload?", "GET /wiki/Special:Upload_?",
+                                           "GET /wiki/Special : Upload?", "GET /w/index.php?title=Special:Upload_", "GET /w/index.php?title=Special:Upload+",
+                                           "GET /w/index.php?title=Special:Upload%20&x=1", "GET /w/index.php?title=%3ASpecial%3AUpload"))
     assert not any(managed.search(r) for r in ("GET /books/?", "GET /books/book/3?", "POST /books/login?", "GET /wiki/Accueil?", "GET /wiki/Special:UserLogin?",
                                                "GET /w/index.php?title=Special:UserLogout", "GET /w/index.php?title=Uploads_explained",
                                                "GET /wiki/Special:Uploads_explained_elsewhere?", "GET /kolibri/en/learn/?"))
@@ -850,7 +854,8 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
             "GET /jupyterhub/user/alice/api/contents/x?", "POST /erp/api/method/login?",
             "POST /books/advsearch?", "POST /livres/ajax/view?", "POST /w/index.php?title=Special:UserLogout", "POST /wiki/Special:UserLogout?",
             "POST /kolibri/api/logger/trackprogress/?", "PUT /kolibri/api/logger/trackprogress/s1/?", "POST /kolibri/api/logger/sessionlog/?",
-            "GET /w/index.php?title=X&action=history", "GET /wiki/X?action=raw")    # a course's progress: Kolibri opens nothing without it
+            "GET /w/index.php?title=X&action=history", "GET /wiki/X?action=raw",
+            "POST /books/ajax/bookmark/3/epub?", "POST /livres/ajax/bookmark/3/epub?")    # a course's progress, a book's place: reading
     assert not any(writes.search(w) for w in kept), [w for w in kept if writes.search(w)]      # signing in to read stays
     ro = agent.render_nginx("readonly", st, today, "iiab")
     assert "location = /__fleet_lease_readonly { internal; default_type text/plain; charset utf-8;" in ro and 'set $fleet_lease_write "$request_method $uri?$args";' in ro
@@ -1318,6 +1323,28 @@ def test_a_stage_lifted_stays_lifted_when_nginx_refuses_for_another_reason(tmp_p
 OLD_FORM = "# written by fleet-agent lease: stage readonly (lease expires 2026-11-01, checked 2026-12-02).\ndefault_type text/html;\nset $fleet_lease_bar '';\n"
 
 
+def _flag(tmp_path, on):
+    conf = tmp_path / "bench" / "sites" / "site.local" / "site_config.json"
+    conf.write_text(json.dumps({"maintenance_mode": 1 if on else 0}))
+
+
+def _obedient_bench(agent, tmp_path, monkeypatch, fail=lambda cmd: False):
+    """The agent's bench commands recorded, and the flag turned as the bench would turn it."""
+    ran = []
+
+    def run(cmd):
+        ran.append(cmd)
+        if fail(cmd):
+            return 1
+        if "set-maintenance-mode off" in cmd:
+            _flag(tmp_path, False)
+        elif "set-maintenance-mode on" in cmd:
+            _flag(tmp_path, True)
+        return 0
+    monkeypatch.setattr(agent, "run", run)
+    return ran
+
+
 def _old_form_shop(lease, tmp_path, monkeypatch, expires, issued):
     agent, c = _lab_agent(lease, tmp_path, monkeypatch)
     _lab_bench(tmp_path, maintenance=1)                                   # the agent before 2026-12-03 held read-only with maintenance mode
@@ -1345,8 +1372,7 @@ def test_the_agent_lifts_maintenance_mode_only_from_the_old_form_of_read_only(le
 
 def test_a_renewed_shop_leaves_the_old_maintenance_mode_even_when_nginx_refused_first(lease_key, tmp_path, monkeypatch):
     agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2027-01-04", issued="2026-12-05")
-    ran = []
-    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    ran = _obedient_bench(agent, tmp_path, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: False)             # the first run: nginx refuses (another file of the box)
     agent.lease(c, dt.date(2026, 12, 5))
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
@@ -1354,29 +1380,125 @@ def test_a_renewed_shop_leaves_the_old_maintenance_mode_even_when_nginx_refused_
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     agent.lease(c, dt.date(2026, 12, 6))
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert any("set-maintenance-mode off" in r for r in ran) and "lift_maintenance" not in st and st["enforced"] == ""
+    assert any("set-maintenance-mode off" in r for r in ran) and "lift_maintenance" not in st and st["enforced"] == "" and not agent.maintenance_flag(c)
 
 
-def test_a_maintenance_lift_that_failed_is_tried_again_for_a_week(lease_key, tmp_path, monkeypatch):
+def test_a_run_that_stopped_after_the_new_form_still_owes_the_lift(lease_key, tmp_path, monkeypatch):
+    def boom(*a):
+        raise OSError(12, "Cannot allocate memory")
+    for stop_in in ("reload", "lift"):
+        lab = tmp_path / stop_in
+        agent, c = _old_form_shop(lease_key, lab, monkeypatch, expires="2027-01-04", issued="2026-12-05")
+        _obedient_bench(agent, lab, monkeypatch)
+        real = agent.maintenance
+        monkeypatch.setattr(agent, "nginx_reload", boom if stop_in == "reload" else (lambda: True))
+        if stop_in == "lift":
+            monkeypatch.setattr(agent, "maintenance", boom)
+        with pytest.raises(OSError):
+            agent.lease(c, dt.date(2026, 12, 5))                          # the new text written; the run stops in the reload, or in the lift
+        assert "$fleet_lease_write" in agent.LEASE_NGINX.read_text() or agent.LEASE_NGINX.read_text() == ""   # the old form is gone from the disk
+        assert json.loads((lab / "state" / "lease-state.json").read_text())["lift_maintenance"] == "2026-12-05"
+        monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+        monkeypatch.setattr(agent, "maintenance", real)
+        agent.lease(c, dt.date(2026, 12, 6))
+        assert not agent.maintenance_flag(c), stop_in                        # lifted on the next run
+        assert "lift_maintenance" not in json.loads((lab / "state" / "lease-state.json").read_text())
+
+
+def test_a_maintenance_lift_that_failed_is_tried_again_for_a_week_of_tries(lease_key, tmp_path, monkeypatch):
     agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2026-11-01", issued="2026-10-01")   # still past its grace
-    calls, rc = [], {"v": 1}
-    monkeypatch.setattr(agent, "maintenance", lambda c, on: calls.append(on) or rc["v"])
+    refuse = {"v": True}
+    ran = _obedient_bench(agent, tmp_path, monkeypatch, fail=lambda cmd: refuse["v"] and "set-maintenance-mode off" in cmd)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
     agent.lease(c, dt.date(2026, 12, 5))                                  # nginx takes the new form; the bench fails the lift
-    assert calls == [False] and json.loads((tmp_path / "state" / "lease-state.json").read_text())["lift_maintenance"] == "2026-12-05"
-    rc["v"] = 0
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert (st["lift_maintenance"], st["lift_tried"]) == ("2026-12-05", "2026-12-05") and "not lifted" in st["applied"]
+    refuse["v"] = False
     agent.lease(c, dt.date(2026, 12, 6))
-    assert calls == [False, False] and "lift_maintenance" not in json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert not agent.maintenance_flag(c) and "lift_maintenance" not in json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    n = sum("set-maintenance-mode off" in r for r in ran)
     agent.lease(c, dt.date(2026, 12, 7))
-    assert calls == [False, False]                                        # met: nothing owed any more
-    # a lift that keeps failing is left to a hand after a week: a later maintenance mode may be the hub's pause
-    agent2, c2 = _old_form_shop(lease_key, tmp_path / "b", monkeypatch, expires="2026-11-01", issued="2026-10-01")
-    calls2 = []
-    monkeypatch.setattr(agent2, "maintenance", lambda c, on: calls2.append(on) or 1)
+    assert sum("set-maintenance-mode off" in r for r in ran) == n          # met: nothing owed any more
+    # a lift that keeps failing is left to a hand a week after its first try
+    lab = tmp_path / "b"
+    agent2, c2 = _old_form_shop(lease_key, lab, monkeypatch, expires="2026-11-01", issued="2026-10-01")
+    ran2 = _obedient_bench(agent2, lab, monkeypatch, fail=lambda cmd: "set-maintenance-mode off" in cmd)
     monkeypatch.setattr(agent2, "nginx_reload", lambda: True)
-    for d in (5, 6, 12, 13):
+    for d in (5, 6, 12, 13, 14):
         agent2.lease(c2, dt.date(2026, 12, d))
-    assert calls2 == [False, False, False]                                 # the 5th, 6th and 12th; not after the week
+    assert sum("set-maintenance-mode off" in r for r in ran2) == 3          # the 5th, the 6th and the 12th; not after the week
+
+
+def test_days_spent_waiting_on_nginx_do_not_use_up_the_week(lease_key, tmp_path, monkeypatch):
+    agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2027-01-04", issued="2026-12-05")
+    ran = _obedient_bench(agent, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)             # another file of the box keeps nginx from reloading for nine days
+    for d in range(5, 14):
+        agent.lease(c, dt.date(2026, 12, d))
+    assert not any("set-maintenance-mode off" in r for r in ran)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.lease(c, dt.date(2026, 12, 14))
+    assert not agent.maintenance_flag(c)
+
+
+def test_the_hubs_pause_is_never_lifted_by_the_agent(lease_key, tmp_path, monkeypatch):
+    agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2026-11-01", issued="2026-10-01")
+    restart_fails = {"v": True}
+    ran = _obedient_bench(agent, tmp_path, monkeypatch)
+    real = agent.maintenance
+
+    def lift(c_, on):                                                     # the flag goes off, the web restart after it fails
+        rc = real(c_, on)
+        return 1 if restart_fails["v"] else rc
+    monkeypatch.setattr(agent, "maintenance", lift)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.lease(c, dt.date(2026, 12, 6))
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert not agent.maintenance_flag(c) and "lift_maintenance" not in st and "maintenance mode off" in st["applied"]   # the flag decides, not the rc
+    _flag(tmp_path, True)                                                 # that night the hub's dunning pauses the shop
+    (tmp_path / "state" / "hub-paused").write_text("")
+    n = sum("set-maintenance-mode off" in r for r in ran)
+    for d in (7, 8):
+        agent.lease(c, dt.date(2026, 12, d))
+    assert agent.maintenance_flag(c) and sum("set-maintenance-mode off" in r for r in ran) == n
+    # the same pause on a shop that still owes its old lift: the hub's mark holds it too
+    lab = tmp_path / "owing"
+    agent2, c2 = _old_form_shop(lease_key, lab, monkeypatch, expires="2026-11-01", issued="2026-10-01")
+    ran2 = _obedient_bench(agent2, lab, monkeypatch)
+    monkeypatch.setattr(agent2, "nginx_reload", lambda: True)
+    (lab / "state" / "hub-paused").write_text("")
+    agent2.lease(c2, dt.date(2026, 12, 6))
+    assert agent2.maintenance_flag(c2) and not any("set-maintenance-mode off" in r for r in ran2)
+    assert "the hub paused this shop since" in json.loads((lab / "state" / "lease-state.json").read_text())["applied"]
+
+
+def test_a_paused_shop_whose_pause_was_undone_on_the_box_is_said(scratch, fake):
+    inv = config.load_inventory()
+    box = dict(_box(inv, "box-002"), status="suspended")
+    from conftest import GOOD_PROBE
+    raw = checks.parse_probe(GOOD_PROBE[1], [])                          # maintenance_mode=0
+    raw["heads"] = {}
+    res = checks.evaluate(box, raw, inv, config.load_catalog())
+    assert any(f["code"] == "maintenance" and "records this shop paused" in f["message"] for f in res["findings"])
+    raw["maintenance_mode"] = "1"
+    res = checks.evaluate(box, raw, inv, config.load_catalog())
+    assert not any(f["code"] == "maintenance" for f in res["findings"])
+
+
+def test_the_words_from_the_lease_never_make_a_file_nginx_refuses(lease_key, tmp_path, monkeypatch):
+    agent, c = _lab_agent(lease_key, tmp_path, monkeypatch)
+    _obedient_bench(agent, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    for provider, contact in (("\u00e9" * 300, "\u00f2" * 300), ('"&<' * 120, '<"&' * 160)):
+        agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-002", "issued": "2026-10-01", "expires": "2026-11-01", "grace_days": 15,
+                                                          "ladder": True, "provider": provider, "contact": contact})))
+        agent.lease(c, dt.date(2026, 12, 5))                              # read-only on a shop: the contact four times, escaped
+        text = agent.LEASE_NGINX.read_text()
+        assert "stage readonly" in text and agent.longest_quoted(text) <= agent.NGINX_TOKEN_ROOM
+        ok, err = _nginx_accepts(tmp_path / f"long-{len(provider)}", text, inside_location=True)
+        assert ok, err[-300:]
+        page = agent.render_nginx("readonly", dict(_school_lease(), provider=provider[:120], contact=contact[:160]), dt.date(2026, 12, 5), "iiab")
+        assert agent.longest_quoted(page) > 0
 
 
 def test_a_lift_whose_reload_stopped_is_reloaded_on_the_next_run(lease_key, tmp_path, monkeypatch):
@@ -1652,8 +1774,10 @@ def test_suspend_and_resume_flip_the_maintenance_page_and_the_status(scratch, fa
     box = _box(config.load_inventory(), "box-002")
     assert box["status"] == "suspended" and "suspended_for" not in box
     cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "set-maintenance-mode on" in c[2])
-    assert "sudo -u frappe" in cmd and "clear-cache" in cmd and "restart frappe-bench-frappe-web" in cmd
+    assert "sudo -u frappe" in cmd and "clear-cache" in cmd and "restart frappe-bench-frappe-web" in cmd and "touch /var/lib/fleet/hub-paused" in cmd
     assert cli.main(["resume", "shop"]) == 0
+    lifted = [c[2] for c in fake.calls if c[0] == "run_on" and "set-maintenance-mode off" in c[2]][-1]      # the resume, after the suspend's own take-back
+    assert lifted.startswith("rm -f /var/lib/fleet/hub-paused; ")              # the hub's mark goes with its pause
     assert _box(config.load_inventory(), "box-002")["status"] == "active"
     log = (scratch / "state" / "actions.log").read_text()
     assert "suspend box-002 reason='unpaid' cause=operator" in log and "resume box-002" in log
@@ -2218,7 +2342,7 @@ def test_check_judges_the_lease_the_probe_reports(scratch):
     for line, level, needle in (("lease=notice 2026-12-01 - ok", "WARN", "lease ends 2026-12-01"),
                                 ("lease=restricted 2026-12-01 restricted ok", "CRIT", "the till sells"),
                                 ("lease=restricted 2026-12-01 - ok", "CRIT", "not enforced"),
-                                ("lease=readonly 2026-12-01 readonly back", "CRIT", "maintenance mode")):
+                                ("lease=readonly 2026-12-01 readonly back", "CRIT", "read-only: writes refused")):
         raw = checks.parse_probe(GOOD_PROBE[1].replace("lease=", line), [])
         raw["heads"] = {}
         res = checks.evaluate(box, raw, inv, catalog)
@@ -2571,14 +2695,17 @@ def test_suspend_is_all_or_nothing_and_never_clears_a_flag_it_did_not_set(scratc
     stub = re.sub(r"sudo -u frappe -H bash -lc '[^']*set-maintenance-mode on[^']*'", "$ON", stub)
     stub = re.sub(r"sudo -u frappe -H bash -lc '[^']*set-maintenance-mode off[^']*'", 'echo taken-back >> "$SEEN"', stub)
     stub = re.sub(r"sudo -u frappe -H bash -lc '[^']*clear-cache[^']*'", "true", stub).replace("systemctl restart frappe-bench-frappe-web.service", "$RESTART")
-    assert "sudo" not in stub and "systemctl" not in stub and "python3" not in stub
+    stub = stub.replace("mkdir -p /var/lib/fleet && touch /var/lib/fleet/hub-paused", 'echo marked >> "$SEEN"')
+    assert "sudo" not in stub and "systemctl" not in stub and "python3" not in stub and "/var/lib/fleet" not in stub
 
-    def outcome(on, restart, was):
+    def outcome(on, restart, was, marked=False):
         seen = tmp_path / "seen"
         seen.write_text("")
         rc = subprocess.run(["bash", "-c", stub], env={"PATH": os.environ["PATH"], "ON": on, "RESTART": restart, "WAS": was, "SEEN": str(seen)}).returncode
-        return rc == 0, "taken-back" in seen.read_text()
+        return (rc == 0, "taken-back" in seen.read_text()) + (("marked" in seen.read_text(),) if marked else ())
     assert outcome("true", "true", "0") == (True, False)                         # suspended
+    assert outcome("true", "true", "0", marked=True) == (True, False, True)      # and the hub's mark left on the shop: its agent never lifts this pause
+    assert outcome("true", "false", "0", marked=True) == (False, True, False)    # no pause, no mark
     assert outcome("false", "true", "0") == (False, True)                        # the flag failed: the answer is the flag's, not the restart's
     assert outcome("true", "false", "0") == (False, True)                        # the restart failed: the flag is taken back, nothing stays on behind "active"
     assert outcome("true", "false", "1") == (False, False)                       # it was on before this command (the lease, an operator): not this command's to clear
