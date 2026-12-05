@@ -234,12 +234,6 @@ def issue(box: dict, inv: dict, days: int | None, grace: int | None, ladder: boo
     if blocked:
         raise Blocked(f"fleet: {label(box)} does not meet its obligations: " + "; ".join(blocked) + "\n  (renew anyway with --anyway)")
     d_days, d_grace = DAYS.get(box["connectivity"]) or (fleet_term(inv), int(box.get("grace_days") or 15))
-    if ladder and not is_frappe(box):
-        # Blocked, not a bare exit: the nightly renewal reports it for this box and goes on with the others
-        raise Blocked(f"fleet: {label(box)} carries the distribution without a bench: its nginx has no include for the lease yet, "
-                      "so a ladder would be recorded and never shown; issue without --ladder on until the box can hold one")
-    if ladder is None and not is_frappe(box):
-        ladder = False                                  # the lease is a record and a digest line here, until the box can enforce it
     today = today_for(box)
     lease = {"v": 1, "box": box["id"], "issued": today.isoformat(), "expires": (expires or today + dt.timedelta(days=days or d_days)).isoformat(),
              "grace_days": d_grace if grace is None else grace, "ladder": (box["owner"] != "self") if ladder is None else ladder}
@@ -396,14 +390,14 @@ def cmd_lease(a, inv):
         code_secret(box["id"])                                       # made once, kept with the signing key
         scp_to(box, codes_dir() / f"{box['id']}.code", BOX_CODE, "0600")
         wanted, timers = ["fleet-lease.service", "fleet-lease.timer"], "fleet-lease.timer"
+        # the agent's configuration says what the box carries, so the agent never guesses its platform
+        # from a path; on a box without a bench it also names what the nightly copy takes
+        from .deploy import agent_conf_text
+        tmp = config.STATE / f"agent-{box['id']}.conf"
+        config.write_private(tmp, agent_conf_text(box))
+        scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
+        tmp.unlink(missing_ok=True)
         if not is_frappe(box):
-            # the agent on a box without a bench also makes the nightly copy of its data: it needs its
-            # configuration (what to copy) and the backup timer, which deploy-agent would otherwise write
-            from .deploy import agent_conf_text
-            tmp = config.STATE / f"agent-{box['id']}.conf"
-            config.write_private(tmp, agent_conf_text(box))
-            scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-            tmp.unlink(missing_ok=True)
             wanted += ["fleet-agent-backup.service", "fleet-agent-backup.timer"]
             timers += " fleet-agent-backup.timer"
         for u in wanted:

@@ -169,7 +169,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "release_current": inv.get("current_release") or ""}
     res.update({k: v for k, v in raw.items() if k != "findings"})
     suspended = box["status"] == "suspended"
-    judge_lease(raw, f)
+    judge_lease(dict(raw, id=box["id"]), f, suspended)
     judge_root_keys(box, raw, inv, f)
     mine = owner_keys_held(box, raw, inv)
     if mine is not None:
@@ -317,15 +317,26 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     return res
 
 
-def judge_lease(raw: dict, f) -> None:
+def judge_lease(raw: dict, f, suspended: bool = False) -> None:
     """The box's own reading of its lease (the probe prints `lease=<state> <expires> <enforced> <clock>`
-    from the agent's state file); a box without one says nothing."""
+    from the agent's state file); a box without one says nothing. `suspended` is the inventory's
+    word: a stage held on a box the hub paused is said as that, and one held on a box nobody paused
+    is a warning."""
     parts = (raw.get("lease") or "").split()
-    if not parts or parts[0] in ("unleased", "?"):
+    if not parts or parts[0] == "?":
         return
     state, expires = parts[0], parts[1] if len(parts) > 1 else "?"
     enforced, clock = (parts[2] if len(parts) > 2 else "-"), (parts[3] if len(parts) > 3 else "ok")
     enforced, _, lagging = enforced.partition("!")      # "!nginx": the agent wrote its include and nginx did not take it
+    held_beyond = enforced in ("restricted", "readonly") and state in ("unleased", "valid", "notice")
+    if held_beyond and suspended:
+        f("INFO", "lease", "paused at the hub's request: " + ("the box's management paused, the reading continues" if (raw.get("platform") or "frappe") != "frappe" else "the desk and the storefront paused"))
+    elif held_beyond:
+        f("WARN", "lease", f"the box holds the {enforced} stage while its lease is {state} and the fleet has not paused it: fleet resume {raw.get('id') or ''} lifts a pause nobody lifted".rstrip())
+    elif suspended and (raw.get("platform") or "frappe") != "frappe" and enforced not in ("restricted", "readonly"):
+        f("WARN", "lease", f"the fleet records this box paused, and nothing is held on it: fleet suspend {raw.get('id') or ''} again, or fleet resume to clear the record".rstrip())
+    if state == "unleased":
+        return
     if state == "notice":
         try:
             left = f" ({(dt.date.fromisoformat(expires) - dt.date.today()).days} d)"
@@ -333,17 +344,17 @@ def judge_lease(raw: dict, f) -> None:
             left = ""
         f("WARN", "lease", f"lease ends {expires}{left}: renew (fleet lease renew) or the ladder starts")
     elif state == "restricted" and (raw.get("platform") or "frappe") != "frappe":
-        f("CRIT", "lease", f"lease expired {expires}; nothing is paused on this box (a box without a bench has no stage to show yet)")
+        f("CRIT", "lease", f"lease expired {expires}; the box's management paused, the reading continues" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "restricted":
         f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "readonly" and (raw.get("platform") or "frappe") != "frappe":
-        f("CRIT", "lease", f"lease past its grace (expired {expires}); nothing is enforced on this box (a box without a bench has no stage to show yet)")
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: uploads, accounts and progress refused, the reading continues" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "invalid":
         f("WARN", "lease", "the box's lease does not verify (wrong key, tampered, or another box's)")
     if lagging == "absent" and (raw.get("platform") or "frappe") != "frappe":
-        f("WARN", "lease", "the box's nginx does not read the lease include (a box without a bench has no include point for it yet): the notice and the pause are not shown on this box")
+        f("WARN", "lease", "the box's nginx does not read /etc/nginx/conf.d (the distribution's server.conf includes it; nginx -t on the box): the notice and the pause are not shown on this box")
     elif lagging == "absent":
         f("WARN", "lease", "the box's nginx does not read the lease include (run the erpnext role there): the notice and the pause are not shown on this box")
     elif lagging:

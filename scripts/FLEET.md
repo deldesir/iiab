@@ -51,13 +51,11 @@ and contacts live in the hub's private inventory, never in this repository.
   where there is none and reads instead the distribution's release (`IIAB_RELEASE` in
   `/etc/iiab/iiab.env`) and the free space of the box's content root — its own `content_base`
   where it records one, else the distribution's default — which the probe names beside the
-  reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `suspend`,
-  `resume`, `export`, `offboard`, `manifest capture --from`, `assistant`) refuse such a box and
-  say what will serve it instead; in a rollout (`upgrade --all`, or several boxes named) it is
-  skipped with a line and the shops go on. The nightly dunning refuses the pause itself: the
-  record still follows the money (active → grace), and only the pause waits for the lease's own
-  stage. A lease issued to such a box carries no ladder (`--ladder on` is refused until the box's
-  nginx has an include for it); a reboot waits for the box's own home page, not for an ERP it
+  reading. Commands that only mean something on a bench (`upgrade`, `rollback`, `manifest capture
+  --from`, `assistant`) refuse such a box and say what will serve it instead; in a rollout
+  (`upgrade --all`, or several boxes named) it is skipped with a line and the shops go on. The
+  pause, the export and the offboarding go through the box's own agent (below). A lease issued to such a box carries the ladder in its second meaning (the box's
+  management pauses, the reading never stops; see below); a reboot waits for the box's own home page, not for an ERP it
   does not have; the agent on an offline box of this kind applies no bench release and is not
   given the bench's upgrade script.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
@@ -412,11 +410,42 @@ the content it serves — and keeps seven days; the observer's `fleet-backup-mai
 a `box=<host>` entry in its `BOXES`, bundles and mails it like a shop's, and the hub's `backup-pull`
 mirrors it, so the check reads the copy off the box as it reads a shop's. Until a copy is off the
 box, the check says so: INFO before the first copy, WARN while the only copy is on the box, CRIT when
-even that one is old. Restore: stop the services the rows name, `tar -xzpf box-data-*.tar.gz -C /`,
-`zcat <db>.sql.gz | mysql <db>` for each dump, start the services, `fleet check <id>` — the
-`RESTORE.txt` in every mailed bundle says the same. What is not built yet, and refuses rather than
-pretending: the pause and the export, and a release that means the distribution rather than a
-bench manifest. An offline box of this kind
+even that one is old. Restore: stop the services the rows name, `for f in box-data-*.tar.gz; do tar -xzpf "$f" -C /;
+done` (oldest first, newest last), `zcat <db>.sql.gz | mysql <db>` for each dump, start the services,
+`fleet check <id>` — the
+`RESTORE.txt` in every mailed bundle says the same. Its lease is the same signed lease every box applies itself
+(`fleet lease issue`, the ladder on for a customer's box), with the second meaning of the three
+stages: the agent writes its file at `/etc/nginx/conf.d/fleet-lease.conf`, which the
+distribution's `server.conf` reads at server level, so no role has to include it. `notice` puts
+the bar on every page the box's nginx serves itself (the home page; a page an app serves
+compressed through its proxy cannot carry it, and the file store's own page policy keeps the bar
+from being dismissed there); `restricted` pauses the institution's half — the admin console and its
+command interface, the statistics pages (Matomo, AWStats, Munin), the facility, device and coach pages, the file store's
+settings, the notebooks' admin — behind a page that leads back to the reading, which goes on, and
+refuses the USB upload (the USB library itself stays readable, its form shows and does not take); `readonly` keeps all of that paused and refuses the writes — uploads, new accounts, saved
+progress, wiki edits and forms, files and their folders, notebook saves, kernels and terminals,
+running ones included — while every sign-in and sign-out still works and searching the book library is reading,
+since reading behind a login is still reading (the notebooks' sign-in makes the account on first
+use, so a newcomer at read-only gets a server where nothing can be saved or run). Paths are
+matched on the path nginx has already normalised; the refused request is rewritten to an internal
+location of the file, with its own type, so nothing else the box serves changes type and an app's
+own 503 stays its own; the bar is kept out of people's own files (the USB library under both its names, the file
+store's WebDAV and shares); a text nginx will not take is never left on disk, and the stage before stays.
+The reading is never stopped by the clock; the day code lifts a lease's stage for the day as on a
+shop, never a pause the hub asked for; the check says what is enforced. **The ladder is leverage,
+not a lock, and its enforcement is nginx's**: on the box's own network the apps also answer on their
+own ports (Kolibri's, for one), which it does not cover, and nginx cannot read a request's body, so
+a form crafted to name a login page in its address (or a parameter spelt in percent-codes) and an
+edit in its body still reaches the wiki. Its pause on demand (`fleet suspend`, and the nightly dunning past
+the grace) is at least the restricted stage — a box already read-only past its grace stays
+read-only — applied at once by the box's own agent and held until `fleet resume` lifts it, whatever
+the lease's own date says: the management off, the reading on, the bar saying it is at the
+provider's request. The hub records a pause, or its lifting, only when nginx took it; a pause that
+did not take leaves nothing pending on the box. `fleet export` and `fleet offboard` hand over the agent's
+copy of its data paths and databases, made on the spot and pulled to the hub, with a handover note
+that says how it is put back (each copy of the day in turn, newest last); the wipe, when its day comes, is the data paths the rows name. What is
+not built yet, and refuses rather than pretending: a release that means the distribution rather
+than a bench manifest. An offline box of this kind
 reports through `fleet-agent` with `PLATFORM=iiab` in its configuration, which `fleet
 agent-token` and `fleet deploy-agent` write, along with the units its services declare.
 
