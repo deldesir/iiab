@@ -422,7 +422,7 @@ def _agent_edition(tmp_path, monkeypatch, answer):
 
 def test_an_offline_box_without_a_bench_takes_its_edition_itself(tmp_path, monkeypatch, capsys):
     text = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\n"
-    c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
+    c = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
     agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": text})
     monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: iiab-2026.12" if "tail" in cmd else "")
     assert agent.upgrade(c) == 0
@@ -567,7 +567,7 @@ def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, cap
     real_run = agent.subprocess.run
     monkeypatch.setattr(agent.subprocess, "run", lambda argv, env=None, **k: subprocess.CompletedProcess(argv, 3, stdout="", stderr=""))
     monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-AHEAD: past it" if "tail" in cmd else "")
-    c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
+    c = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
     assert agent.upgrade(c) == 0 and "past it; nothing to do" in capsys.readouterr().out and not (agent.STATE / "agent-applied-edition").exists()
 
 
@@ -693,7 +693,7 @@ def test_an_offline_box_says_where_it_stands_when_it_asks(tmp_path, monkeypatch)
     asked = []
     monkeypatch.setattr(agent, "post_json", lambda url, body, **k: asked.append(body) or {"message": {"release": "", "kind": "edition"}})
     agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
-    agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"})
+    agent.upgrade({"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"})
     assert (asked[0]["have"], asked[0]["have_commit"]) == ("iiab-2026.09", "a" * 40)
 
 
@@ -745,7 +745,7 @@ def test_the_agent_never_applies_again_what_it_applied_before(tmp_path, monkeypa
     (agent.STATE).mkdir(parents=True, exist_ok=True)
     (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.09 COMMIT={'b' * 40}\nEDITION=iiab-2026.12 COMMIT={C1}\n")
     agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")   # rolled back twice, to the cut
-    c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
+    c = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
     assert agent.upgrade(c) == 0 and ran == [] and "already applied" in capsys.readouterr().out
 
 
@@ -758,3 +758,50 @@ def test_an_offline_box_on_no_edition_is_told_the_truth(scratch, fake, bench_les
     raw = checks.parse_probe(_probe_with()[1], [])
     r = checks.evaluate(next(b for b in inv["boxes"] if b["id"] == "box-004"), raw, inv, config.load_catalog())
     assert any("its agent takes iiab-2026.12 only when the box is installed at its tag" in x["message"] for x in r["findings"])
+
+
+
+AGENT_C = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t",
+           "MAINTENANCE_WINDOW": ""}
+E09 = f"release=iiab-2026.09\nkind=edition\nline=current\ncommit={'a' * 40}\nuntil=2027-03-31\n"
+E12 = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\nprevious=iiab-2026.09\n"
+
+
+def test_a_box_the_hub_reaches_never_takes_an_edition_by_its_agent(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12})
+    asked = []
+    monkeypatch.setattr(agent, "post_json", lambda *a, **k: asked.append(a) or {"message": {}})
+    assert agent.upgrade({**AGENT_C, "EDITION_BY_AGENT": ""}) == 0
+    assert ran == [] and asked == [] and "its agent takes no edition" in capsys.readouterr().out
+
+
+def test_a_move_stopped_half_way_is_never_recorded_as_applied(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.09", "kind": "edition", "manifest": E09})
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")   # stamp written, move not ended
+    agent.EDITION_STAMP.with_name(agent.EDITION_STAMP.name + ".moving").write_text("DIRECTION=forward\n")
+    assert agent.upgrade(AGENT_C) == 1 and ran == [] and "a move stopped half way" in capsys.readouterr().out
+    assert not (agent.STATE / "agent-applied-edition").exists()
+
+
+def test_a_box_moved_back_on_site_stays_until_its_line_has_something_new(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.STATE.mkdir(parents=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.09 COMMIT={'a' * 40}\nEDITION=iiab-2026.12 COMMIT={C1}\n")
+    (agent.STATE / "agent-seen-heads").write_text(f"EDITION=iiab-2026.09 COMMIT={'a' * 40}\nEDITION=iiab-2026.12 COMMIT={C1}\n")
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")    # moved back on site
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "already applied" in capsys.readouterr().out
+    answer.update(head="iiab-2027.03", head_commit="d" * 40)                                  # the line publishes a new edition
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: moved")                         # the move's verdict line
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and "taken again on the way" in capsys.readouterr().out
+    assert f"EDITION=iiab-2027.03 COMMIT={'d' * 40}" in (agent.STATE / "agent-seen-heads").read_text()
+
+
+def test_an_agent_that_starts_keeping_heads_leaves_a_box_moved_back_where_it_is(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.STATE.mkdir(parents=True)
+    (agent.STATE / "agent-applied-edition").write_text(f"EDITION=iiab-2026.12 COMMIT={C1}\n")      # an earlier agent's record, no heads kept
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    assert agent.upgrade(AGENT_C) == 0 and ran == []
+

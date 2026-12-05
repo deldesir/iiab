@@ -14,6 +14,13 @@
 #                    installed again, installed again); the apps' data is not restored
 #   MANIFEST=file    the edition's manifest (key=value lines; scripts/FLEET.md, "Editions")
 #
+# A move never leaves off a service that was enabled and running when it started. A role run alone
+# is not the full install: IIAB turns some services on by a fact another role sets while it installs
+# (mysql_enabled is set by matomo's, mediawiki's, nextcloud's … install, and written down nowhere),
+# so `runrole mysql` alone stops and disables MariaDB on a box whose matomo needs it. Whatever the
+# move's roles turned off is turned back on after them, and said; one that will not start fails the
+# move like a role that fails.
+#
 # Which roles a move runs is the edition's word, chosen when it is cut or patched (the hub shows
 # the roles that changed) and proved by its rehearsal; the box does not guess it from the diff,
 # which it only prints. Log: /root/edition-run-<date>.log. The run ends with one verdict line:
@@ -35,6 +42,7 @@ RUNROLE=${RUNROLE:-./runrole}                 # the distribution's own; it runs 
 REACH=${REACH:-$(dirname "$(readlink -f "$0")")/edition-reach.py}   # what a move reaches: the same reading as the hub's
 REACH_PYTHONS=${REACH_PYTHONS:-python3 /usr/local/ansible/bin/python3 /usr/local/ansible/bin/python}   # the first with PyYAML reads it
 ROOT_FLOOR_GB=${ROOT_FLOOR_GB:-2}             # what a role run needs on / at the least
+SYSTEMCTL=${SYSTEMCTL:-systemctl}             # the services a move leaves as it found them
 LOG=${LOG:-/root/edition-run-$(date +%F).log}
 LOCK=${LOCK:-/run/lock/bench-release.lock}    # the release lock: a reboot from the hub waits for it
 BRANCH=fleet-edition
@@ -89,6 +97,7 @@ else
   elif [ "$LINE" = long ] && [ -n "$FROM_EDITION" ] && [ "$FROM_EDITION" = "$(mval previous.long)" ]; then
     LISTS=".long"                               # the long line's jump, from its head before
   elif [ -n "$FROM_EDITION" ] && [[ "$FROM_EDITION" > "$EDITION" ]]; then
+    [ -r "$STAMP.moving" ] && fail "a move stopped half way on this box ($STAMP.moving): fleet rollback finishes it, back to where it started; nothing was touched"
     echo "EDITION-AHEAD: this box runs $FROM_EDITION, newer than $EDITION: nothing to do"
     exit 3
   else
@@ -131,7 +140,24 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
-    setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null || { FAILED_ROLE=$r; return 1; }
+    setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null || { FAILED_ROLE="role $r"; return 1; }
+  done
+  keep_services
+}
+# the services enabled and running now (a unit started by a timer, or by systemd-run, is not enabled)
+services_on() {
+  LC_ALL=C comm -12 <($SYSTEMCTL list-unit-files --type=service --state=enabled --no-legend --plain 2>/dev/null </dev/null | awk '{ print $1 }' | LC_ALL=C sort -u) \
+                    <($SYSTEMCTL list-units --type=service --state=running --no-legend --plain 2>/dev/null </dev/null | awk '{ print $1 }' | LC_ALL=C sort -u) \
+    | grep -E '^[A-Za-z0-9@._:-]+\.service$' | tr '\n' ' '
+}
+keep_services() {   # every service on when the move started, on again; one that will not start stops the list
+  local u
+  for u in ${SERVICES_ON:-}; do
+    [[ "$u" =~ ^[A-Za-z0-9@._:-]+\.service$ ]] || continue
+    $SYSTEMCTL cat "$u" >/dev/null 2>&1 </dev/null || { echo "   (service $u, on when the move started, is gone: its role removed it)"; continue; }
+    $SYSTEMCTL is-enabled --quiet "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet "$u" </dev/null 2>/dev/null && continue
+    echo "-- service $u, on when the move started, was turned off by its roles: turned back on"
+    $SYSTEMCTL enable --now "$u" >/dev/null 2>&1 </dev/null || { FAILED_ROLE="service $u (on when the move started, it would not start again)"; return 1; }
   done
   return 0
 }
@@ -162,21 +188,23 @@ if [ "$MODE" = rollback ]; then
     fi
     POP=$(sval POP "$STAMP.moving")
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
+    SERVICES_ON=$(sval SERVICES "$STAMP.moving")    # those on when the move it finishes started
   elif [ -n "$(newest)" ]; then
     POP=$(newest)
     BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
     read -r -a ROLES <<< "$(sval RUN "$HISTORY/$POP")"; AGAIN=$(sval REINSTALL "$HISTORY/$POP")
+    SERVICES_ON=$(services_on)
   else
     fail "this box records no move to return from ($HISTORY is empty)"
   fi
   role_names "${ROLES[@]}" $AGAIN || fail "the record of the move names a role that is not a role's name"
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
   root_floor
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON"
   echo "back from $(git rev-parse --short HEAD) to $(git rev-parse --short "$BACK"): roles ${ROLES[*]:-none}"
   checkout_to "$BACK" "$BACK_BRANCH" || fail "git checkout of $BACK failed"
   if ! run_roles "$AGAIN" "${ROLES[@]}"; then
-    fail "role $FAILED_ROLE failed on the way back: the checkout is at $(git rev-parse --short HEAD) and $FAILED_ROLE did not finish; fleet rollback runs the way back's roles again once the fault is mended"
+    fail "$FAILED_ROLE failed on the way back: the checkout is at $(git rev-parse --short HEAD) and it did not finish; fleet rollback runs the way back's roles again once the fault is mended"
   fi
   pop "$POP"
   rm -f "$STAMP.moving"
@@ -206,7 +234,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   HERE=() LOOSE=() STAGED=" "
   while read -r a b; do
     [ -n "$a" ] || continue
-    if [ "$a" = stage ]; then STAGED+=" $b"; [[ "$NAMED" == *" $b "* || "$LEFT" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
+    if [ "$a" = stage ]; then STAGED+="$b "; [[ "$NAMED" == *" $b "* || "$LEFT" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
     installed "$a" || continue
     HERE+=("$a")
     [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
@@ -283,20 +311,22 @@ fi
 last=$(newest)
 SLOT=$(printf '%04d' $(( ${last:+10#$last} + 1 )))
 # the record first: a move that stops anywhere after this line is finished by fleet rollback, which
-# puts the stamp back from the slot when the move got as far as filling it
-write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN"
+# puts the stamp back from the slot when the move got as far as filling it, and turns back on the
+# services that were on when it started
+SERVICES_ON=$(services_on)
+write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON"
 git checkout -q -B "$BRANCH" "$TARGET" || { rm -f "$STAMP.moving"; fail "git checkout of $TARGET failed: the checkout is where it was"; }
 if ! run_roles "$AGAIN" "${ROLES[@]}"; then
   broke=$FAILED_ROLE; again=("${RAN[@]}")
-  echo "role $broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
+  echo "$broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
   checkout_to "$HEAD_NOW" "$HEAD_BRANCH"
   # from here the record is a way back: if it stops, fleet rollback runs these roles again
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON"
   if run_roles "$AGAIN" "${again[@]}"; then
     rm -f "$STAMP.moving"
-    fail "role $broke failed under $EDITION; the box is back at $(git rev-parse --short HEAD)${FROM_EDITION:+ ($FROM_EDITION)} with ${again[*]} run again"
+    fail "$broke failed under $EDITION; the box is back at $(git rev-parse --short HEAD)${FROM_EDITION:+ ($FROM_EDITION)} with ${again[*]} run again"
   fi
-  fail "role $broke failed under $EDITION, and on the way back role $FAILED_ROLE failed too: the checkout is at $(git rev-parse --short HEAD); fleet rollback runs the way back's roles again once the fault is mended"
+  fail "$broke failed under $EDITION, and on the way back $FAILED_ROLE failed too: the checkout is at $(git rev-parse --short HEAD); fleet rollback runs the way back's roles again once the fault is mended"
 fi
 # where the box was, kept so that the way back can return to it (the stamp it had, or none), with
 # the roles this move ran: the way back runs them again

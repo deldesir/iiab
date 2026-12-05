@@ -28,6 +28,24 @@ def _commit(seed, files: dict, msg: str) -> str:
     return _git(seed, "rev-parse", "HEAD")
 
 
+SYSTEMCTL_FAKE = r"""#!/bin/bash
+d="@UNITS@"
+echo "$*" >> "$d.calls"
+case "$1" in
+  list-unit-files) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw enabled "$f" && echo "$(basename "$f") enabled enabled"; done; exit 0 ;;
+  list-units) for f in "$d"/*.service; do [ -e "$f" ] || continue; grep -qw running "$f" && echo "$(basename "$f") loaded active running x"; done; exit 0 ;;
+  cat) [ -e "$d/$2" ] ;;
+  is-enabled) grep -qw enabled "$d/$3" 2>/dev/null ;;
+  is-active) grep -qw running "$d/$3" 2>/dev/null ;;
+  enable) for n in $NOSTART; do [ "$n" = "$3" ] && exit 1; done; [ -e "$d/$3" ] && echo "enabled running" > "$d/$3" ;;
+  *) exit 0 ;;
+esac
+"""
+OFF_LINES = """for o in $OFF_ROLES; do [ "${o%%:*}" = "$1" ] && echo "disabled stopped" > "@UNITS@/${o#*:}"; done
+for k in $KILL_AT; do if [ "$k" = "$1" ]; then exec 9>&-; p=$PPID; [ "$(ps -o comm= -p "$p" | tr -d ' ')" = setsid ] && p=$(ps -o ppid= -p "$p" | tr -d ' '); kill -9 "$p"; fi; done
+"""
+
+
 class Lab:
     """c0: the box as installed; c1: the kiwix role changed (the edition's cut); c2: a default the
     kolibri role reads changed (a patch); the nginx role changes in c1 too, but this box did not
@@ -55,6 +73,14 @@ class Lab:
         rr.write_text('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "%s"\n'
                       'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\nexit 0\n' % self.calls)
         rr.chmod(0o755)
+        # the box's services: one file a unit, holding "enabled running" as it stands; a role named in
+        # OFF_ROLES (role:unit) turns its unit off, as runrole mysql alone does to MariaDB
+        self.units = tmp / "units"
+        self.units.mkdir()
+        sc = tmp / "systemctl"
+        sc.write_text(SYSTEMCTL_FAKE.replace("@UNITS@", str(self.units)))
+        sc.chmod(0o755)
+        rr.write_text(rr.read_text().replace("exit 0\n", "") + OFF_LINES.replace("@UNITS@", str(self.units)) + "exit 0\n")
         self.stamp = self.etc / "fleet-edition"
         self.log = tmp / "edition-run.log"
 
@@ -77,7 +103,7 @@ class Lab:
     def run(self, mode, manifest=None, **env):
         e = {**os.environ, "MODE": mode, "CHECKOUT": str(self.box), "STAMP": str(self.stamp), "IIAB_ENV": str(self.etc / "iiab.env"),
              "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.tmp / "runrole"), "LOG": str(self.log),
-             "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
+             "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.tmp / "systemctl"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
              "GIT_CONFIG_VALUE_0": "false", **env}
         if manifest:
             e["MANIFEST"] = str(manifest)
@@ -425,7 +451,7 @@ def test_what_a_change_reaches_counts_a_default_changed_inside_and_a_chain_of_in
     rc, out = _reach(lab, base, c3)
     assert rc == 0 and out == ["app", "helper-a", "helper-b", "monit", "www_options"]   # inside a list and a folded value; includes followed; no stage
     c4 = lab.commit({"roles/7-edu-apps/tasks/main.yml": "x: 2\n", "roles/0-init/tasks/main.yml": "y: 1\n", "roles/0-DEPRECATED-ROLES/kalite/x": "z\n"}, "c4")
-    assert _reach(lab, c3, c4) == (0, ["stage 7-edu-apps"])
+    assert _reach(lab, c3, c4) == (0, ["stage 0-init", "stage 7-edu-apps"])          # 0-init a stage of its own; the retired roles nowhere
     assert _reach(lab, "f" * 40, c4)[0] == 2
 
 
@@ -489,7 +515,7 @@ def test_a_rollback_started_at_a_console_never_waits_on_the_keyboard(lab):
     assert lab.run("upgrade", lab.manifest())[0] == 0
     e = {**os.environ, "MODE": "rollback", "CHECKOUT": str(lab.box), "STAMP": str(lab.stamp), "IIAB_ENV": str(lab.etc / "iiab.env"),
          "IIAB_STATE": str(lab.etc / "iiab_state.yml"), "RUNROLE": str(lab.tmp / "runrole"), "LOG": str(lab.log), "LOCK": str(lab.tmp / "release.lock"),
-         "ROOT_FLOOR_GB": "0"}
+         "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(lab.tmp / "systemctl")}
     proc = subprocess.Popen(["bash", str(SCRIPT)], env=e, stdin=subprocess.PIPE)            # stdin left open, as a terminal's is
     try:
         assert proc.wait(timeout=60) == 0
@@ -497,3 +523,87 @@ def test_a_rollback_started_at_a_console_never_waits_on_the_keyboard(lab):
         proc.kill()
         proc.stdin.close()
     assert lab.head() == (lab.c0, "master")
+
+
+def _units(lab, **units):
+    for name, state in units.items():
+        (lab.units / name.replace("_", "-")).write_text(state + "\n")
+
+
+def _unit(lab, name):
+    return (lab.units / name).read_text().strip()
+
+
+def test_a_service_a_role_turned_off_is_turned_back_on_both_ways(lab):
+    _units(lab, **{"mariadb.service": "enabled running", "nginx.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:mariadb.service")       # runrole kiwix turns MariaDB off
+    assert rc == 0 and verdict.startswith("EDITION-OK"), log
+    assert _unit(lab, "mariadb.service") == "enabled running" and "service mariadb.service, on when the move started" in log
+    rc, verdict, log = lab.run("rollback", OFF_ROLES="kiwix:mariadb.service")
+    assert rc == 0 and _unit(lab, "mariadb.service") == "enabled running", log
+    assert lab.head() == (lab.c0, "master")
+
+
+def test_a_service_that_was_not_on_is_left_as_it_was(lab):
+    _units(lab, **{"apt-daily.service": "static running", "matomo-old.service": "enabled stopped"})   # run by a timer; stopped by hand
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:apt-daily.service")
+    assert rc == 0, log
+    assert _unit(lab, "apt-daily.service") == "disabled stopped" and _unit(lab, "matomo-old.service") == "enabled stopped"
+    assert not [c for c in (lab.units.parent / "units.calls").read_text().splitlines() if c.startswith("enable")]
+
+
+def test_a_service_that_will_not_start_again_fails_the_move_and_returns_the_box(lab):
+    _units(lab, **{"mariadb.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES=f"kiwix:mariadb.service", NOSTART="mariadb.service")
+    assert rc == 1 and "service mariadb.service (on when the move started, it would not start again) failed under iiab-2026.12" in verdict, log
+    assert lab.head()[0] == lab.c0 and not lab.stamped()
+
+
+def test_a_move_stopped_half_way_is_finished_with_the_services_it_found(lab):
+    _units(lab, **{"mariadb.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="kiwix kolibri", commit=lab.c2), OFF_ROLES="kiwix:mariadb.service", KILL_AT="kolibri")
+    assert rc != 0 and _unit(lab, "mariadb.service") == "disabled stopped"           # killed after kiwix turned it off
+    moving = Path(str(lab.stamp) + ".moving").read_text()
+    assert "SERVICES=mariadb.service" in moving
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and _unit(lab, "mariadb.service") == "enabled running", log
+    assert lab.head() == (lab.c0, "master")
+
+
+
+def test_a_named_stage_whose_own_directory_changed_runs_with_nothing_outside_the_roles(lab):
+    assert lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri"))[0] == 0
+    lab.ran()
+    c3 = lab.commit({"roles/3-base-server/tasks/main.yml": "stage: 2\n", "roles/4-server-options/tasks/main.yml": "stage: 1\n"}, "c3")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri 3-base-server 4-server-options",
+                                                       extra=f"patch.1={c3} 2026-12-20 security x\n", from_=None))
+    assert rc == 0 and lab.ran() == [f"3-base-server {c3[:7]}", f"4-server-options {c3[:7]}"], log      # both stages, nothing outside
+
+
+def test_a_change_confined_to_0_init_is_named_and_run(lab):
+    assert lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri"))[0] == 0
+    lab.ran()
+    c3 = lab.commit({"roles/0-init/tasks/main.yml": "init: 2\n"}, "c3")
+    patch = f"patch.1={c3} 2026-12-20 security x\n"
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri", extra=patch, from_=None))
+    assert rc == 1 and "reaches 0-init" in verdict                                           # not named: refused
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri 0-init", extra=patch, from_=None))
+    assert rc == 0 and lab.ran() == [f"0-init {c3[:7]}"], log
+
+
+def test_a_file_moved_between_roles_or_named_outside_ascii_reaches_its_roles(lab):
+    base = lab.commit({"roles/kiwix/files/shared.conf": "a long enough line for git to see a rename\n" * 4}, "base")
+    (lab.seed / "roles/kolibri/files").mkdir(parents=True)
+    _git(lab.seed, "mv", "roles/kiwix/files/shared.conf", "roles/kolibri/files/shared.conf")       # moved between roles
+    c3 = lab.commit({}, "c3")
+    assert _reach(lab, base, c3) == (0, ["kiwix", "kolibri"])
+    c4 = lab.commit({"roles/nginx/files/caf\u00e9.txt": "b\n"}, "c4")
+    assert _reach(lab, c3, c4) == (0, ["nginx"])
+
+
+def test_a_box_with_a_move_stopped_half_way_is_never_called_past_its_edition(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    lab.stamp.write_text(lab.stamp.read_text().replace("EDITION=iiab-2026.12", "EDITION=iiab-2027.03"))
+    Path(str(lab.stamp) + ".moving").write_text("DIRECTION=forward\n")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(from_=None))
+    assert rc == 1 and "a move stopped half way" in verdict

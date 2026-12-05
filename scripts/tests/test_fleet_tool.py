@@ -422,7 +422,7 @@ def test_the_agent_does_not_run_a_bench_upgrade_on_a_box_without_one(scratch, ca
     agent = _agent()
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "2026.10-r1", "manifest": "release=2026.10-r1\nfrappe=" + "a" * 40 + "\n"}})
     monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: pytest.fail("a script was run"))
-    assert agent.upgrade({"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"}) == 0
+    assert agent.upgrade({"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t"}) == 0
     assert "no edition for this box on the hub" in capsys.readouterr().out
 
 
@@ -771,17 +771,33 @@ def test_lease_deploy_on_a_box_without_a_bench_installs_its_nightly_copy(lease_k
     assert "/etc/iiab/fleet-agent.conf" in copied                                          # but its agent is told what it carries, never left to guess
 
 
-def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_and_the_edition_timers(scratch, fake, bench_less, monkeypatch):
+@pytest.mark.parametrize("connectivity", ["public", "offline"])
+def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_and_the_edition_timer_only_offline(scratch, fake, bench_less, monkeypatch, connectivity):
+    """The hub moves a box it reaches (fleet upgrade, fleet rollback); only a box it cannot reach takes
+    its editions by its agent, or a rollback from the hub would be undone by the box's own timer."""
     import fleet_tool.deploy as deploy
     monkeypatch.setattr(deploy, "PUSH_CONF", scratch / "fleet.conf")
     monkeypatch.setattr(deploy, "STATE", scratch / "state")
     (scratch / "fleet.conf").write_text("FLEET_PUBLIC_URL=https://hub.example.test\nFLEET_AGENT_SECRET=" + "a" * 64 + "\n")
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", f"    connectivity: {connectivity}\n    canary_rank: 4"))
+    seen = {}
+    real_scp = fake.scp_to
+    def scp_to(box, src, dst, mode=None):
+        if dst == "/etc/iiab/fleet-agent.conf":
+            seen["conf"] = Path(src).read_text()
+        return real_scp(box, src, dst, mode) if mode else real_scp(box, src, dst)
+    monkeypatch.setattr(deploy, "scp_to", scp_to)
     fake.hosts["school.example.test"]["run"]["systemctl daemon-reload"] = (0, "reported: ok")
     assert cli.main(["deploy-agent", "box-004"]) == 0
     copied = [c[3] for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
-    assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and "/etc/systemd/system/fleet-agent-upgrade.timer" in copied
     started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "enable --now" in c[2]]
-    assert started and "fleet-agent-upgrade.timer" in started[0] and "fleet-agent-backup.timer" in started[0]
+    assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and started and "fleet-agent-backup.timer" in started[0]
+    offline = connectivity == "offline"
+    assert ("/etc/systemd/system/fleet-agent-upgrade.timer" in copied) == offline
+    assert ("enable --now fleet-agent.timer fleet-agent-upgrade.timer" in started[0]) == offline
+    assert ("disable --now fleet-agent-upgrade.timer" in started[0]) == (not offline)              # one an earlier deploy left
+    assert (("EDITION_BY_AGENT=1\n" in seen["conf"]) == offline) and "EDITION_BY_AGENT=" in seen["conf"]
 
 
 # ---- the lease's second ladder, on a box without a bench --------------------------------------

@@ -501,8 +501,9 @@ a reached role (an `include_role` or `import_role` naming it, or a dependency in
 mention of the name), followed until nothing new turns up; and, by their own directory only, the
 stages. It runs under a Python with PyYAML: the hub's own, and on the box the system's `python3` or
 the distribution's Ansible environment.
-`0-init` runs before every role and the retired roles under `0-DEPRECATED-ROLES` run nowhere, so
-neither is reached. How a reached role is run is the edition's word: `cut` and `patch` stop until
+The retired roles under `0-DEPRECATED-ROLES` run nowhere and are never reached; `0-init`, which runs
+before every role, counts as a stage (a change confined to it is named or left like any stage's). A
+file moved between two roles reaches both, and a file name git would quote is read as it is. How a reached role is run is the edition's word: `cut` and `patch` stop until
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
 or left on purpose (`--leave`); a stage is run, never installed again. A change outside the roles (a
 script, a playbook) is printed for the record; the edition names the stage role that applies it, or
@@ -534,6 +535,17 @@ out of the state file gets a plain run, which installs it); each runs in a sessi
 never holds a run started at a console. It prints the roles and files that changed since the box's
 commit, for the record. A role that fails sends the box back to the commit it started from, with
 those roles run again, and says so.
+
+A move never leaves off a service that was enabled and running when it started. A role run on its
+own is not the full install: the distribution turns some services on by a fact another role sets
+while it installs, written down nowhere (`mysql_enabled` is set by the install of matomo, mediawiki,
+nextcloud, wordpress, pbx or forgejo, and `postgresql_enabled` by moodle's), so `runrole mysql` alone
+stops and disables MariaDB on a box whose matomo needs it, at any commit. The move records the
+services that were enabled and running before its first role (in `.moving`, so a rollback that
+finishes a stopped move knows them too) and, after each list of roles, forward or back, turns back on
+any its roles turned off, saying so; one that will not start fails the move like a role that fails.
+A unit started by a timer or by `systemd-run` is not enabled and is left as it is. An edition that
+retires a service is installed again at its tag.
 
 The hub plans each box's move from its last check, which reports the edition the box runs and the
 commit its checkout stands at: a box on the edition before is sent the manifest; a box further back
@@ -592,9 +604,15 @@ first); the digest names the heads of both lines and the boxes on an
 edition that stops within four months or has stopped. The cut on the fork, a signed tag at the commit published and
 a release page with the two paragraphs `publish` writes, is made by whoever publishes it. An offline
 box takes its edition from its agent inside its window, as a shop takes its release, once the fleet
-site serves editions (`fleet push` sends them); the agent keeps the record of every edition and commit
-it applied and never applies one of them again, so a box moved back by hand stays where it was put
-until its line has a new edition or patch (a promotion only rewrites the stamp of a box standing on that commit).
+site serves editions (`fleet push` sends them); only a box the hub cannot reach does (its agent's
+configuration says `EDITION_BY_AGENT=1`, and only it gets the upgrade timer): a box the hub reaches is
+moved by the hub alone, so a `fleet rollback` is never undone by the box's own timer. The fleet site
+answers the next step along the line together with the line's head; the agent keeps the record of
+every edition and commit it applied and of every head it has seen, and takes a step it applied before
+again only on the way to a head it has not seen, so a box moved back on site stays where it was put
+until its line has a new edition or patch (a promotion only rewrites the stamp of a box standing on
+that commit). A box with a move stopped half way takes nothing and records nothing until the
+rollback that finishes it.
 
 ### The distribution's administration console, on request
 

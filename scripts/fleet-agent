@@ -543,6 +543,9 @@ def upgrade_edition(c: dict, res: dict) -> int:
     if not eid or res.get("kind") != "edition":
         print("no edition for this box on the hub (none published on its line, or the fleet site predates editions)")
         return 0
+    if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
+        print(f"edition {eid} pending: a move stopped half way on this box (fleet rollback, or MODE=rollback bash {EDITION_RUN}, finishes it)")
+        return 1
     want = {"EDITION": eid, "COMMIT": edition_target(text), "UNTIL": "", "LINE": ""}
     for line in text.splitlines():
         k, _, v = line.partition("=")
@@ -555,22 +558,33 @@ def upgrade_edition(c: dict, res: dict) -> int:
             have[k] = v.strip()
     applied = STATE / "agent-applied-edition"
     said = f"EDITION={want['EDITION']} COMMIT={want['COMMIT']}"
-    # What the agent applied is its record, as a shop's release is: a box moved back by hand (or by the
-    # hub) stays where it was put until its line has a new edition or a new patch. A promotion changes
-    # only the line and the end of patching: the box standing on that commit has its stamp rewritten.
+    # What the agent applied is its record, as a shop's release is: a box moved back on site stays where
+    # it was put until its line has a new edition or a new patch, which the fleet site's answer names
+    # (head=, head_commit=): a step applied before is taken again only on the way to a head the agent
+    # has not seen. A promotion changes only the line and the end of patching: the box standing on that
+    # commit has its stamp rewritten.
     done = applied.read_text().split("\n") if applied.exists() else []
-    if said in done and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
-        print(f"edition {eid} already applied")          # applied once and moved back since (by hand, or by the hub): left where it was put
-        return 0
-    if all(have.get(k) == v for k, v in want.items()):
+    head = f"EDITION={res.get('head')} COMMIT={res.get('head_commit')}" if res.get("head") and res.get("head_commit") else ""
+    seen_file = STATE / "agent-seen-heads"
+    seen = seen_file.read_text().split("\n") if seen_file.exists() else ([head] if done else [])   # an agent that starts keeping heads has seen today's
+
+    def record() -> None:
         STATE.mkdir(parents=True, exist_ok=True)
         if said not in done:
             applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
+        if head and head not in seen:
+            seen_file.write_text("\n".join([*seen[-49:], head]).strip() + "\n")
+        elif not seen_file.exists() and seen:
+            seen_file.write_text("\n".join(seen).strip() + "\n")
+    if said in done and not (have.get("EDITION") == eid and have.get("COMMIT") == want["COMMIT"]):
+        if not head or head in seen:
+            print(f"edition {eid} already applied")      # applied once and moved back since on site: left where it was put
+            return 0
+        print(f"edition {eid} applied before and moved back since; its line has something new ({res.get('head')}): taken again on the way")
+    if all(have.get(k) == v for k, v in want.items()):
+        record()
         print(f"edition {eid} already applied")
         return 0
-    if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
-        print(f"edition {eid} pending: a move stopped half way on this box (fleet rollback, or MODE=rollback bash {EDITION_RUN}, finishes it)")
-        return 1
     if not in_window(c):
         print(f"edition {eid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
         return 0
@@ -590,15 +604,16 @@ def upgrade_edition(c: dict, res: dict) -> int:
         print(f"edition {eid}: this box is past it; nothing to do")
         return 0
     if rc == 0 and tail.startswith("EDITION-OK"):
-        STATE.mkdir(parents=True, exist_ok=True)
-        if said not in done:
-            applied.write_text("\n".join([*done[-49:], said]).strip() + "\n")
+        record()
     report(c)
     return 0 if rc == 0 else 1
 
 
 def upgrade(c: dict) -> int:
     bench_less = (c.get("PLATFORM") or "frappe").strip().lower() != "frappe"
+    if bench_less and (c.get("EDITION_BY_AGENT") or "").strip() != "1":
+        print("the hub reaches this box and moves it (fleet upgrade, fleet rollback): its agent takes no edition")
+        return 0
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
         body = {"box_id": c["FLEET_BOX_ID"], "token": c["FLEET_AGENT_TOKEN"]}

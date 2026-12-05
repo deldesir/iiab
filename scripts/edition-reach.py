@@ -8,9 +8,9 @@ A role is reached when its directory changed; when it reads a default that chang
 YAML, so a list or a folded value that changed inside counts) or a default whose value is built from
 one that changed; or when it includes a role that is reached (an include_role or import_role naming it,
 or a dependency in its meta; followed until nothing new is found).
-0-init runs before every role, the retired roles under 0-DEPRECATED-ROLES run nowhere, and the
-stages (1-prep … 9-local-addons) include everything: none of them is reached through a default or an
-include, only through its own directory. Exit 2 when the checkout cannot answer.
+The retired roles under 0-DEPRECATED-ROLES run nowhere, and the stages (0-init, which runs before
+every role, and 1-prep … 9-local-addons, which include everything) are reached only through their
+own directory, never through a default or an include. Exit 2 when the checkout cannot answer.
 
 It must run on the Python of every box (3.10 at the least) with PyYAML, which Ansible brings."""
 import re
@@ -23,7 +23,7 @@ STAGE = re.compile(r"^[0-9]-")
 
 
 def git(checkout: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-c", "core.quotePath=false", "-C", checkout, *args], capture_output=True, text=True)
 
 
 def role_dirs(lines: str) -> set:
@@ -48,7 +48,7 @@ def defaults(checkout: str, commit: str):
 
 
 def reach(checkout: str, since: str, until: str):
-    d = git(checkout, "diff", "--name-only", since, until, "--", "roles/")
+    d = git(checkout, "diff", "--name-only", "--no-renames", since, until, "--", "roles/")   # a file moved between roles: both
     if d.returncode != 0:
         return None
     changed = role_dirs(d.stdout)
@@ -83,7 +83,7 @@ def reach(checkout: str, since: str, until: str):
         roles |= found
         frontier = found
     stages = {r for r in changed if STAGE.match(r)}
-    keep = lambda r: r != "0-init" and not r.startswith("0-DEPRECATED")   # noqa: E731
+    keep = lambda r: not r.startswith("0-DEPRECATED")   # noqa: E731
     return sorted(r for r in roles if keep(r)), sorted(r for r in stages if keep(r))
 
 

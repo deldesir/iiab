@@ -33,7 +33,9 @@ def agent_conf_text(box: dict) -> str:
             f"KUMA_PUSH_URL={kuma}\nPLATFORM={box.get('platform', 'frappe')}\nSITE={box['site']}\nBENCH={box['bench']}\n"
             f"UNITS={' '.join(monitored_units(box, catalog))}\nDATA={' '.join(data)}\nDBS={' '.join(dbs)}\n"
             f"MAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
-            f"FREEZE_WINDOWS={freeze_windows_text(box)}\n")
+            f"FREEZE_WINDOWS={freeze_windows_text(box)}\n"
+            # a box without a bench the hub cannot reach takes its editions by its agent; one the hub reaches is moved by the hub only
+            f"EDITION_BY_AGENT={'1' if box['mode'] == 'push' and not is_frappe(box) else ''}\n")
 
 
 def cmd_agent_token(a, inv):
@@ -54,12 +56,14 @@ def cmd_deploy_agent(a, inv):
     if not is_frappe(box):
         scp_to(box, EDITION_REACH, "/root/edition-reach.py")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-    wanted = ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") + \
+    by_agent = is_frappe(box) or box["mode"] == "push"     # its release taken by its agent: a shop, or a box without a bench offline
+    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if by_agent else ()) + \
         (() if is_frappe(box) else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))
     for u in wanted:
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    timers = "fleet-agent.timer fleet-agent-upgrade.timer" + ("" if is_frappe(box) else " fleet-agent-backup.timer")
-    rc, out = run_on(box, f"systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
+    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if by_agent else "") + ("" if is_frappe(box) else " fleet-agent-backup.timer")
+    off = "" if by_agent else "{ systemctl disable --now fleet-agent-upgrade.timer 2>/dev/null; true; } && "   # one an earlier deploy left
+    rc, out = run_on(box, f"systemctl daemon-reload && {off}systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
     log_action(f"deploy-agent {box['id']} rc={rc}")
