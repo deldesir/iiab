@@ -434,7 +434,7 @@ def test_an_offline_box_without_a_bench_takes_its_edition_itself(tmp_path, monke
     agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text("SINCE=2026-12-05T00:00:00Z\n")
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "iiab-2026.12", "kind": "edition", "manifest": text,
                                                                          "head": "iiab-2026.12", "head_commit": C1}})
-    assert agent.upgrade(c) == 0 and ran == [] and "not taken: this box was moved back" in capsys.readouterr().out
+    assert agent.upgrade(c) == 0 and ran == [] and "editions are paused since a move back" in capsys.readouterr().out
     agent.EDITION_STAMP.with_name("fleet-edition.hold").unlink()
     promoted = text.replace("until=2027-06-30", "until=2028-06-30").replace("line=current", "line=long")
     monkeypatch.setattr(agent, "post_json", lambda *a, **k: {"message": {"release": "iiab-2026.12", "kind": "edition", "manifest": promoted}})
@@ -779,45 +779,6 @@ def test_a_box_with_a_move_stopped_half_way_is_never_planned(scratch, fake, benc
     assert sent is None and "a move stopped half way on it: fleet rollback box-004" in why
 
 
-def _held(agent, head=""):
-    agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text("SINCE=2026-12-05T00:00:00Z\n" + (f"HEAD={head}\n" if head else ""))
-
-
-def _hold(agent):
-    h = agent.EDITION_STAMP.with_name("fleet-edition.hold")
-    return dict(line.split("=", 1) for line in h.read_text().splitlines() if "=" in line) if h.exists() else None
-
-
-def test_a_box_moved_back_stays_until_its_line_has_something_new_then_walks_the_whole_way(tmp_path, monkeypatch, capsys):
-    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2027.03", "head_commit": "d" * 40}
-    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")   # moved back two steps on site
-    _held(agent)
-    assert agent.upgrade(AGENT_C) == 0 and ran == []                                           # the head it is first told is written down
-    assert _hold(agent)["HEAD"] == f"iiab-2027.03 {'d' * 40}"
-    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "not taken" in capsys.readouterr().out  # still that head: held
-    answer.update(head="iiab-2027.06", head_commit="f" * 40)                                   # the line publishes
-    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and _hold(agent) is None
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.12\nLINE=current\nUNTIL=2027-06-30\nCOMMIT={C1}\n")      # the step made
-    answer.update(release="iiab-2027.03", manifest=E12.replace("iiab-2026.12", "iiab-2027.03").replace(C1, "d" * 40))
-    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 2                                       # and the next, with nothing to hold it
-
-
-def test_a_held_box_stays_while_the_site_names_no_head(tmp_path, monkeypatch, capsys):
-    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12})
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
-    _held(agent)
-    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "names no head" in capsys.readouterr().out
-    assert "HEAD" not in _hold(agent)
-
-
-def test_a_held_box_with_a_move_stopped_half_way_takes_nothing(tmp_path, monkeypatch, capsys):
-    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2027.03", "head_commit": "d" * 40})
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
-    _held(agent, f"iiab-2026.12 {C1}")
-    agent.EDITION_STAMP.with_name("fleet-edition.moving").write_text("DIRECTION=forward\n")
-    assert agent.upgrade(AGENT_C) == 1 and ran == [] and "a move stopped half way" in capsys.readouterr().out
-    assert _hold(agent)["HEAD"] == f"iiab-2026.12 {C1}"                                       # nothing changed while it stands
 
 
 def test_a_box_on_no_edition_says_where_its_checkout_stands(tmp_path, monkeypatch):
@@ -832,8 +793,62 @@ def test_a_box_on_no_edition_says_where_its_checkout_stands(tmp_path, monkeypatc
     assert sent[-1]["have"] == "iiab-2026.09" and sent[-1]["have_commit"] == "a" * 40           # on an edition: its stamp's commit
 
 
+def _paused(agent, pause="0123456789ab"):
+    agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text((f"ID={pause}\n" if pause else "") + "SINCE=2026-12-05T00:00:00Z\n")
 
-def test_the_check_says_an_offline_box_is_held_where_a_move_back_left_it(scratch, fake, bench_less):
+
+def _pause_file(agent):
+    return agent.EDITION_STAMP.with_name("fleet-edition.hold")
+
+
+def test_a_paused_box_takes_nothing_whatever_its_line_publishes_until_its_own_pause_is_resumed(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    _paused(agent)
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and "fleet edition resume box-004" in capsys.readouterr().out
+    answer.update(head="iiab-2027.03", head_commit="d" * 40)                                  # the line publishes: still paused
+    assert agent.upgrade(AGENT_C) == 0 and ran == []
+    answer.update(resume="ffffffffffff")                                                      # a word given for another pause
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and _pause_file(agent).exists()
+    answer.update(resume="0123456789ab")                                                      # its own
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and not _pause_file(agent).exists()
+    assert "resumed from the hub (pause 0123456789ab)" in capsys.readouterr().out
+
+
+def test_a_later_pause_is_not_lifted_by_the_word_given_for_an_earlier_one(tmp_path, monkeypatch):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "head": "iiab-2026.12", "head_commit": C1, "resume": "0123456789ab"}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    _paused(agent, "abcdefabcdef")                                                            # moved back again after the first resume
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and _pause_file(agent).exists()
+
+
+def test_a_pause_without_an_id_is_resumed_by_the_word_held(tmp_path, monkeypatch):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": "held"}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    _paused(agent, "")
+    assert agent.upgrade(AGENT_C) == 0 and len(ran) == 1 and not _pause_file(agent).exists()
+
+
+def test_fleet_agent_resume_lifts_the_pause_on_the_box(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {})
+    assert agent.resume_editions() == 0 and "no pause on this box" in capsys.readouterr().out
+    _paused(agent)
+    assert agent.resume_editions() == 0 and not _pause_file(agent).exists()
+
+
+def test_a_paused_box_with_a_move_stopped_half_way_says_the_move_first(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": "0123456789ab"})
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    _paused(agent)
+    agent.EDITION_STAMP.with_name("fleet-edition.moving").write_text("DIRECTION=forward\n")
+    assert agent.upgrade(AGENT_C) == 1 and ran == [] and "a move stopped half way" in capsys.readouterr().out
+    assert _pause_file(agent).exists()                                                        # untouched while the move stands
+
+
+def test_the_check_warns_of_a_paused_offline_box_with_the_command(scratch, fake, bench_less):
     p = scratch / "fleet.yml"
     p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
     _edition(scratch, eid="iiab-2026.09", commit="a" * 40, published=True)
@@ -841,7 +856,30 @@ def test_the_check_says_an_offline_box_is_held_where_a_move_back_left_it(scratch
     _head(scratch, current=THIS)
     inv = config.load_inventory()
     box = next(b for b in inv["boxes"] if b["id"] == "box-004")
-    for hold, words in (("1", "held where a move back on the box left it"), ("", "its agent moves it, an edition at a time")):
-        raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, edition_hold=hold)[1], [])
-        r = checks.evaluate(box, raw, inv, config.load_catalog())
-        assert any(words in x["message"] for x in r["findings"] if x["code"] == "edition"), r["findings"]
+    for have in ("iiab-2026.09", ""):
+        raw = checks.parse_probe(_probe_with(iiab_edition=have, edition_commit="a" * 40 if have else "", edition_hold="0123456789ab")[1], [])
+        found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+        assert [x["level"] for x in found] == ["WARN"] and "paused since a move back on the box (pause 0123456789ab)" in found[0]["message"]
+        assert "fleet edition resume box-004" in found[0]["message"]
+
+
+def test_fleet_edition_resume_sends_the_pause_id_of_an_offline_box_through_the_fleet_site(scratch, fake, bench_less, monkeypatch):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    connectivity: public\n    canary_rank: 4", "    connectivity: offline\n    canary_rank: 4"))
+    import fleet_tool.site as site
+    pushed = []
+    monkeypatch.setattr(site, "push", lambda inv, quiet=False: pushed.append(next(b for b in inv["boxes"] if b["id"] == "box-004").get("edition_resume")) or 0)
+    with pytest.raises(SystemExit, match="reports no pause"):
+        cli.main(["edition", "resume", "box-004"])
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_hold="0123456789ab")
+    assert cli.main(["edition", "resume", "box-004"]) == 0 and pushed == ["0123456789ab"]
+    assert "edition_resume: 0123456789ab" in (scratch / "fleet.yml").read_text()
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_hold="--x")
+    with pytest.raises(SystemExit, match="not one"):
+        cli.main(["edition", "resume", "box-004"])
+
+
+def test_fleet_edition_resume_on_a_box_the_hub_reaches_removes_the_pause(scratch, fake, bench_less):
+    fake.hosts["school.example.test"]["run"]["rm -f /etc/iiab/fleet-edition.hold"] = (0, "resumed")
+    assert cli.main(["edition", "resume", "box-004"]) == 0
+    assert any(c[0] == "run_on" and "rm -f /etc/iiab/fleet-edition.hold" in c[2] for c in fake.calls)

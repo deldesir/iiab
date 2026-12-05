@@ -321,6 +321,11 @@ def test_the_mirror_sends_what_each_box_carries(scratch, fake, bench_less, monke
     (scratch / "fleet.conf").write_text("FLEET_SITE_URL=https://fleet.example.test\nFLEET_SITE_NAME=fleet.local\nFLEET_API_KEY=k\nFLEET_API_SECRET=s\n")
     assert cli.main(["push"]) == 0
     assert {b["box_id"]: b["platform"] for b in sent["boxes"]} == {"box-001": "frappe", "box-002": "frappe", "box-003": "frappe", "box-004": "iiab"}
+    assert {b["box_id"]: b["edition_resume"] for b in sent["boxes"]} == {"box-001": "", "box-002": "", "box-003": "", "box-004": ""}
+    p = scratch / "fleet.yml"                                           # the word `fleet edition resume` left for a box without a bench
+    p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    edition_resume: 0123456789ab\n", 1))
+    assert cli.main(["push"]) == 0
+    assert next(b for b in sent["boxes"] if b["box_id"] == "box-004")["edition_resume"] == "0123456789ab"
 
 
 def test_the_nightly_dunning_pauses_a_box_without_a_bench_through_its_agent(scratch, fake, bench_less):

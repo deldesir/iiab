@@ -3,6 +3,7 @@ checkout, and a fake runrole records the roles it is asked to run (failing the o
 FAIL_ROLES). Nothing here reaches a box or the system's files: every path the script touches is
 given to it in its environment."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -675,5 +676,16 @@ def test_a_rollback_of_a_patch_leaves_off_a_service_the_patch_turned_on(lab):
 def test_a_way_back_that_ends_leaves_a_hold_and_a_move_forward_removes_it(lab):
     hold = Path(str(lab.stamp) + ".hold")
     assert lab.run("upgrade", lab.manifest())[0] == 0 and not hold.exists()
-    assert lab.run("rollback")[0] == 0 and hold.read_text().startswith("SINCE=20")
+    assert lab.run("rollback")[0] == 0
+    first = dict(line.split("=", 1) for line in hold.read_text().splitlines())
+    assert re.fullmatch(r"[0-9a-f]{12}", first["ID"]) and first["SINCE"].startswith("20")
     assert lab.run("upgrade", lab.manifest())[0] == 0 and not hold.exists()
+    assert lab.run("rollback")[0] == 0
+    assert dict(line.split("=", 1) for line in hold.read_text().splitlines())["ID"] != first["ID"]     # each pause its own
+    probe = next(ln for ln in (SCRIPT.parent / "fleet-probe").read_text().splitlines() if ln.startswith('echo "edition_hold='))
+    said = lambda: subprocess.run(["bash", "-c", probe], env={"PATH": "/usr/bin:/bin", "EDITION_STAMP": str(lab.stamp)}, capture_output=True, text=True).stdout.strip()   # noqa: E731
+    assert said() == "edition_hold=" + dict(line.split("=", 1) for line in hold.read_text().splitlines())["ID"]
+    hold.write_text("SINCE=x\n")
+    assert said() == "edition_hold=held"
+    hold.unlink()
+    assert said() == "edition_hold="

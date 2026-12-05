@@ -167,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = ps.add_parser("publish", help="make a rehearsed edition the head of its line, and write its notes"); c.add_argument("id")
     c = ps.add_parser("promote", help="a current edition that has run a quarter becomes the long one, patched eighteen months"); c.add_argument("id")
     c = ps.add_parser("follow", help="which line a box without a bench follows"); c.add_argument("id"); c.add_argument("line", choices=["current", "long"])
+    c = ps.add_parser("resume", help="lift the pause a rollback left on a box without a bench"); c.add_argument("id")
     p = sub.add_parser("upgrade", help="upgrade boxes in canary order, each followed and checked; stops at the first failure")
     p.add_argument("ids", nargs="*"); p.add_argument("--all", action="store_true")
     p.add_argument("--release", help="a manifest to pin every app to (default: the current release); an edition (iiab-YYYY.MM) for the boxes without a bench")

@@ -376,7 +376,7 @@ def _content_roots(box: dict, catalog: dict) -> list[str]:
 
 def cmd_edition(a, inv):
     return {"cut": cut, "list": list_editions, "show": show, "patch": patch, "rehearse": rehearse, "publish": publish,
-            "promote": promote, "follow": follow}[a.action](a, inv)
+            "promote": promote, "follow": follow, "resume": resume}[a.action](a, inv)
 
 
 def cut(a, inv):
@@ -777,6 +777,34 @@ def follow(a, inv):
     return 0
 
 
+def resume(a, inv):
+    """`fleet edition resume ID`: the pause a rollback left on a box without a bench, lifted. An offline
+    box's agent is told through the fleet site, by the pause's own ID from its last report, so a word
+    given for one pause never lifts a later one; on a box the hub reaches, the file is removed."""
+    box = select_boxes(inv, [a.id], False)[0]
+    if is_frappe(box):
+        sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition")
+    if box["mode"] != "push":
+        rc, out = run_on(box, "rm -f /etc/iiab/fleet-edition.hold && echo resumed")
+        log_action(f"edition resume {box['id']} rc={rc}")
+        print(f"{label(box)}: the hub moves it itself (fleet upgrade {box['id']}); " + ("its pause is removed" if rc == 0 else f"the pause could not be removed: {out[-200:]}"))
+        return 0 if rc == 0 else 1
+    from .state import latest_check
+    pause = (latest_check(box["id"]) or {}).get("edition_hold") or ""
+    if not pause:
+        sys.exit(f"fleet: {label(box)} reports no pause in its last report (fleet check {box['id']} once it has reported again)")
+    if not re.fullmatch(r"[0-9a-f]{12}|held", pause):
+        sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
+    box["edition_resume"] = pause
+    save_inventory(inv)
+    log_action(f"edition resume {box['id']} pause={pause}")
+    from .site import push
+    if push(inv, quiet=True) != 0:
+        sys.exit(f"fleet: the fleet site could not be told; fleet push carries the word to {label(box)} when it can")
+    print(f"{label(box)} resumes at its agent's next run, inside its window (pause {pause}, carried by the fleet site)")
+    return 0
+
+
 def rollback_edition(a, inv, box: dict) -> int:
     """`fleet rollback` for a box without a bench: its checkout returned to where its last move
     started and the roles that move ran run again, one move at a time. Its data is not restored."""
@@ -821,12 +849,12 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
         f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
-    if box["mode"] != "push":
-        move = f"fleet upgrade {box['id']}"
-    elif raw.get("edition_hold"):
-        move = "held where a move back on the box left it: its agent takes the next edition or patch its line publishes"
-    else:
-        move = "its agent moves it, an edition at a time, inside its window"
+    if raw.get("edition_hold") and box["mode"] == "push":
+        pause = raw["edition_hold"] if re.fullmatch(r"[0-9a-f]{12}|held", raw["edition_hold"]) else "held"
+        f("WARN", "edition", f"its editions are paused since a move back on the box (pause {pause}), on {have or 'no edition'}:"
+                             f" fleet edition resume {box['id']} lets its agent move it again")
+        return
+    move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
     if not have:
         if head:
             f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); " + (

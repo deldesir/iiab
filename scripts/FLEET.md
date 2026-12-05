@@ -474,6 +474,7 @@ fleet edition patch iiab-2026.12 --kind security --commit <sha> --note "..."   #
 fleet edition rehearse iiab-2026.12 --for long --on box-905   # before a promotion: over the long line's head
 fleet edition promote iiab-2026.12                     # after a quarter: the long edition, patched eighteen months
 fleet edition follow box-004 long                      # which line a box follows (current by default)
+fleet edition resume box-004                           # lift the pause a rollback left (an offline box: through the fleet site)
 fleet rollback box-004 --now                           # one move back; again for the one before (never to an edition by name)
 ```
 
@@ -559,9 +560,8 @@ copy (an offline box, by its agent), a box on no edition takes an edition only w
 installed at that edition's tag (`git clone --branch iiab-2026.12`, a detached checkout) or at one of
 its patches, whichever edition came before it on its line; its first upgrade stamps it. An offline box's agent tells the fleet site the edition and
 commit it stands at, and is answered the next step along its line: its own edition's newest patch
-first, then the edition that records its own as the one before (on the long line, only the edition
-promoted over it), so a box that missed a quarter steps
-forward an edition at a time, inside its window.
+first, then the edition right after its own on the recorded path to its line's head, so a box that
+missed a quarter steps forward an edition at a time, inside its window.
 
 Every move is recorded: the edition the box runs in `/etc/iiab/fleet-edition`, which the probe
 reads; where it stood before each move (its commit and branch, whatever its stamp said), with the
@@ -614,12 +614,14 @@ where the box stands (its edition and commit, or on no edition its checkout's co
 answers the edition right after it on the recorded path to its line's head (its own edition's newest
 patch first; for a box on no edition standing at an edition's tag or patch, that edition), the same
 walk as the hub's, and names the head. A way back that ends (`fleet rollback`, or `MODE=rollback` on
-the box) leaves `/etc/iiab/fleet-edition.hold`, and a move forward that ends removes it: the agent
-writes into the hold the first head the site names after the way back and takes nothing while that
-head stands, so a box moved back on site stays where it was put until its line has a new edition or
-patch, and then walks the whole way, a step at a time; while the site names no head, it stays. The
-check says a held box is held. A box with a move stopped half way takes nothing until the rollback
-that finishes it.
+the box, including the one that finishes a move stopped half way) leaves
+`/etc/iiab/fleet-edition.hold`, a pause with its own ID, and a move forward that ends removes it. A
+paused box takes no edition by its agent, whatever its line publishes, until a person resumes it:
+`fleet edition resume ID` on the hub reads the pause's ID from the box's last report and sends it
+through the fleet site (a word given for one pause never lifts a later one), or `fleet-agent resume`
+on the box. Only a person knows why a box was moved back; a security patch waits while it is paused.
+The check warns of a paused box, with the command, every night until it is resumed. A box with a
+move stopped half way takes nothing until the rollback that finishes it.
 
 ### The distribution's administration console, on request
 

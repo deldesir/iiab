@@ -6,8 +6,10 @@
   fleet-agent upgrade   fetch the current release manifest from the fleet site and, inside
                         the maintenance window, run /root/bench-upgrade.sh pinned to it; on a box
                         without a bench, the edition of the line it follows, through
-                        /root/edition-run.sh
+                        /root/edition-run.sh, unless a rollback paused it
                         (only when the manifest changed since the last applied one)
+  fleet-agent resume    lift the pause a rollback left on a box without a bench: its agent
+                        takes the next step of its line at its next run
   fleet-agent lease     verify this box's signed lease (/etc/iiab/fleet-lease.json against
                         /etc/iiab/fleet-lease.pub) and apply the ladder it carries: a renewal
                         notice on the staff pages during the last fortnight, then the desk and
@@ -557,23 +559,20 @@ def upgrade_edition(c: dict, res: dict) -> int:
         for line in EDITION_STAMP.read_text().splitlines():
             k, _, v = line.partition("=")
             have[k] = v.strip()
-    # A way back that ended on this box (fleet rollback, or MODE=rollback by hand) leaves a hold: the box
-    # stays where it was put until its line has something new. The first head of its line the fleet site
-    # names after the way back is written into the hold; a later answer naming another head lifts it.
-    head = f"{res.get('head')} {res.get('head_commit')}" if res.get("head") and res.get("head_commit") else ""
+    # A way back that ended on this box (fleet rollback, or MODE=rollback by hand) leaves a pause with its
+    # own ID: the box takes no edition until a person resumes it, from the hub (fleet edition resume: the
+    # fleet site's answer carries the ID it names) or on the box (fleet-agent resume). Nothing is guessed
+    # from what the line publishes: only a person knows why the box was moved back.
     hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
     if hold.exists():
         kept = dict(line.partition("=")[::2] for line in hold.read_text().splitlines() if "=" in line)
-        if not head:
-            print(f"edition {eid} not taken: this box was moved back ({kept.get('SINCE', '')}), and the fleet site names no head of its line to wait past")
+        pause = kept.get("ID", "") if re.fullmatch(r"[0-9a-f]{12}", kept.get("ID", "")) else "held"
+        if res.get("resume") != pause:
+            print(f"edition {eid} not taken: this box's editions are paused since a move back ({kept.get('SINCE', '')}, pause {pause}):"
+                  f" fleet edition resume {c.get('FLEET_BOX_ID') or '<id>'} on the hub, or fleet-agent resume on the box")
             return 0
-        if not kept.get("HEAD"):
-            hold.write_text(f"SINCE={kept.get('SINCE', '')}\nHEAD={head}\n")
-        if not kept.get("HEAD") or kept.get("HEAD") == head:
-            print(f"edition {eid} not taken: this box was moved back ({kept.get('SINCE', '')}); it takes the next edition or patch its line publishes after {res.get('head')}")
-            return 0
-        print(f"its line has something new since this box was moved back ({res.get('head')}): it moves again, a step at a time")
-        hold.unlink()
+        print(f"resumed from the hub (pause {pause}): it moves again, a step at a time")
+        hold.unlink(missing_ok=True)
     if all(have.get(k) == v for k, v in want.items()):
         print(f"edition {eid} already applied")
         return 0
@@ -597,6 +596,17 @@ def upgrade_edition(c: dict, res: dict) -> int:
         return 0
     report(c)
     return 0 if rc == 0 else 1
+
+
+def resume_editions() -> int:
+    """`fleet-agent resume`: the pause a rollback left, lifted on the box."""
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    if not hold.exists():
+        print("no pause on this box: its agent takes the next step of its line inside its window")
+        return 0
+    hold.unlink(missing_ok=True)
+    print("editions resumed: the agent takes the next step of its line at its next run, inside its window")
+    return 0
 
 
 def checkout_commit() -> str:
@@ -1039,9 +1049,11 @@ def apply_line(c: dict, line: str) -> int:
 
 def main() -> int:
     argv = sys.argv[1:]
-    if not argv or argv[0] not in ("report", "upgrade", "lease", "backup"):
+    if not argv or argv[0] not in ("report", "upgrade", "lease", "backup", "resume"):
         print(__doc__)
         return 2
+    if argv[0] == "resume":
+        return resume_editions()
     c = {}
     if CONF.exists():
         c = conf()
