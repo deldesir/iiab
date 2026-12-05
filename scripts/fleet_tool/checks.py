@@ -330,7 +330,7 @@ def judge_lease(raw: dict, f, suspended: bool = False) -> None:
     enforced, _, lagging = enforced.partition("!")      # "!nginx": the agent wrote its include and nginx did not take it
     held_beyond = enforced in ("restricted", "readonly") and state in ("unleased", "valid", "notice")
     if held_beyond and suspended:
-        f("INFO", "lease", "paused at the hub's request: " + ("the box's management paused, the reading continues" if (raw.get("platform") or "frappe") != "frappe" else "the desk and the storefront paused"))
+        f("INFO", "lease", "paused at the hub's request: " + ("the box's management paused, the reading continues" if (raw.get("platform") or "frappe") != "frappe" else "read-only, nothing is saved"))
     elif held_beyond:
         f("WARN", "lease", f"the box holds the {enforced} stage while its lease is {state} and the fleet has not paused it: fleet resume {raw.get('id') or ''} lifts a pause nobody lifted".rstrip())
     elif suspended and (raw.get("platform") or "frappe") != "frappe" and enforced not in ("restricted", "readonly"):
@@ -348,7 +348,7 @@ def judge_lease(raw: dict, f, suspended: bool = False) -> None:
     elif state == "restricted":
         f("CRIT", "lease", f"lease expired {expires}; desk and storefront paused, the till sells" + ("" if enforced == "restricted" and not lagging else " (not enforced on the box)"))
     elif state == "readonly" and (raw.get("platform") or "frappe") != "frappe":
-        f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: uploads, accounts and progress refused, the reading continues" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
+        f("CRIT", "lease", f"lease past its grace (expired {expires}); read-only: uploads, accounts and edits refused, the reading continues" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "readonly":
         f("CRIT", "lease", f"lease past its grace (expired {expires}); maintenance mode" + ("" if enforced == "readonly" and not lagging else " (not enforced on the box)"))
     elif state == "invalid":

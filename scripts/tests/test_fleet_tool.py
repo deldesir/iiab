@@ -457,7 +457,7 @@ def test_the_lease_words_and_the_content_words_fit_the_box(scratch, bench_less):
     said = lambda box, raw: [x["message"] for x in checks.evaluate(box, raw, inv, cat)["findings"] if x["code"] in ("lease", "content")]  # noqa: E731
     assert said(school, {"platform": "iiab", "lease": "restricted 2026-11-20 restricted ok"}) == ["lease expired 2026-11-20; the box's management paused, the reading continues"]
     assert said(school, {"platform": "iiab", "lease": "restricted 2026-11-20 - ok"}) == ["lease expired 2026-11-20; the box's management paused, the reading continues (not enforced on the box)"]
-    assert said(school, {"platform": "iiab", "lease": "readonly 2026-11-01 readonly ok"}) == ["lease past its grace (expired 2026-11-01); read-only: uploads, accounts and progress refused, the reading continues"]
+    assert said(school, {"platform": "iiab", "lease": "readonly 2026-11-01 readonly ok"}) == ["lease past its grace (expired 2026-11-01); read-only: uploads, accounts and edits refused, the reading continues"]
     assert said(shop, {"platform": "frappe", "lease": "readonly 2026-11-01 readonly!absent ok"})[0].endswith("maintenance mode (not enforced on the box)")   # read-only never claims what nginx did not take
     assert said(school, {"platform": "iiab", "content_root": "/library", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library: free 6 GB"]
     assert said(school, {"platform": "iiab", "content_root": "/library/zims", "content_mount": "/library", "content_free_gb": "6"}) == ["content partition /library/zims on /library: free 6 GB"]
@@ -807,19 +807,32 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
     bar = re.compile(agent.STAFF_PATHS_IIAB)
     assert all(bar.search(p) for p in ("/", "/home/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/"))
     assert not any(bar.search(p) for p in ("/usb", "/usb/doc.html", "/local_content/doc.html", "/nextcloud/remote.php/dav/files/a/page.html", "/nextcloud/s/abc",
-                                           "/nextcloud/index.php/s/abc", "/nextcloud/public.php/webdav"))
+                                           "/nextcloud/index.php/s/abc", "/nextcloud/public.php/webdav",
+                                           "/upload2usb/upload-simple.php"))      # the subrequest the USB pages pull in shares their variables
     paused = re.compile(agent.PAUSED_PATHS_IIAB)
     assert all(paused.search(p) for p in ("/admin", "/admin/", "/kolibri/en/facility/", "/kolibri/es-419/device", "/kolibri/en/coach",
                                           "/nextcloud/settings/users", "/nextcloud/index.php/settings/users", "/jupyterhub/hub/admin",
                                           "/munin", "/muninindex.html", "/awstats.pl", "/awstatsx", "/cgi-bin/awstats.pl", "/iiab-cmd-service/cmd",
                                           "/matomo", "/matomo/index.php"))
+    assert not any(paused.search(p) for p in ("/kolibri/api/device/deviceinfo/", "/kolibri/api/coach/x", "/kolibri/api/facility/y"))   # the pages, not every API call
+    managed = re.compile(agent.PAUSED_REQUESTS_IIAB, re.I)
+    assert all(managed.search(r) for r in ("GET /books/admin/user/new?", "POST /books/admin/user/new?", "POST /books/upload?", "GET /livres/admin/config?",
+                                           "GET /libros/register?", "GET /wiki/Special:CreateAccount?", "POST /wiki/Special:CreateAccount?",
+                                           "GET /wiki/Special:Upload?", "GET /wiki/special:createaccount?", "GET /w/index.php/Special:UserRights/X?",
+                                           "GET /w/index.php?title=Special:CreateAccount", "GET /w/index.php?title=Special%3ACreateAccount&returnto=X",
+                                           "GET /w/index.php?title=Main_Page&title=Special:Upload", "GET /w/index.php?action=view&title=Special:Block/Bob"))
+    assert not any(managed.search(r) for r in ("GET /books/?", "GET /books/book/3?", "POST /books/login?", "GET /wiki/Accueil?", "GET /wiki/Special:UserLogin?",
+                                               "GET /w/index.php?title=Special:UserLogout", "GET /w/index.php?title=Uploads_explained",
+                                               "GET /wiki/Special:Uploads_explained_elsewhere?", "GET /kolibri/en/learn/?"))
     assert not any(paused.search(p) for p in ("/", "/home/", "/usb", "/usb/", "/kiwix/wikipedia_fr/A/Haiti", "/kolibri/en/learn/", "/books/", "/maps/", "/wiki/Accueil",
                                               "/nextcloud/apps/files/", "/administrator-guide",
                                               "/upload2usb/upload-simple.php"))        # the form the USB listing pulls in: shown; the upload itself is refused
     upload = re.compile(agent.UPLOAD_PATHS_IIAB)
     assert upload.search("POST /upload2usb/upload-file.php?") and not upload.search("GET /upload2usb/upload-simple.php?")
     writes = re.compile(agent.WRITE_PATHS_IIAB)
-    refused = ("POST /upload2usb/upload-file.php?", "POST /kolibri/api/logger/sessionlog/?", "POST /kolibri/api/auth/facilityuser/?", "PUT /nextcloud/remote.php/dav/files/x?",
+    refused = ("POST /upload2usb/upload-file.php?", "POST /kolibri/api/auth/facilityuser/?", "POST /kolibri/api/lessons/lesson/?", "PUT /nextcloud/remote.php/dav/files/x?",
+               "POST /jupyterhub/user/alice/lab/api/extensions?", "GET /w/index.php?title=X&action=rollback&from=Bob&token=t",
+               "GET /wiki/X?action=markpatrolled&rcid=3&token=t",
                "MKCOL /nextcloud/remote.php/dav/files/x/new?", "MOVE /nextcloud/remote.php/dav/files/x/a?", "POST /w/index.php?action=submit", "POST /w/index.php?",
                "POST /w/index.php?action=edit&UserLogin=1", "POST /w/api.php?", "POST /w/rest.php/v1/page/X?", "DELETE /books/admin/book/3?",
                "POST /livres/upload?", "POST /libros/register?", "POST /livres/admin/user/new?",
@@ -835,7 +848,9 @@ def test_the_second_ladder_pauses_the_management_and_never_the_reading():
             "POST /books/login?", "POST /livres/login?", "POST /w/index.php?title=Special:UserLogin&action=submitlogin",
             "POST /w/index.php?title=Special%3AUserLogin&action=submitlogin", "POST /wiki/Special:UserLogin?returnto=Main_Page",
             "GET /jupyterhub/user/alice/api/contents/x?", "POST /erp/api/method/login?",
-            "POST /books/advsearch?", "POST /livres/ajax/view?", "POST /w/index.php?title=Special:UserLogout", "POST /wiki/Special:UserLogout?")
+            "POST /books/advsearch?", "POST /livres/ajax/view?", "POST /w/index.php?title=Special:UserLogout", "POST /wiki/Special:UserLogout?",
+            "POST /kolibri/api/logger/trackprogress/?", "PUT /kolibri/api/logger/trackprogress/s1/?", "POST /kolibri/api/logger/sessionlog/?",
+            "GET /w/index.php?title=X&action=history", "GET /wiki/X?action=raw")    # a course's progress: Kolibri opens nothing without it
     assert not any(writes.search(w) for w in kept), [w for w in kept if writes.search(w)]      # signing in to read stays
     ro = agent.render_nginx("readonly", st, today, "iiab")
     assert "location = /__fleet_lease_readonly { internal; default_type text/plain; charset utf-8;" in ro and 'set $fleet_lease_write "$request_method $uri?$args";' in ro
@@ -901,9 +916,12 @@ def _serve(where, rendered: str, port: int):
         pytest.skip("nginx is not installed here")
     where.mkdir(parents=True, exist_ok=True)
     (where / "lease.conf").write_text(rendered)
-    conf = f"""pid {where}/nginx.pid; error_log {where}/error.log; daemon on;
+    (where / "usbfiles").mkdir(exist_ok=True)
+    (where / "usbfiles" / "long.html").write_text("<html><body>" + "a long lesson plan. " * 8000 + "</body></html>")   # 160 KB: past what the reader saw leak
+    user = "user root; " if os.geteuid() == 0 else ""           # a worker that can read the scratch tree's files (a test's directory is the runner's alone)
+    conf = f"""{user}pid {where}/nginx.pid; error_log {where}/error.log; daemon on;
 events {{}}
-http {{ access_log off; default_type text/html; client_body_temp_path {where}; proxy_temp_path {where}; fastcgi_temp_path {where}; uwsgi_temp_path {where}; scgi_temp_path {where};
+http {{ access_log off; sendfile on; default_type text/html; client_body_temp_path {where}; proxy_temp_path {where}; fastcgi_temp_path {where}; uwsgi_temp_path {where}; scgi_temp_path {where};
   server {{ listen 127.0.0.1:{port};
     include {where}/lease.conf;
     location = / {{ return 302 /home/; }}
@@ -911,6 +929,8 @@ http {{ access_log off; default_type text/html; client_body_temp_path {where}; p
     location /usb {{ add_before_body /upload2usb/upload-simple.php; return 200 '<html><head><title>teacher</title></head><body>a teacher file</body></html>'; }}
     location /upload2usb/ {{ return 200 '<form>upload</form>'; }}
     location /local_content/ {{ add_before_body /upload2usb/upload-simple.php; return 200 '<html><body>a teacher file</body></html>'; }}
+    location /usbfiles/ {{ alias {where}/usbfiles/; add_before_body /upload2usb/upload-simple.php; }}
+    location /kolibri/ {{ return 200 'kolibri'; }}
     location /matomo {{ return 200 'matomo'; }}
     location /books/ {{ return 200 '<html><body>books</body></html>'; }}
     location /munin {{ return 200 'munin'; }}
@@ -919,7 +939,7 @@ http {{ access_log off; default_type text/html; client_body_temp_path {where}; p
     location /admin {{ return 200 '<html><body>console</body></html>'; }}
     location /livres/ {{ return 200 'livres'; }}
     location ^~ /nextcloud {{ return 503 'nextcloud own maintenance'; }}
-    location ~ /\. {{ deny all; }}
+    location ~ /\\. {{ deny all; }}
   }}
 }}
 """
@@ -957,6 +977,15 @@ def test_a_box_without_a_bench_serves_each_stage_as_written(tmp_path):
             assert code == 503                                                              # the upload itself does not take
             code, ctype, body = _ask(port, "/local_content/doc.html")
             assert code == 200 and "fleet-lease-bar" not in body and "Service paused" not in body
+            code, ctype, body = _ask(port, "/usbfiles/long.html")
+            assert code == 200 and len(body) > 150000 and "fleet-lease-bar" not in body             # a long file of the teacher's, sent as a file
+            for path, method in (("/kolibri/api/logger/trackprogress/", "POST"), ("/kolibri/api/logger/trackprogress/s1/", "PUT")):
+                code, ctype, body = _ask(port, path, method)
+                assert code == 200 and body == "kolibri", (stage, path)                       # the viewer's progress session: the reading
+            for path, method in (("/books/admin/user/new", "GET"), ("/books/upload", "POST"), ("/wiki/Special:CreateAccount", "GET"),
+                                 ("/w/index.php?title=Special%3AUpload", "GET")):
+                code, ctype, body = _ask(port, path, method)
+                assert code == 503 and ctype.startswith("text/html") and "Back to the library" in body, (stage, path)
             for path in ("/admin", "/muninindex.html", "/cgi-bin/awstats.pl", "/matomo/index.php"):
                 code, ctype, body = _ask(port, path)
                 assert code == 503 and ctype.startswith("text/html"), (stage, path)          # the management stays paused at read-only too
@@ -971,7 +1000,7 @@ def test_a_box_without_a_bench_serves_each_stage_as_written(tmp_path):
                 code, ctype, body = _ask(port, "/wiki/Main_Page?action=submit", "POST")
                 assert code == 200                                                          # restricted pauses the management, not the writing
             else:
-                code, ctype, body = _ask(port, "/livres/upload", "POST")
+                code, ctype, body = _ask(port, "/livres/shelf/add/1", "POST")
                 assert code == 503 and ctype.startswith("text/plain") and "O\u2019Brien" in body
                 code, ctype, body = _ask(port, "/livres/login", "POST")
                 assert code == 200                                                        # signing in to read stays
@@ -996,6 +1025,12 @@ def test_every_stage_of_either_ladder_is_nginx_the_box_will_start_with(tmp_path)
         assert ok, f"iiab {stage}: {err[-300:]}"
         ok, err = _nginx_accepts(tmp_path / f"shop-{stage}", agent.render_nginx(stage, st, dt.date(2026, 11, 25)), inside_location=True)
         assert ok, f"shop {stage}: {err[-300:]}"
+    long_words = {"v": 1, "box": "box-004", "expires": "2026-11-20", "ladder": True, "provider": "P" * 900, "contact": "C" * 900}
+    bounded = dict(st, provider=str(long_words["provider"])[:120], contact=str(long_words["contact"])[:160])   # as the agent reads a lease
+    for stage in ("notice", "restricted", "readonly"):
+        ok, err = _nginx_accepts(tmp_path / f"iiab-long-{stage}", agent.render_nginx(stage, dict(bounded, suspended={"reason": "x", "since": "2026-11-20"}),
+                                                                                  dt.date(2026, 11, 25), "iiab"), inside_location=False)
+        assert ok, f"iiab long words {stage}: {err[-300:]}"
     forced = dict(st, suspended={"reason": "unpaid", "since": "2026-11-20"})
     ok, err = _nginx_accepts(tmp_path / "iiab-forced", agent.render_nginx("restricted", forced, dt.date(2026, 11, 25), "iiab"), inside_location=False)
     assert ok, f"iiab forced pause: {err[-300:]}"
@@ -1280,31 +1315,125 @@ def test_a_stage_lifted_stays_lifted_when_nginx_refuses_for_another_reason(tmp_p
     assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == ""                     # the next reload lifts it
 
 
-def test_the_agent_lifts_maintenance_mode_only_from_the_old_form_of_read_only(tmp_path, monkeypatch):
+OLD_FORM = "# written by fleet-agent lease: stage readonly (lease expires 2026-11-01, checked 2026-12-02).\ndefault_type text/html;\nset $fleet_lease_bar '';\n"
+
+
+def _old_form_shop(lease, tmp_path, monkeypatch, expires, issued):
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    _lab_bench(tmp_path, maintenance=1)                                   # the agent before 2026-12-03 held read-only with maintenance mode
+    agent.LEASE_NGINX.write_text(OLD_FORM)
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / "state" / "lease-state.json").write_text(json.dumps({"state": "readonly", "enforced": "readonly", "ladder": True}))
+    agent.LEASE.write_text(json.dumps(lease.sign({"v": 1, "box": "box-002", "issued": issued, "expires": expires, "grace_days": 15, "ladder": True})))
+    return agent, c
+
+
+def test_the_agent_lifts_maintenance_mode_only_from_the_old_form_of_read_only(lease_key, tmp_path, monkeypatch):
     """Before 2026-12-03 the agent held read-only with the bench's maintenance mode, and its include
     carried the bar and no write refusal. That form is brought to the new once; beside the new form,
     a maintenance mode is the hub's or an operator's."""
-    agent = _agent()
+    agent, c = _lab_agent(lease_key, tmp_path, monkeypatch)
     lifted = []
     monkeypatch.setattr(agent, "maintenance_flag", lambda c: True)
     monkeypatch.setattr(agent, "maintenance", lambda c, on: lifted.append(on) or 0)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-002", "issued": "2026-10-01", "expires": "2026-11-01", "grace_days": 15, "ladder": True})))
+    agent.lease(c, dt.date(2026, 12, 5))
+    agent.lease(c, dt.date(2026, 12, 6))
+    assert "$fleet_lease_write" in agent.LEASE_NGINX.read_text() and lifted == []           # the new form, and a maintenance mode it did not set
+
+
+def test_a_renewed_shop_leaves_the_old_maintenance_mode_even_when_nginx_refused_first(lease_key, tmp_path, monkeypatch):
+    agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2027-01-04", issued="2026-12-05")
+    ran = []
+    monkeypatch.setattr(agent, "run", lambda cmd: ran.append(cmd) or 0)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: False)             # the first run: nginx refuses (another file of the box)
+    agent.lease(c, dt.date(2026, 12, 5))
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert st["lift_maintenance"] == "2026-12-05" and not any("set-maintenance-mode off" in r for r in ran)
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.lease(c, dt.date(2026, 12, 6))
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert any("set-maintenance-mode off" in r for r in ran) and "lift_maintenance" not in st and st["enforced"] == ""
+
+
+def test_a_maintenance_lift_that_failed_is_tried_again_for_a_week(lease_key, tmp_path, monkeypatch):
+    agent, c = _old_form_shop(lease_key, tmp_path, monkeypatch, expires="2026-11-01", issued="2026-10-01")   # still past its grace
+    calls, rc = [], {"v": 1}
+    monkeypatch.setattr(agent, "maintenance", lambda c, on: calls.append(on) or rc["v"])
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    agent.lease(c, dt.date(2026, 12, 5))                                  # nginx takes the new form; the bench fails the lift
+    assert calls == [False] and json.loads((tmp_path / "state" / "lease-state.json").read_text())["lift_maintenance"] == "2026-12-05"
+    rc["v"] = 0
+    agent.lease(c, dt.date(2026, 12, 6))
+    assert calls == [False, False] and "lift_maintenance" not in json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    agent.lease(c, dt.date(2026, 12, 7))
+    assert calls == [False, False]                                        # met: nothing owed any more
+    # a lift that keeps failing is left to a hand after a week: a later maintenance mode may be the hub's pause
+    agent2, c2 = _old_form_shop(lease_key, tmp_path / "b", monkeypatch, expires="2026-11-01", issued="2026-10-01")
+    calls2 = []
+    monkeypatch.setattr(agent2, "maintenance", lambda c, on: calls2.append(on) or 1)
+    monkeypatch.setattr(agent2, "nginx_reload", lambda: True)
+    for d in (5, 6, 12, 13):
+        agent2.lease(c2, dt.date(2026, 12, d))
+    assert calls2 == [False, False, False]                                 # the 5th, 6th and 12th; not after the week
+
+
+def test_a_lift_whose_reload_stopped_is_reloaded_on_the_next_run(lease_key, tmp_path, monkeypatch):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "fleet-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", lease_key.pub_path())
+    c = {"PLATFORM": "iiab", "FLEET_BOX_ID": "box-004", "TIMEZONE": "UTC"}
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-004", "issued": "2026-10-01", "expires": "2026-11-20", "grace_days": 30, "ladder": True})))
+    reloads = []
+    monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
+    agent.lease(c, dt.date(2026, 11, 25))                                 # restricted, loaded
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-004", "issued": "2026-11-26", "expires": "2027-01-26", "grace_days": 30, "ladder": True})))
+
+    def boom():
+        raise OSError(12, "Cannot allocate memory")
+    monkeypatch.setattr(agent, "nginx_reload", boom)
+    with pytest.raises(OSError):
+        agent.lease(c, dt.date(2026, 11, 26))                             # renewed; the file emptied, the run stopped in its reload
+    monkeypatch.setattr(agent, "nginx_reload", lambda: reloads.append(1) or True)
+    agent.lease(c, dt.date(2026, 11, 26))
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert reloads == [1, 1] and st["enforced"] == ""                      # nginx told this time
+
+
+def test_a_platform_corrected_leaves_no_ladder_of_the_old_one(lease_key, tmp_path, monkeypatch):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
     monkeypatch.setattr(agent, "LEASE_NGINX", tmp_path / "fleet-lease.conf")
+    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "fleet-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", lease_key.pub_path())
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-004", "issued": "2026-10-01", "expires": "2026-11-20", "grace_days": 30, "ladder": True})))
+    agent.lease({"PLATFORM": "iiab", "FLEET_BOX_ID": "box-004", "TIMEZONE": "UTC"}, dt.date(2026, 11, 25))
+    assert "stage restricted" in (tmp_path / "conf.d" / "fleet-lease.conf").read_text()
     monkeypatch.setattr(agent, "nginx_includes", lambda platform="frappe": True)
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-004", "issued": "2026-11-26", "expires": "2027-01-26", "grace_days": 30, "ladder": True})))
+    c = {"PLATFORM": "frappe", "FLEET_BOX_ID": "box-004", "TIMEZONE": "UTC", "BENCH": str(_lab_bench(tmp_path)), "SITE": "site.local"}
+    agent.lease(c, dt.date(2026, 11, 26))
+    assert (tmp_path / "conf.d" / "fleet-lease.conf").read_text() == ""
+
+
+def test_the_day_code_lifts_the_leases_own_read_only_under_a_hub_pause(lease_key, tmp_path, monkeypatch):
+    agent = _agent()
+    _pause_lab(agent, tmp_path, monkeypatch)
     monkeypatch.setattr(agent, "nginx_reload", lambda: True)
-    st = _school_lease(expires="2026-11-01", days_left=-35)
-    new_form = agent.render_nginx("readonly", st, dt.date(2026, 12, 5))
-    assert "$fleet_lease_write" in new_form
-    (tmp_path / "fleet-lease.conf").write_text(new_form)
-    agent.apply_stage({}, "readonly", "readonly", agent.render_nginx("readonly", st, dt.date(2026, 12, 6)))
-    assert lifted == []                                                                      # the hub's or an operator's maintenance mode
-    old_form = "# written by fleet-agent lease: stage readonly (lease expires 2026-11-01, checked 2026-12-02).\ndefault_type text/html;\nset $fleet_lease_bar '';\n"
-    (tmp_path / "fleet-lease.conf").write_text(old_form)
-    monkeypatch.setattr(agent, "nginx_reload", lambda: False)                                # nginx refuses the new form
-    agent.apply_stage({}, "readonly", "readonly", new_form)
-    assert lifted == [] and (tmp_path / "fleet-lease.conf").read_text() == old_form           # read-only still held by maintenance mode
-    monkeypatch.setattr(agent, "nginx_reload", lambda: True)
-    agent.apply_stage({}, "readonly", "readonly", new_form)
-    assert lifted == [False]                                                                 # the old form, brought to the new once, after nginx took it
+    monkeypatch.setattr(agent, "LEASE", tmp_path / "fleet-lease.json")
+    monkeypatch.setattr(agent, "LEASE_PUB", lease_key.pub_path())
+    agent.LEASE.write_text(json.dumps(lease_key.sign({"v": 1, "box": "box-004", "issued": "2026-09-01", "expires": "2026-10-01", "grace_days": 15, "ladder": True})))
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / "state" / "suspended.json").write_text(json.dumps({"reason": "unpaid", "since": "2026-11-01"}))
+    (tmp_path / "state" / "lease-unlock").write_text("2026-12-05\n")
+    agent.lease({"PLATFORM": "iiab", "FLEET_BOX_ID": "box-004", "TIMEZONE": "UTC"}, dt.date(2026, 12, 5))
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    assert st["unlocked"] == "2026-12-05" and st["enforced"] == "restricted"   # the hub's pause holds, the lease's read-only is lifted for the day
+    agent.lease({"PLATFORM": "iiab", "FLEET_BOX_ID": "box-004", "TIMEZONE": "UTC"}, dt.date(2026, 12, 6))
+    assert json.loads((tmp_path / "state" / "lease-state.json").read_text())["enforced"] == "readonly"
 
 
 def test_the_export_and_the_offboarding_of_a_box_without_a_bench_hand_over_its_copy(scratch, fake, bench_less, capsys):

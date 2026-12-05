@@ -421,22 +421,33 @@ the bar on every page the box's nginx serves itself (the home page; a page an ap
 compressed through its proxy cannot carry it, and the file store's own page policy keeps the bar
 from being dismissed there); `restricted` pauses the institution's half — the admin console and its
 command interface, the statistics pages (Matomo, AWStats, Munin), the facility, device and coach pages, the file store's
-settings, the notebooks' admin — behind a page that leads back to the reading, which goes on, and
-refuses the USB upload (the USB library itself stays readable, its form shows and does not take); `readonly` keeps all of that paused and refuses the writes — uploads, new accounts, saved
-progress, wiki edits and forms, files and their folders, notebook saves, kernels and terminals,
-running ones included — while every sign-in and sign-out still works and searching the book library is reading,
+settings, the notebooks' admin, the book library's administration, upload and registration, the
+wiki's account creation, upload, rights and blocks — behind a page that leads back to the reading,
+which goes on, and refuses the USB upload (the USB library itself stays readable, its form shows and
+does not take); `readonly` keeps all of that paused and refuses the writes — uploads, new accounts,
+wiki edits and forms, files and their folders, notebook saves, kernels, terminals and extensions,
+running ones included — while every sign-in still works and searching the book library is reading,
 since reading behind a login is still reading (the notebooks' sign-in makes the account on first
-use, so a newcomer at read-only gets a server where nothing can be saved or run). Paths are
+use, so a newcomer at read-only gets a server where nothing can be saved or run). A course's
+progress is still kept at read-only: Kolibri opens no video, document or exercise until it has
+started a progress session, so refusing it would stop the reading. The wiki's sign-out from its
+menu posts through the wiki's API, which also carries its edits, and is refused with them; its
+sign-out page's own form works. Paths are
 matched on the path nginx has already normalised; the refused request is rewritten to an internal
 location of the file, with its own type, so nothing else the box serves changes type and an app's
 own 503 stays its own; the bar is kept out of people's own files (the USB library under both its names, the file
-store's WebDAV and shares); a text nginx will not take is never left on disk, and the stage before stays.
+store's WebDAV and shares) and out of the USB upload form those pages pull in; a text nginx will not take is never
+left on disk, and the stage before stays; a box whose platform is corrected has the other platform's
+file emptied on its next run.
 The reading is never stopped by the clock; the day code lifts a lease's stage for the day as on a
 shop, never a pause the hub asked for; the check says what is enforced. **The ladder is leverage,
 not a lock, and its enforcement is nginx's**: on the box's own network the apps also answer on their
 own ports (Kolibri's, for one), which it does not cover, and nginx cannot read a request's body, so
 a form crafted to name a login page in its address (or a parameter spelt in percent-codes) and an
-edit in its body still reaches the wiki. Its pause on demand (`fleet suspend`, and the nightly dunning past
+edit in its body still reaches the wiki. The wiki's special pages are matched by their English
+names; a wiki whose content language was changed answers to localised names the ladder does not
+know. The file store's text editor writes through a session it opens even to show a note, so at
+read-only a note is read from the file list or downloaded, not opened in the editor. Its pause on demand (`fleet suspend`, and the nightly dunning past
 the grace) is at least the restricted stage — a box already read-only past its grace stays
 read-only — applied at once by the box's own agent and held until `fleet resume` lifts it, whatever
 the lease's own date says: the management off, the reading on, the bar saying it is at the
