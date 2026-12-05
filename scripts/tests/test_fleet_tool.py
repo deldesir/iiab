@@ -293,7 +293,7 @@ def test_a_bench_less_box_joins_the_digest_and_the_shops_lines_do_not_change(scr
 def test_a_bench_release_is_refused_to_a_box_without_a_bench(scratch, fake, bench_less):
     with pytest.raises(SystemExit, match="a bench release is not an edition"):
         cli.main(["upgrade", "box-004", "--release", "2026.10-r1"])
-    with pytest.raises(SystemExit, match="goes back to an edition"):
+    with pytest.raises(SystemExit, match="one move at a time"):
         cli.main(["rollback", "box-004", "--release", "2026.10-r1", "--now"])
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]     # nothing was sent to the box
 

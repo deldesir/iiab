@@ -30,7 +30,7 @@ LINES = ("current", "long")
 CURRENT_MONTHS, LONG_MONTHS = 6, 18           # how long each line is patched: a quarter beside the next current edition; eighteen months
 PROMOTE_AFTER_DAYS = 90                       # a long edition is a current one that has run a quarter
 PATCH_KINDS = ("security", "content")
-MARKERS = "EDITION-PREFLIGHT-OK|EDITION-OK|EDITION-ROLLBACK-OK|EDITION-FAILED"
+MARKERS = "EDITION-PREFLIGHT-OK|EDITION-OK|EDITION-ROLLBACK-OK|EDITION-AHEAD|EDITION-FAILED"
 # What a cut reads of the content: the library files and the course packs, each with its date and
 # size (the gigabytes are there), and a total per content root for the rest.
 CONTENT_FILES = r"\( -name '*.zim' -o -path '*/content/databases/*.sqlite3' \) ! -name '*=*'"   # a name holding = is not listed; the hub reads the listing apart from the checkout's facts
@@ -141,18 +141,20 @@ def published_once(m: dict) -> bool:
 
 
 def rehearsal(m: dict, line: str) -> dict:
-    """The last rehearsal of an edition for a line: the box, the edition it started from, the day,
-    the outcome, and the commit it proved (a patch added after it is not proved by it)."""
+    """The last rehearsal of an edition for a line: the box, the edition it started from and the
+    commit that edition put boxes on then (its patches included), the day, the outcome, and the
+    commit it proved (a patch added after it is not proved by it)."""
     parts = (m.get(f"rehearsed.{line}") or "").split()
-    if len(parts) < 4:
+    if len(parts) < 5:
         return {}
-    return {"box": parts[0], "from": parts[1], "day": parts[2], "ok": parts[3] == "ok", "target": parts[4] if parts[3] == "ok" and len(parts) > 4 else "",
-            "why": " ".join(parts[4:]) if parts[3] != "ok" else ""}
+    ok = parts[4] == "ok"
+    return {"box": parts[0], "from": parts[1], "from_commit": parts[2], "day": parts[3], "ok": ok,
+            "target": parts[5] if ok and len(parts) > 5 else "", "why": " ".join(parts[5:]) if not ok else ""}
 
 
 def proved_for(m: dict, line: str, prev: str) -> str | None:
     """None when the edition, at its current commit, has installed over `prev` (the head of `line`,
-    or none); else why not, in a line."""
+    or none) as its boxes run it, newest patch included; else why not, in a line."""
     r = rehearsal(m, line)
     if not r:
         return f"it has not been rehearsed over {prev or 'a box as installed'}"
@@ -160,14 +162,42 @@ def proved_for(m: dict, line: str, prev: str) -> str | None:
         return f"its last rehearsal failed ({r['why']})"
     if r["from"] != (prev or "none"):
         return f"it was rehearsed from {r['from']}, and the {line} line is at {prev or 'no edition'}"
+    if prev and r["from_commit"] != edition_target(maybe_edition(prev)):
+        return f"it was rehearsed from {prev} at {r['from_commit'][:10]}, and {prev}'s boxes now run {edition_target(maybe_edition(prev))[:10]} (a patch came since)"
     if r["target"] != edition_target(m):
         return f"it was rehearsed at {r['target'][:10] or '?'}, and it puts a box on {edition_target(m)[:10]} now (a patch came after)"
     return None
 
 
-def run_edition(box: dict, eid: str | None, mode: str) -> bool:
+def changed_roles(since: str, until: str) -> list[str] | None:
+    """The role directories that differ between two commits, in the hub's checkout (fetched first);
+    None when the hub cannot read it. 0-init is left out: it runs before every role."""
+    run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
+               "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
+    rc, out, _ = run_local(["git", "-C", IIAB_CHECKOUT, "diff", "--name-only", since, until, "--", "roles/"])
+    if rc != 0:
+        return None
+    return sorted({ln.split("/")[1] for ln in out.splitlines() if ln.count("/") >= 2} - {"0-init"})
+
+
+def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str) -> None:
+    """A role that changed reaches a box only when the edition names it (run= or reinstall=): each one
+    is named, or left on purpose (--leave: a role no box of the line carries, a change that needs no
+    run), or the command stops."""
+    if changed is None:
+        sys.exit(f"fleet: the roles that changed {what} cannot be read in the hub's checkout ({IIAB_CHECKOUT}): fetch it, then try again")
+    loose = [r for r in changed if r not in named | left]
+    if loose:
+        sys.exit(f"fleet: the roles {', '.join(loose)} changed {what} and the edition names none of them: --run ROLE (run by name), --reinstall ROLE"
+                 " (installed again), or --leave ROLE (it needs no run on a box of this line); a role nobody names never reaches a box")
+    if changed:
+        print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
+
+
+def run_edition(box: dict, eid: str | None, mode: str) -> str:
     """edition-run.sh on the box under systemd-run (a dropped ssh session does not stop it half
-    way), followed in its log to its verdict, as a shop's upgrade is followed."""
+    way), followed in its log to its verdict, as a shop's upgrade is followed: "ok", "failed", or
+    "ahead" (the box is past the edition: nothing to do)."""
     from .upgrade import _verdict_then_last, box_log     # here: upgrade imports this module
     if not EDITION_SCRIPT.exists():
         sys.exit(f"fleet: {EDITION_SCRIPT} missing")
@@ -179,13 +209,13 @@ def run_edition(box: dict, eid: str | None, mode: str) -> bool:
             env.append("--setenv=MANIFEST=/root/edition.manifest")
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"   could not copy the edition's run to the box ({e.__class__.__name__}); nothing was started there")
-        return False
+        return "failed"
     unit = f"edition-run-{int(time.time())}"
     log, start = box_log(box, "edition-run")
     rc, out = run_on(box, f"systemd-run --unit={unit} --collect --setenv=HOME=/root {' '.join(env)} /bin/bash /root/edition-run.sh")
     if rc != 0:
         print(f"   could not start the edition's run: {out}")
-        return False
+        return "failed"
     print(f"   started {unit} ({mode}{' ' + eid if eid else ''}); log {log}")
     deadline, last = time.time() + 7200, ""      # roles can take long on a small machine
     while time.time() < deadline:
@@ -197,9 +227,9 @@ def run_edition(box: dict, eid: str | None, mode: str) -> bool:
             last = tail
         verdicts = [ln for ln in out.splitlines() if ln.startswith(tuple(MARKERS.split("|")))]
         if verdicts:
-            return not verdicts[0].startswith("EDITION-FAILED")
+            return "failed" if verdicts[0].startswith("EDITION-FAILED") else "ahead" if verdicts[0].startswith("EDITION-AHEAD") else "ok"
     print("   timed out after 2 hours")
-    return False
+    return "failed"
 
 
 def _read_box_for_cut(box: dict, roots: list[str]) -> dict:
@@ -282,9 +312,10 @@ def cut(a, inv):
     rows = {sid: catalog["services"][sid] for sid in box["services"] if (catalog["services"].get(sid) or {}).get("role")}
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
-    run_also = sorted(set(getattr(a, "run", None) or []))
-    if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in run_also):
-        sys.exit("fleet: --run takes role names")
+    run_also = list(dict.fromkeys(getattr(a, "run", None) or []))        # as given: the order the stages run in
+    left = set(getattr(a, "leave", None) or [])
+    if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*run_also, *left]):
+        sys.exit("fleet: --run and --leave take role names")
     known = {row["role"] for row in rows.values()}
     if set(reinstall) - known:
         sys.exit(f"fleet: --reinstall names a role {label(box)} does not carry from the catalog: {', '.join(sorted(set(reinstall) - known))}")
@@ -299,6 +330,9 @@ def cut(a, inv):
         sys.exit(f"fleet: {label(box)} runs {kv['commit'][:10]}, which the fork does not hold (neither master nor an edition branch): push it first")
     if not kv.get("os") or not kv.get("base"):
         sys.exit(f"fleet: {label(box)} records no release or operating system in /etc/iiab/iiab.env")
+    head = heads(inv).get(line) or ""
+    if head:
+        roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"# fleet edition {eid} — cut {stamp} from {box['id']}",
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles that changed",
@@ -370,9 +404,21 @@ def patch(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.commit[:10]} does not descend from {a.id}'s {cur[:10]}: a box on the edition could not fast-forward to it"
                      f" (a patch is a commit on the edition's own branch, edition/{a.id}, on top of what it carries)")
-        rc, out, _ = run_local(["git", "-C", IIAB_CHECKOUT, "diff", "--name-only", cur, a.commit, "--", "roles/"])
-        changed = sorted({ln.split("/")[1] for ln in out.splitlines() if ln.count("/") >= 2})
-        print(f"  roles the patch changes: {', '.join(changed) or 'none'} (a change to what a box serves waits for the next edition)")
+        add_run = list(dict.fromkeys(getattr(a, "run", None) or []))
+        add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
+        left = set(getattr(a, "leave", None) or [])
+        if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*add_run, *add_again, *left]):
+            sys.exit("fleet: --run, --reinstall and --leave take role names")
+        named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
+        roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch")
+        values = {}
+        if add_run:
+            values["run"] = " ".join(dict.fromkeys((m.get("run") or "").split() + add_run))
+        if add_again:
+            values["reinstall"] = " ".join(dict.fromkeys((m.get("reinstall") or "").split() + add_again))
+        if values:
+            _set_keys(a.id, values)
+        print("  (a change to what a box serves waits for the next edition)")
         commit = a.commit
     else:
         if not a.from_box:
@@ -412,9 +458,11 @@ def _data_listing(box: dict, catalog: dict) -> dict[str, str]:
 
 
 def rehearse(a, inv):
-    """The compatibility rule proved on a box of the fleet's own: from the edition before this one on
-    its line (or from no edition, for the first), up, checked, its data in place, back, checked, and
-    up again. The result is written into the manifest, and publish reads it."""
+    """The compatibility rule proved on a box of the fleet's own: from the head of the line rehearsed
+    for, as its boxes run it (its newest patch included), or from no edition for the first; up,
+    checked, its data in place, back, checked, and up again. A failure puts the box back where the
+    rehearsal found it. The result, with the commits it started from and proved, goes into the
+    manifest, and publish and promote read it."""
     from .checks import check_box
     from .state import write_check
     m = read_edition(a.id)
@@ -431,37 +479,37 @@ def rehearse(a, inv):
     prev = heads(inv).get(line) or ""
     if prev == a.id:
         sys.exit(f"fleet: {a.id} is already the head of the {line} line")
+    from_commit = edition_target(maybe_edition(prev)) if prev else ""
     catalog = load_catalog()
     r = check_box(box, inv, catalog)
     write_check(r)
-    have = r.get("iiab_edition") or ""
+    have, have_commit = r.get("iiab_edition") or "", r.get("edition_commit") or ""
     if r["status"] == "CRIT":
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(r['problems'])}): mend it first")
-    if have != prev:
-        sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}; a rehearsal of {a.id} starts from the edition before it on the {line} line, "
-                 f"{prev or 'no edition (a box as installed)'}")
+    if have != prev or (prev and have_commit != from_commit):
+        sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}{' at ' + have_commit[:10] if have else ''}; a rehearsal of {a.id} starts from the head of"
+                 f" the {line} line as its boxes run it: {prev + ' at ' + from_commit[:10] if prev else 'no edition (a box as installed)'}")
     before = _data_listing(box, catalog)
-    stamp = f"{box['id']} {prev or 'none'} {_today()}"
-    moved = False
+    record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
     def checked(step: str) -> str | None:
         r = check_box(box, inv, catalog)
         write_check(r)
         print(f"   check after {step}: {r['status']}" + (f" ({'; '.join(r['problems'])})" if r["problems"] else ""))
-        if r["status"] == "CRIT":
-            return f"CRIT after {step}"
-        return None
+        return f"CRIT after {step}" if r["status"] == "CRIT" else None
 
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
-    why = None
-    for step, mode, eid in (("preflight", "preflight", a.id), ("upgrade", "upgrade", a.id)):
-        print(f"-- {step}")
-        if not run_edition(box, eid, mode):
-            why = f"{step} failed"
-            break
-        moved = step == "upgrade"
+    why, on_new = None, False
+    print("-- preflight")
+    if run_edition(box, a.id, "preflight") != "ok":
+        why = "preflight failed"
     if not why:
-        why = checked("the upgrade")
+        print("-- upgrade")
+        if run_edition(box, a.id, "upgrade") == "ok":
+            on_new = True
+        else:
+            why = "upgrade failed"
+    why = why or checked("the upgrade")
     if not why:
         after = _data_listing(box, catalog)
         gone = [p for p, v in before.items() if v.startswith("present") and not after.get(p, "").startswith("present")]
@@ -469,17 +517,22 @@ def rehearse(a, inv):
             why = f"data gone after the upgrade: {', '.join(gone)}"
     if not why:
         print("-- rollback")
-        why = None if run_edition(box, None, "rollback") else "rollback failed"
-        moved = bool(why)
-        why = why or checked("the rollback")
+        if run_edition(box, None, "rollback") == "ok":
+            on_new = False
+            why = checked("the rollback")
+        else:
+            why = "rollback failed"
     if not why:
         print("-- upgrade again")
-        why = None if run_edition(box, a.id, "upgrade") else "the second upgrade failed"
-        why = why or checked("the second upgrade")
-    if why and moved:                             # the practice box is put back where the rehearsal found it, and says so
+        if run_edition(box, a.id, "upgrade") == "ok":
+            on_new = True
+            why = checked("the second upgrade")
+        else:
+            why = "the second upgrade failed"
+    if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
-        print("   " + ("back" if run_edition(box, None, "rollback") else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
-    _append(a.id, f"rehearsed.{line}={stamp} " + (f"ok {edition_target(m)}" if not why else "failed " + why.replace("\n", " ")[:120]))
+        print("   " + ("back" if run_edition(box, None, "rollback") == "ok" else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
+    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)}" if not why else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")
     if why:
         print(f"REHEARSAL-FAILED {a.id}: {why} — not publishable (D-035: an edition that does not install over the one before is not cut)")
@@ -527,6 +580,11 @@ def publish(a, inv):
         sys.exit(f"fleet: {a.id} stopped being patched on {m['until']}: an edition past its end is not published")
     if prev and prev > a.id:
         sys.exit(f"fleet: the {line} line is at {prev}, newer than {a.id}")
+    if prev:
+        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", edition_target(maybe_edition(prev)), edition_target(m)])
+        if rc != 0:
+            sys.exit(f"fleet: {a.id} does not carry what {prev}'s boxes run (its newest patch): they could not move forward to it."
+                     f" Merge edition/{prev} into master, cut again and rehearse")
     why = proved_for(m, line, prev)
     if why:
         sys.exit(f"fleet: {a.id} is not published: {why}. fleet edition rehearse {a.id} --on <a box of our own at {prev or 'no edition'}>;"
@@ -591,10 +649,8 @@ def rollback_edition(a, inv, box: dict) -> int:
     from .checks import check_box
     from .site import push
     from .state import write_check
-    if a.release and not is_edition_id(a.release):
-        sys.exit("fleet: a box without a bench goes back to an edition (iiab-YYYY.MM), not to a bench release")
-    if a.release and not published_once(read_edition(a.release)):
-        sys.exit(f"fleet: {a.release} was never published: a box goes to an edition that was")
+    if a.release:
+        sys.exit("fleet: a box without a bench goes back one move at a time (fleet rollback, again for the one before), never to a release by name")
     if a.dry_run or a.confirm or a.same_code or a.old_backup:
         sys.exit("fleet: --dry-run, --confirm, --same-code and --old-backup belong to a bench's rollback; a box without a bench returns its code"
                  " alone (its people's data stays, and fleet-agent backup keeps a copy of it)")
@@ -604,9 +660,9 @@ def rollback_edition(a, inv, box: dict) -> int:
         sys.exit(f"fleet: {label(box)} is outside its maintenance window {box.get('maintenance_window')} ({box.get('timezone')}); use --now")
     if not a.now and (why := frozen(box)):
         sys.exit(f"fleet: {label(box)} is {why}; use --now")
-    print(f"== {label(box)} {box['host']}: back {'to ' + a.release if a.release else 'from its last move'} (code only; its data stays)")
-    ok = run_edition(box, a.release, "rollback")
-    log_action(f"rollback {box['id']} edition={a.release or 'last-move'} result={'ok' if ok else 'FAILED'}")
+    print(f"== {label(box)} {box['host']}: back from its last move (code only; its data stays)")
+    ok = run_edition(box, None, "rollback") == "ok"
+    log_action(f"rollback {box['id']} edition=last-move result={'ok' if ok else 'FAILED'}")
     if ok:
         r = check_box(box, inv, load_catalog())
         write_check(r)
@@ -625,11 +681,16 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     head = heads(inv).get(line) or ""
     have, commit = raw.get("iiab_edition") or "", raw.get("edition_commit") or ""
     if raw.get("edition_moving"):
-        f("WARN", "edition", f"a move between editions stopped half way on the box: fleet rollback {box['id']} finishes it, back to where it started")
+        how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
+        f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
     if not have:
         if head:
-            f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade {box['id']} moves it to {head}")
+            f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade {box['id']} moves it to {head}"
+                                 " unless its checkout is past it (then it is installed again at the edition's tag)")
+        return
+    if head and have > head:
+        f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
         return
     m = maybe_edition(have)
     until = m.get("until") or raw.get("edition_until") or ""

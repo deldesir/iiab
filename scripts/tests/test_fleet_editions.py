@@ -117,7 +117,7 @@ def test_an_edition_is_published_only_once_it_installed_over_the_one_before(scra
     modes = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "systemd-run" in c[2]]
     assert [m.split("MODE=")[1].split()[0] for m in modes] == ["preflight", "upgrade", "rollback", "upgrade"]
     assert "MANIFEST" not in modes[2]                                         # back to where the move started, not to a named edition
-    assert releases.read_manifest(THIS)["rehearsed.current"] == f"box-004 none {TODAY} ok {C1}"
+    assert releases.read_manifest(THIS)["rehearsed.current"] == f"box-004 none - {TODAY} ok {C1}"
     assert cli.main(["edition", "publish", THIS]) == 0
     assert config.load_inventory()["editions"]["current"] == THIS and releases.read_manifest(THIS)["published"].endswith(" current")
     notes = (scratch / "releases" / f"{THIS}.notes.md").read_text()
@@ -128,7 +128,7 @@ def test_an_edition_is_published_only_once_it_installed_over_the_one_before(scra
 
 
 def test_a_patch_after_the_rehearsal_is_not_published_with_it(scratch, fake, bench_less, monkeypatch):
-    _edition(scratch, extra=f"rehearsed.current=box-004 none {TODAY} ok {C1}\npatch.1={C2} {TODAY} security a fix\n")
+    _edition(scratch, extra=f"rehearsed.current=box-004 none - {TODAY} ok {C1}\npatch.1={C2} {TODAY} security a fix\n")
     with pytest.raises(SystemExit, match="a patch came after"):
         cli.main(["edition", "publish", THIS])
 
@@ -189,17 +189,14 @@ def test_the_way_back_for_a_box_without_a_bench_is_its_code(scratch, fake, bench
     assert cli.main(["rollback", "box-004", "--now"]) == 0
     started = [c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]][-1]
     assert "--setenv=MODE=rollback" in started and "MANIFEST" not in started
-    assert cli.main(["rollback", "box-004", "--now", "--release", THIS]) == 0
-    assert "--setenv=MANIFEST=/root/edition.manifest" in [c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]][-1]
+    with pytest.raises(SystemExit, match="one move at a time"):
+        cli.main(["rollback", "box-004", "--now", "--release", THIS])
     with pytest.raises(SystemExit, match="belong to a bench's rollback"):
         cli.main(["rollback", "box-004", "--dry-run"])
-    _edition(scratch, eid="iiab-2026.09")
-    with pytest.raises(SystemExit, match="never published"):
-        cli.main(["rollback", "box-004", "--now", "--release", "iiab-2026.09"])
 
 
 def test_an_edition_never_published_reaches_no_customer(scratch, fake, bench_less, monkeypatch):
-    _edition(scratch, extra=f"rehearsed.current=box-004 none {TODAY} failed preflight failed\n")
+    _edition(scratch, extra=f"rehearsed.current=box-004 none - {TODAY} failed preflight failed\n")
     with pytest.raises(SystemExit, match="never published"):
         cli.main(["upgrade", "--all", "--now", "--release", THIS])
     assert not [c for c in fake.calls if len(c) > 1 and c[1] == "box-004"]
@@ -258,7 +255,15 @@ def test_the_check_reads_the_edition_its_end_and_its_line(scratch, fake, bench_l
     # none at all, with an edition on its line
     host["targets="] = _probe_with()
     r = checks.check_box(box(), inv(), catalog)
-    assert [(x["level"], x["message"]) for x in r["findings"] if x["code"] == "edition"] == [("INFO", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade box-004 moves it to {THIS}")]
+    assert [(x["level"], x["message"]) for x in r["findings"] if x["code"] == "edition"] == [("INFO", f"on no edition (its checkout is kept by hand, or as installed); fleet upgrade box-004 moves it to {THIS}"
+                                                                                   " unless its checkout is past it (then it is installed again at the edition's tag)")]
+    # past its line's head (a box that follows the long line, on a newer current edition): said, never pushed back
+    _head(scratch, long="iiab-2025.06")
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    edition_line: long\n"))
+    host["targets="] = _probe_with(iiab_edition=THIS, edition_line="current", edition_until=soon, edition_commit=C1)
+    r = checks.check_box(box(), inv(), catalog)
+    assert [x["message"] for x in r["findings"] if x["code"] == "edition"] == [f"runs {THIS}, newer than the head of its long line (iiab-2025.06): it stays there until that line reaches it"]
     # a move stopped half way: the one thing to do is said, not an upgrade the box would refuse
     host["targets="] = _probe_with(iiab_edition=THIS, edition_line="current", edition_until=soon, edition_commit=C1, edition_moving="1")
     r = checks.check_box(box(), inv(), catalog)
@@ -350,7 +355,7 @@ def test_a_current_edition_that_has_run_a_quarter_becomes_the_long_one(scratch, 
     with pytest.raises(SystemExit, match="rehearse .* --for long"):
         cli.main(["edition", "promote", THIS])                                             # the long line's jump is proved first
     with open(scratch / "releases" / f"{THIS}.manifest", "a") as fh:
-        fh.write(f"rehearsed.long=box-004 none {TODAY} ok {C1}\n")
+        fh.write(f"rehearsed.long=box-004 none - {TODAY} ok {C1}\n")
     assert cli.main(["edition", "promote", THIS]) == 0
     m = releases.read_manifest(THIS)
     assert m["line"] == "long" and m["until"] == editions.end_of_month(dt.datetime.now(dt.timezone.utc).date(), 18).isoformat()
@@ -358,7 +363,7 @@ def test_a_current_edition_that_has_run_a_quarter_becomes_the_long_one(scratch, 
     _edition(scratch, eid="iiab-2099.01", extra=f"published={dt.date.today()} current\n")
     with pytest.raises(SystemExit, match="a quarter"):
         cli.main(["edition", "promote", "iiab-2099.01"])
-    _edition(scratch, eid="iiab-2020.01", captured="2020-01-05T00:00:00Z", extra=f"published=2020-01-06 current\nrehearsed.long=box-004 none {TODAY} ok {C1}\n")
+    _edition(scratch, eid="iiab-2020.01", captured="2020-01-05T00:00:00Z", extra=f"published=2020-01-06 current\nrehearsed.long=box-004 none - {TODAY} ok {C1}\n")
     with pytest.raises(SystemExit, match="newer than iiab-2020.01"):
         cli.main(["edition", "promote", "iiab-2020.01"])                                   # never backwards
 
@@ -426,7 +431,7 @@ def test_an_offline_box_without_a_bench_takes_its_edition_itself(tmp_path, monke
 
 def test_the_release_notes_never_say_nothing_changed_when_they_could_not_read_it(scratch, fake, bench_less, monkeypatch):
     _edition(scratch, eid="iiab-2026.09", commit=C1)
-    _edition(scratch, commit=C2, extra=f"rehearsed.current=box-004 iiab-2026.09 {TODAY} ok {C2}\n")
+    _edition(scratch, commit=C2, extra=f"rehearsed.current=box-004 iiab-2026.09 {C1} {TODAY} ok {C2}\n")
     _head(scratch, current="iiab-2026.09")
     monkeypatch.setattr(fake, "run_local", lambda argv: (128, "", "fatal: bad object") if "diff" in argv else (0, "", ""))
     assert cli.main(["edition", "publish", THIS]) == 0
@@ -437,3 +442,111 @@ def test_the_release_notes_never_say_nothing_changed_when_they_could_not_read_it
 def test_iiab_update_stops_on_a_box_on_an_edition_before_it_pulls(scratch):
     text = (config.SCRIPTS / "iiab-update").read_text()
     assert text.index('== "fleet-edition"') < text.index("git pull https://github.com/")
+
+
+def test_a_role_that_changed_since_the_head_is_named_or_left_when_cut(scratch, fake, bench_less, monkeypatch):
+    _catalog_with_rows(scratch)
+    _edition(scratch, eid="iiab-2026.09", commit=C2, extra=f"published={TODAY} current\n")
+    _head(scratch, current="iiab-2026.09")
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    diff = {"rc": 0, "out": "roles/kiwix/tasks/main.yml\nroles/0-init/tasks/main.yml\nroles/nginx/defaults/main.yml\n"}
+    monkeypatch.setattr(fake, "run_local", lambda argv: (diff["rc"], diff["out"], "") if "diff" in argv else (0, "", ""))
+    with pytest.raises(SystemExit, match="the roles kiwix, nginx changed since iiab-2026.09"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004"])                            # 0-init runs with every role: never asked for
+    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "kiwix", "--leave", "nginx"]) == 0
+    assert releases.read_manifest(THIS)["run"] == "kiwix"
+    diff["rc"] = 128
+    with pytest.raises(SystemExit, match="cannot be read in the hub's checkout"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--force", "--run", "kiwix"])
+
+
+def test_a_patch_names_the_roles_it_changes_and_they_join_the_edition(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra="run=kiwix\n")
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "  origin/edition/x\n", "") if "--contains" in argv
+                        else (0, "roles/kolibri/tasks/main.yml\n", "") if "diff" in argv else (0, "", ""))
+    with pytest.raises(SystemExit, match="the roles kolibri changed in this patch"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "a fix"])
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--reinstall", "kolibri", "--note", "a fix"]) == 0
+    m = releases.read_manifest(THIS)
+    assert m["reinstall"] == "kolibri" and m["run"] == "kiwix" and editions.edition_target(m) == C2
+
+
+def test_the_next_edition_carries_the_heads_patches(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\npatch.1={'e' * 40} {TODAY} security a fix\n")
+    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, commit=C2, extra=f"rehearsed.current=box-004 iiab-2026.09 {'e' * 40} {TODAY} ok {C2}\n")
+    monkeypatch.setattr(fake, "run_local", lambda argv: (1, "", "") if "--is-ancestor" in argv else (0, "", ""))
+    with pytest.raises(SystemExit, match="does not carry what iiab-2026.09's boxes run"):
+        cli.main(["edition", "publish", THIS])
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))
+    p = scratch / "releases" / f"{THIS}.manifest"
+    p.write_text(p.read_text().replace(f"iiab-2026.09 {'e' * 40}", f"iiab-2026.09 {C1}"))      # rehearsed from the head before its patch
+    with pytest.raises(SystemExit, match="a patch came since"):
+        cli.main(["edition", "publish", THIS])
+
+
+def test_a_rehearsal_starts_from_the_head_as_its_boxes_run_it(scratch, fake, bench_less, monkeypatch):
+    _our_own(scratch)
+    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, commit="f" * 40)
+    fake.hosts["school.example.test"]["run"]["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1)
+    with pytest.raises(SystemExit, match=f"runs iiab-2026.09 at {C1[:10]}; .* iiab-2026.09 at {C2[:10]}"):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])               # its boxes run the patch: the practice box must too
+
+
+def test_a_rehearsal_that_ends_crit_puts_the_box_back(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _catalog_with_rows(scratch)
+    _our_own(scratch)
+    _edition(scratch)
+    run = fake.hosts["school.example.test"]["run"]
+    run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    statuses = iter(["OK", "OK", "OK", "CRIT"])                                           # before; after up; after back; after up again
+    real = checks.check_box
+
+    def check(b, i, c):
+        r = real(b, i, c)
+        r["status"] = next(statuses, "OK")
+        return r
+    monkeypatch.setattr(checks, "check_box", check)
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
+    modes = [c[2].split("MODE=")[1].split()[0] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]]
+    assert modes == ["preflight", "upgrade", "rollback", "upgrade", "rollback"] and "back to where the rehearsal began" in capsys.readouterr().out
+
+
+def test_a_box_past_its_edition_is_skipped_and_the_rollout_goes_on(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _edition(scratch, published=True)
+    _head(scratch, current=THIS)
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    canary_rank: 4\n", "    canary_rank: 0\n"))
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-AHEAD: the checkout (abc1234) is past it")
+    _script_bench_run(fake, "shop.example.test", "bench-upgrade", "UPGRADE-OK 2026.10-r1")
+    assert cli.main(["upgrade", "box-004", "box-002", "--now"]) == 0
+    out = capsys.readouterr().out
+    assert f"box-004 is past {THIS}: nothing to do" in out and "UPGRADE-OK (past their edition: box-004)" in out
+
+
+def test_a_box_installed_at_a_tag_runs_its_roles_where_it_stands(scratch, fake, bench_less):
+    from fleet_tool import transport
+    sent = []
+    real = fake.run_on
+
+    def run_on(box, cmd, timeout=120):
+        sent.append(cmd)
+        return real(box, cmd, timeout)
+    fake.run_on = run_on
+    transport.refresh_checkout(next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004"))
+    assert "fleet-edition|HEAD) echo IIAB-EDITION" in sent[-1]                        # a detached checkout is left where it is
+
+
+def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, capsys):
+    text = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\n"
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": text})
+    real_run = agent.subprocess.run
+    monkeypatch.setattr(agent.subprocess, "run", lambda argv, env=None, **k: subprocess.CompletedProcess(argv, 3, stdout="", stderr=""))
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-AHEAD: past it" if "tail" in cmd else "")
+    c = {"PLATFORM": "iiab", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}
+    assert agent.upgrade(c) == 0 and "past it; nothing to do" in capsys.readouterr().out and not (agent.STATE / "agent-applied-edition").exists()

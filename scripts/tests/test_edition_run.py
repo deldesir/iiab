@@ -65,10 +65,11 @@ class Lab:
         d = Path(str(self.stamp) + ".history")
         return [dict(line.split("=", 1) for line in f.read_text().splitlines() if "=" in line) for f in sorted(d.glob("[0-9]*"))] if d.exists() else []
 
-    def manifest(self, name="iiab-2026.12", commit=None, extra="", line="current", until="2027-06-30", os_ver="ubuntu-2404") -> Path:
+    def manifest(self, name="iiab-2026.12", commit=None, extra="", line="current", until="2027-06-30", os_ver="ubuntu-2404", run="kiwix",
+                 reinstall="") -> Path:
         p = self.tmp / f"{name}.manifest"
         p.write_text(f"# a lab edition\nrelease={name}\nkind=edition\nline={line}\ncaptured=2026-12-05T00:00:00Z\ncommit={commit or self.c1}\n"
-                     f"base=8.3\nos={os_ver}\nuntil={until}\n{extra}")
+                     f"base=8.3\nos={os_ver}\nuntil={until}\nrun={run}\nreinstall={reinstall}\n{extra}")
         return p
 
     def run(self, mode, manifest=None, **env):
@@ -116,21 +117,21 @@ def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box
     assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
     s = lab.stamped()
     assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"]) == ("iiab-2026.12", "current", "2027-06-30", lab.c1)
-    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": ""}]   # where it was: on no edition, at c0
+    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": ""}]   # where it was, and what the move ran
     assert not Path(str(lab.stamp) + ".moving").exists()
 
 
 def test_a_patch_lands_inside_the_edition_and_the_way_back_goes_one_step_at_a_time(lab):
     assert lab.run("upgrade", lab.manifest())[0] == 0
     lab.ran()
-    patched = lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security kolibri's port\n")
+    patched = lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security kolibri's port\n", run="kiwix kolibri")   # the patch names the role it changes
     rc, verdict, log = lab.run("upgrade", patched)
     assert rc == 0, log
-    assert lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kolibri {lab.c2[:7]}"]   # a changed default reaches the role that reads it
+    assert lab.head() == (lab.c2, "fleet-edition") and lab.ran() == [f"kiwix {lab.c2[:7]}", f"kolibri {lab.c2[:7]}"]
     assert lab.stamped()["COMMIT"] == lab.c2 and lab.stamped()["EDITION"] == "iiab-2026.12"
     rc, verdict, log = lab.run("rollback")
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK"), log
-    assert lab.head() == (lab.c1, "fleet-edition") and lab.ran() == [f"kolibri {lab.c1[:7]}"]
+    assert lab.head() == (lab.c1, "fleet-edition") and lab.ran() == [f"kiwix {lab.c1[:7]}", f"kolibri {lab.c1[:7]}"]   # what that move ran, run again
     assert lab.stamped()["COMMIT"] == lab.c1
     rc, verdict, log = lab.run("rollback")
     assert rc == 0, log
@@ -158,7 +159,7 @@ def test_a_way_back_that_fails_too_says_the_box_needs_a_hand(lab):
     assert lab.run("rollback")[0] == 0 and lab.ran() == [f"kiwix {lab.c0[:7]}"]   # the mended role run again where the box is
     assert lab.run("upgrade", lab.manifest())[0] == 0
     lab.ran()
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n"), FAIL_ROLES=f"kolibri@{lab.c2[:7]}")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n", run="kiwix kolibri"), FAIL_ROLES=f"kolibri@{lab.c2[:7]}")
     assert rc == 1 and "the box is back at" in verdict, log
     assert lab.head() == (lab.c1, "fleet-edition") and lab.stamped()["COMMIT"] == lab.c1
 
@@ -181,9 +182,9 @@ def test_a_checkout_with_local_changes_or_on_another_branch_is_refused(lab):
 
 def test_a_checkout_ahead_of_the_edition_is_not_moved_back(lab):
     _git(lab.box, "reset", "-q", "--hard", lab.c2)
-    rc, verdict, log = lab.run("preflight", lab.manifest())
-    assert rc == 1 and "is ahead of iiab-2026.12" in verdict
-    assert lab.head() == (lab.c2, "master")
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 3 and verdict.startswith("EDITION-AHEAD: the checkout") and "is past iiab-2026.12" in verdict   # nothing to do, not a failure
+    assert lab.head() == (lab.c2, "master") and not lab.stamp.exists()
 
 
 def test_a_commit_the_fork_does_not_hold_is_refused(lab):
@@ -232,20 +233,10 @@ def test_one_run_at_a_time(lab):
 
 
 def test_a_role_the_edition_names_is_reinstalled(lab):
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="reinstall=kiwix\n"))
+    rc, verdict, log = lab.run("upgrade", lab.manifest(reinstall="kiwix"))
     assert rc == 0 and lab.ran() == [f"--reinstall kiwix {lab.c1[:7]}"], log
-
-
-def test_a_rollback_to_a_named_edition_makes_it_the_boxs(lab):
-    assert lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n"))[0] == 0
-    lab.ran()
-    rc, verdict, log = lab.run("rollback", lab.manifest("iiab-2026.09", commit=lab.c0, until="2027-03-31"))
-    assert rc == 0, log
-    assert lab.head() == (lab.c0, "fleet-edition") and lab.stamped()["EDITION"] == "iiab-2026.09"
-    assert sorted(lab.ran()) == [f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"]
-    assert lab.history() == []                                               # the moves after it are gone with it
-    rc, verdict, log = lab.run("rollback", lab.manifest("iiab-2027.03", commit=lab.c2, until="2027-09-30"))
-    assert rc == 1 and "a way back goes back" in verdict and lab.head() == (lab.c0, "fleet-edition")   # never forward, never sideways
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and lab.ran() == [f"--reinstall kiwix {lab.c0[:7]}"], log     # installed again on the way back too: the old one, as it was
 
 
 def test_three_moves_go_back_three_times(lab):
@@ -266,39 +257,53 @@ def test_a_manifest_value_is_data_never_a_command(lab):
     marker = lab.tmp / "INJECTED"
     rc, verdict, log = lab.run("upgrade", lab.manifest(line=f";touch {marker};/e;s/x/y"))
     assert rc == 1 and "neither current nor long" in verdict and not marker.exists() and lab.stamped()["LINE"] == "current"
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra=f"run=kiwix;touch {marker}\n"))
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run=f"kiwix;touch {marker}"))
     assert rc == 1 and "not a role's name" in verdict and not marker.exists()
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="r*"))                 # never a file pattern, wherever the run starts
+    assert rc == 1 and "not a role's name" in verdict and lab.head() == (lab.c1, "fleet-edition")
 
 
-def test_a_stage_role_that_changed_is_refused_unless_the_edition_names_it(lab):
+def test_the_edition_names_the_roles_a_move_runs_the_stages_first(lab):
     c3 = lab.commit({"roles/2-common/tasks/packages.yml": "packages: 2\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3))
-    assert rc == 1 and "stage role(s) 2-common" in verdict and lab.head() == (lab.c0, "master")   # never stamped as applied when it was not
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, extra="run=2-common\n"))
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix 2-common nginx"))
     assert rc == 0, log
-    assert lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"]   # the stages first
-    rc, verdict, log = lab.run("rollback")                                   # its way back runs the stage again too
-    assert rc == 0 and lab.ran() == [f"2-common {lab.c0[:7]}", f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"], log
+    assert lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}"]                 # nginx is not on this box: named, and not installed by the move
+    assert "role nginx, named by iiab-2026.12, is not installed here: not run" in log
+    assert "roles changed 2-common kiwix nginx" in log                            # what changed is said, not guessed into a run
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and lab.ran() == [f"2-common {lab.c0[:7]}", f"kiwix {lab.c0[:7]}"], log
 
 
-def test_a_default_built_from_a_changed_default_reaches_its_role(lab):
-    base = lab.commit({"vars/default_vars.yml": "kolibri_port: 8009\nkiwix_port: 3000\nzim_base: /library\niiab_zim_path: \"{{ zim_base }}/zims\"\n",
-                       "roles/kiwix/tasks/main.yml": "path: '{{ iiab_zim_path }}'\n"}, "base")
-    _git(lab.box, "fetch", "-q", "origin")
-    _git(lab.box, "reset", "-q", "--hard", base)
-    c3 = lab.commit({"vars/default_vars.yml": "kolibri_port: 8009\nkiwix_port: 3000\nzim_base: /content\niiab_zim_path: \"{{ zim_base }}/zims\"\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3))
-    assert rc == 0 and lab.ran() == [f"kiwix {c3[:7]}"], log
+def test_a_move_cut_short_at_its_last_lines_is_put_right_by_the_rollback(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0                            # the move done; then its last line, the record's removal, did not happen
+    Path(str(lab.stamp) + ".moving").write_text(f"DIRECTION=forward\nTO_COMMIT={lab.c1}\nFROM_COMMIT={lab.c0}\nFROM_BRANCH=master\nPOP=0001\nROLES=kiwix\nREINSTALL=\n")
+    lab.ran()
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0, log
+    assert lab.head() == (lab.c0, "master") and not lab.stamp.exists() and lab.history() == []   # the stamp and the slot put back with it
+    assert lab.run("rollback")[1].endswith("($HISTORY is empty)".replace("$HISTORY", str(lab.stamp) + ".history"))
 
 
-def test_a_helper_role_runs_through_the_role_that_includes_it(lab):
-    base = lab.commit({"roles/uv-service/tasks/main.yml": "uv: 1\n", "roles/rivebot/tasks/main.yml": "- include_role:\n    name: uv-service\n"}, "base")
-    _git(lab.box, "fetch", "-q", "origin")
-    _git(lab.box, "reset", "-q", "--hard", base)
-    (lab.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\nrivebot_installed: True\n")
-    c3 = lab.commit({"roles/uv-service/tasks/main.yml": "uv: 2\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3))
-    assert rc == 0 and lab.ran() == [f"rivebot {c3[:7]}"], log
+def test_a_move_killed_after_it_recorded_where_the_box_stood_is_put_right(lab):
+    fakebin = lab.tmp / "fakebin"
+    fakebin.mkdir()
+    (fakebin / "date").write_text("#!/bin/bash\n"                                  # the stamp's own date is the moment the power goes
+                                  'if [ "$1" = -u ]; then exec 9>&-; for p in $PPID $(ps -o ppid= -p $PPID); do\n'
+                                  '  grep -q edition-run.sh /proc/$p/cmdline 2>/dev/null && kill -9 $p; done; exit 0; fi\n'
+                                  'exec /bin/date "$@"\n')
+    (fakebin / "date").chmod(0o755)
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), PATH=f"{fakebin}:{os.environ['PATH']}")
+    assert rc != 0 and Path(str(lab.stamp) + ".moving").exists() and len(lab.history()) == 1 and not lab.stamp.exists(), log
+    lab.ran()
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0, log
+    assert lab.head() == (lab.c0, "master") and not lab.stamp.exists() and lab.history() == [] and lab.ran() == [f"kiwix {lab.c0[:7]}"]
+
+
+def test_a_way_back_is_never_to_an_edition_by_name(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    rc, verdict, log = lab.run("rollback", lab.manifest("iiab-2026.09", commit=lab.c0, until="2027-03-31"))
+    assert rc == 1 and "one move at a time" in verdict and lab.head() == (lab.c1, "fleet-edition")
 
 
 def test_a_way_back_that_failed_is_finished_by_the_next_rollback(lab):

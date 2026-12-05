@@ -583,6 +583,9 @@ def upgrade_edition(c: dict, res: dict) -> int:
                         env={**os.environ, "HOME": "/root", "MODE": "upgrade", "MANIFEST": str(EDITION_MANIFEST), "LOG": str(log)}).returncode
     tail = sh(f"tail -n 1 {log}")
     print(f"edition {eid}: rc={rc} {tail}")
+    if rc == 3 and tail.startswith("EDITION-AHEAD"):
+        print(f"edition {eid}: this box is past it; nothing to do")
+        return 0
     if rc == 0 and tail.startswith("EDITION-OK"):
         STATE.mkdir(parents=True, exist_ok=True)
         applied.write_text(said + "\n")

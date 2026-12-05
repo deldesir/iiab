@@ -474,7 +474,7 @@ fleet edition patch iiab-2026.12 --kind security --commit <sha> --note "..."   #
 fleet edition rehearse iiab-2026.12 --for long --on box-905   # before a promotion: over the long line's head
 fleet edition promote iiab-2026.12                     # after a quarter: the long edition, patched eighteen months
 fleet edition follow box-004 long                      # which line a box follows (current by default)
-fleet rollback box-004 --now                           # one move back; again for the one before
+fleet rollback box-004 --now                           # one move back; again for the one before (never to an edition by name)
 ```
 
 An edition (D-035) is named for the month it is cut in, always on the current line, and never
@@ -483,10 +483,14 @@ in `/etc/iiab/fleet-releases`, marked `kind=edition`: the install checkout's `co
 release and `os` it was cut from, the `until` day it stops being patched, the roles the box it was
 cut from carried with their switches, the packages it was rehearsed with (recorded, not enforced:
 security updates keep arriving), the content set (each library file and course pack with its date
-and size, the first 2000 per content root, and a total per root), `reinstall=` (roles a box
-installs again on the move) and `run=` (roles run by name on every move to it, a stage role
-included), its patches (`patch.N=<commit or -> <date> <security|content> <note>`), the record of
-each rehearsal (`rehearsed.<line>=<box> <from> <date> ok <commit>`) and of its publication. Two
+and size, the first 2000 per content root, and a total per root), `run=` (the roles a move to it
+runs by name, a stage role included, in that order) and `reinstall=` (those it installs again), its
+patches (`patch.N=<commit or -> <date> <security|content> <note>`), the record of each rehearsal
+(`rehearsed.<line>=<box> <from> <from commit> <date> ok <commit>`) and of its publication. Which
+roles a move runs is the edition's word, never guessed on the box: `cut` and `patch` read the roles
+that changed since the line's head (or in the patch) in the hub's checkout and stop until each one
+is named (`--run`, `--reinstall`) or left on purpose (`--leave`, a role that needs no run on the
+line's boxes); `0-init` runs before every role and is never asked for. Two
 lines: a current edition each quarter, patched six months by default (a quarter beside the next),
 and a long one, a current edition that has run a quarter and is promoted, patched eighteen months.
 A box follows one line; the inventory's `editions:` names the head of each.
@@ -497,45 +501,55 @@ by the agent of an offline box) under a transient unit, its verdict in
 `EDITION-FAILED: <why>`). Every value it takes from a manifest is checked before it is used. The
 preflight refuses, before anything moves: an edition cut for another operating system; a checkout
 with local changes or on another branch; a commit the fork does not hold; a checkout ahead of the
-edition; a content set the box could not hold on the partition where it would go (the run does not
-fetch content); less than 2 GB on `/`; and a move that changes a stage role (`0-init` …
-`9-local-addons`) the edition does not name in `run=`, since running roles by name would not apply
-it. The upgrade moves the checkout, fast-forward only, onto the branch `fleet-edition`, and runs
-through the distribution's own `runrole`, of the roles the box installed: those whose directory
-changed, those that read a default that changed or a default built from one, those that include a
-changed helper role the box has no state for, and the edition's `run=`; the stages first. A role
-that fails sends the box back to the commit it started from, with those roles run again, and says
-so. A new box is installed at the edition's tag (`git clone --branch iiab-2026.12`, a detached
-checkout), and its first upgrade stamps it.
+edition that does not carry what it runs (diverged); a content set the box could not hold on the
+partition where it would go (the run does not fetch content); and less than 2 GB on `/`. A box
+already past the edition answers `EDITION-AHEAD` and is left as it is: a rollout notes it and goes
+on. The upgrade moves the checkout, fast-forward only, onto the branch `fleet-edition`, and runs
+through the distribution's own `runrole` the roles the edition names, of those the box installed
+(a named role the box never installed is said and not run, so a move installs nothing new), the
+stages first; each runs in a session of its own, so `runrole`'s question on a terminal never holds
+a run started at a console. It prints the roles and files that changed since the box's commit, for
+the record. A role that fails sends the box back to the commit it started from, with those roles
+run again, and says so. A new box is installed at the edition's tag (`git clone --branch
+iiab-2026.12`, a detached checkout), and its first upgrade stamps it.
 
 Every move is recorded: the edition the box runs in `/etc/iiab/fleet-edition`, which the probe
-reads; where it stood before each move in `/etc/iiab/fleet-edition.history`, so `fleet rollback`
-goes back one move at a time, to no edition at last; a move under way, in either direction, in
-`/etc/iiab/fleet-edition.moving`, so a run that stopped (a failed role on the way back, a power cut)
-is finished by the next `fleet rollback`, with the roles it named run again, and nothing moves
-forward over it. `fleet rollback --release <edition>` goes back to an edition that was published
-and is behind the box, never forward. The people's data stays where it is: an edition installs over
-the one before, not under it, and the agent's nightly copy is the way back for the data.
+reads; where it stood before each move, with the roles the move ran, in
+`/etc/iiab/fleet-edition.history`, so `fleet rollback` goes back one move at a time, running those
+roles again (installed again where the move installed them again), to no edition at last; a move
+under way, in either direction, in `/etc/iiab/fleet-edition.moving`, so a run that stopped
+anywhere (a failed role on the way back, a power cut, its very last line) is finished by the next
+`fleet rollback`, its record put right, and nothing moves forward over it. An offline box rolls
+back on site: `MODE=rollback bash /root/edition-run.sh`. The people's data stays where it is: an
+edition installs over the one before, not under it, and the agent's nightly copy is the way back
+for the data.
 
 `fleet edition rehearse` is the compatibility rule proved rather than asserted: on a box of the
-fleet's own (`owner: self`) at the head of the line rehearsed for (or at none, for the first), it
+fleet's own (`owner: self`) at the head of the line rehearsed for as its boxes run it, its newest
+patch included (or at none, for the first), it
 runs the preflight and the upgrade, checks the box and its data paths, rolls back, checks, upgrades
 again and checks, and puts the box back where it began if a step fails; the manifest records the
-result and the commit it proved. `publish` refuses an edition whose last rehearsal over its line's
-head failed, started elsewhere, or proved a commit older than the one it now puts boxes on (a patch
-added after it); `promote` refuses one not rehearsed over the long line's head, not run a quarter,
-or older than that head. A patch to a published edition reaches its boxes at their next upgrade
+result, the commit it started from and the commit it proved. `publish` refuses an edition that
+does not carry what the head's boxes run (its patches: merge `edition/<head>` into master before
+the cut), and one whose last rehearsal over the head failed, started elsewhere or before the head's
+newest patch, or proved a commit older than the one it now puts boxes on (a patch added after it);
+`promote` refuses one not rehearsed over the long line's head, not run a quarter, or older than
+that head. A patch to a published edition reaches its boxes at their next upgrade
 without a new rehearsal (a security fix is due within days, D-009); its commit must be on the
-fork's master or an edition branch and descend from what the edition carries. `fleet upgrade
+fork's master or an edition branch, descend from what the edition carries, and its changed roles
+are named as at the cut (they join the edition's `run=` and `reinstall=`). `fleet upgrade
 --release` takes a published edition only.
 
 In a rollout, a box without a bench that fails its move, or whose check after it is CRIT, stops the
-editions' rollout and never the shops'; one outside its window waits for it. A box on an edition
-runs its roles from it: `fleet runrole` and `fleet apps` leave its checkout where it is, and the
+editions' rollout and never the shops'; one outside its window is skipped, and a `fleet upgrade`
+inside its window moves it; the last line names the boxes that waited or were past their edition.
+A box on an edition, or installed at an edition's tag, runs its roles from where it stands: `fleet
+runrole` and `fleet apps` leave its checkout where it is, and the
 distribution's own `iiab-update` stops there rather than pull master. The check reads the edition off
 the box: a WARN for one past its end, for a box behind its line or without the line's newest patch,
-and for a move stopped half way (with `fleet rollback` as the thing to do); an INFO for a box on
-none while its line has one; the digest names the heads of both lines and the boxes on an edition
+and for a move stopped half way (with `fleet rollback`, or on an offline box the script's own
+rollback, as the thing to do); an INFO for a box on none while its line has one, and for a box past
+its line's head; the digest names the heads of both lines and the boxes on an edition
 that stops within four months. The cut on the fork, a signed tag at the commit published and a
 release page with the two paragraphs `publish` writes, is made by whoever publishes it. An offline
 box takes its edition from its agent inside its window, as a shop takes its release, once the fleet

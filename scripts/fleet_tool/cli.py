@@ -14,8 +14,8 @@ accept id, alias or host; output shows "id alias".
                                           /var/lib/fleet/checks/<id>/ and the digest
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
-  fleet edition cut ID --from BOX [--until DATE] [--reinstall ROLE..] [--run ROLE..] | list | show ID
-               | patch ID --kind security --commit SHA --note T | patch ID --kind content --from BOX --note T
+  fleet edition cut ID --from BOX [--until DATE] [--run ROLE..] [--reinstall ROLE..] [--leave ROLE..] | list | show ID
+               | patch ID --kind security --commit SHA [--run|--reinstall|--leave ROLE..] --note T | patch ID --kind content --from BOX --note T
                | rehearse ID --on BOX [--for long] [--now] | publish ID | promote ID | follow BOX current|long
                                           the distribution's dated editions for the boxes without a bench (D-035):
                                           cut from a box, rehearsed over the edition before on a box of our own,
@@ -150,13 +150,17 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--from", dest="from_box", required=True, help="the box to read: a box without a bench the hub reaches")
     c.add_argument("--until", help="the day it stops being patched (default: six months; a long edition is a current one promoted)")
     c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="roles a box installs again when it moves to this edition (default: none)")
-    c.add_argument("--run", nargs="*", metavar="ROLE", help="roles run by name on every move to it, a stage role included (default: none)")
+    c.add_argument("--run", nargs="*", metavar="ROLE", help="roles run by name on every move to it, a stage role included, in this order (default: none)")
+    c.add_argument("--leave", nargs="*", metavar="ROLE", help="roles that changed since the line's head and need no run on its boxes")
     c.add_argument("--notes"); c.add_argument("--force", action="store_true", help="cut again an edition that is not published yet")
     ps.add_parser("list", help="every edition, the heads of the two lines marked")
     c = ps.add_parser("show", help="an edition's manifest"); c.add_argument("id")
     c = ps.add_parser("patch", help="a security or content patch inside an edition, without renaming it"); c.add_argument("id")
     c.add_argument("--kind", required=True, choices=["security", "content"]); c.add_argument("--commit", help="security: the fix's full commit on the edition's branch")
     c.add_argument("--from", dest="from_box", help="content: the box whose content set is read again"); c.add_argument("--note", required=True)
+    c.add_argument("--run", nargs="*", metavar="ROLE", help="security: roles the patch changes, run by name on the move")
+    c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="security: roles the patch changes, installed again on the move")
+    c.add_argument("--leave", nargs="*", metavar="ROLE", help="security: roles the patch changes that need no run")
     c = ps.add_parser("rehearse", help="the edition installed over the one before on a box of our own: up, back, up again, checked"); c.add_argument("id")
     c.add_argument("--on", required=True, help="a box without a bench, owner self, at the head of the line rehearsed for"); c.add_argument("--now", action="store_true")
     c.add_argument("--for", dest="for_line", choices=["current", "long"], help="the line whose head it installs over (default: its own; long before a promotion)")
