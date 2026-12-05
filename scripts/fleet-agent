@@ -850,7 +850,7 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         st["nginx"] = "absent"                    # still true on a run that had nothing to change
     if old_form:
         st["applied"] = "; ".join(x for x in (st.get("applied"), "the maintenance mode an older agent set is left on: fleet resume lifts it"
-                                              " (on an offline box, bench set-maintenance-mode off on the box)") if x)
+                                              " (on an offline box, on the box: bench set-maintenance-mode off, clear-cache, and a restart of the web service)") if x)
     # The other platform's file, left by a record since corrected (a bench added, a platform mistaken):
     # emptied, so its bar and its pause do not stay where nothing would ever lift them.
     other = lease_nginx_path("frappe" if platform == "iiab" else "iiab")

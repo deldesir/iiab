@@ -1385,8 +1385,8 @@ def test_the_agent_never_lifts_a_maintenance_mode(lease_key, tmp_path, monkeypat
     offline = dict(_box(inv, "box-002"), connectivity="offline", mode="push")
     res = checks.evaluate(offline, raw, inv, config.load_catalog())
     assert [f["message"] for f in res["findings"] if f["code"] == "maintenance"] == [
-        "site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): on the box, bench --site site.local set-maintenance-mode off"
-        " (the hub does not reach an offline box)"]
+        "site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): on the box, bench --site site.local set-maintenance-mode off,"
+        " then clear-cache and restart frappe-bench-frappe-web.service (the hub does not reach an offline box)"]
     res = checks.evaluate(dict(_box(inv, "box-002"), status="offboarded"), raw, inv, config.load_catalog())
     assert not [f for f in res["findings"] if f["code"] == "maintenance"]     # resume would make an offboarded box active again
 

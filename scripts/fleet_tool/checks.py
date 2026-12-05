@@ -287,7 +287,8 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if str(el).isdigit() and int(el) > 50:
         f("WARN", "errorlog", f"{el} Error Log rows today")
     if str(raw.get("maintenance_mode")) == "1" and not suspended and box["status"] != "offboarded":
-        how = (f"on the box, bench --site {box.get('site') or 'site.local'} set-maintenance-mode off (the hub does not reach an offline box)"
+        how = (f"on the box, bench --site {box.get('site') or 'site.local'} set-maintenance-mode off, then clear-cache and restart"
+               " frappe-bench-frappe-web.service (the hub does not reach an offline box)"
                if box["mode"] == "push" else f"fleet resume {box['id']} lifts it")
         f("WARN", "maintenance", f"site is in maintenance mode but not suspended (an operator's, or an older agent's read-only): {how}")
     elif suspended and is_frappe(box) and str(raw.get("maintenance_mode")) == "0":
