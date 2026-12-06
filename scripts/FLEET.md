@@ -632,11 +632,15 @@ on the tailnet (multipass hides it behind the host's NAT otherwise). The hub run
 commands there, each bounded in time. `rehearse` starts the VM when it is off, waits up to three
 minutes for the box to answer over ssh and up to two more for it to stop reading CRIT while it boots,
 renews its lease when the fleet renews leases by itself, and stops the VM again when it ends,
-rehearsal passed, failed, refused, interrupted or terminated; it leaves the VM running when an edition
-run may still be going on the box, or when the box is not back where the rehearsal found it, and says
-so. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
-host that cannot be asked, is refused with the advice to start the VM there first. A practice box's
-lease never holds its rehearsal back, and the night's renewal leaves it to its rehearsals. While the
+rehearsal passed, failed, refused, interrupted or terminated (a hang-up that `nohup` ignores stays
+ignored); it leaves the VM running when an edition run may still be going on the box (a start whose
+answer was lost counts as one), when the box is not back where the rehearsal found it, or when the
+rehearsal stopped with the box on the new edition, and says so. A box that stops answering during the
+rehearsal fails it, whatever its VM reads. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
+host that cannot be asked, is refused with the advice to start the VM there first. A practice box holds
+a rehearsal's data, so no backup is owed (the check says so instead of judging a backup's age), and an
+expired lease never holds its rehearsal back: leases, their renewal (`fleet lease renew --all`, the
+night's) and the digest pass over it unless it is named, and its rehearsal renews it while it is on. While the
 VM is off, the check says so instead of calling the box unreachable; when its host cannot be asked
 either, the check warns that whether it runs is not known (a VM that runs and does not answer is
 unreachable as any box). The monitors leave it out (the seed prunes what it had), `fleet reboot --all`

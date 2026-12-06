@@ -425,7 +425,11 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     return copy_for(box, eid, have, run, again, left, off), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
-RUN_IN_FLIGHT: dict = {}                          # box id -> the edition run started there and not yet followed to its verdict
+RUN_IN_FLIGHT: dict = {}
+
+
+class _RehearsalStopped(SystemExit):
+    """A rehearsal ended by a terminate or a hang-up: never caught on the way, only by its cleanup."""                          # box id -> the edition run started there and not yet followed to its verdict
 
 
 def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None,
@@ -454,12 +458,12 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
     unit = f"edition-run-{int(time.time())}"
     log, start = box_log(box, "edition-run")
     moves = " && ".join(f"mv -f {p}.new {p}" for p in swap)
+    RUN_IN_FLIGHT[box["id"]] = unit               # until its verdict is read: a lost answer, a timeout or an interrupt leaves it named
     rc, out = run_on(box, f"{moves} && systemd-run --unit={unit} --collect --setenv=HOME=/root {' '.join(env)} /bin/bash /root/edition-run.sh")
     if rc != 0:
-        print(f"   could not start the edition's run: {out}")
+        print(f"   could not start the edition's run, or its answer was lost: {out}")
         return "failed"
     print(f"   started {unit} ({mode}{' ' + eid if eid else ''}); log {log}")
-    RUN_IN_FLIGHT[box["id"]] = unit               # until its verdict is read: a timeout or an interrupt leaves it named
     deadline, last = time.time() + 7200, ""      # roles can take long on a small machine
     while time.time() < deadline:
         time.sleep(20)
@@ -771,11 +775,11 @@ def rehearse(a, inv):
     if not (a.now or in_window(box)):
         sys.exit(f"fleet: {label(box)} is outside its maintenance window {box.get('maintenance_window')} ({box.get('timezone')}); use --now")
     import signal
-    power = {"started": False, "keep_on": ""}
+    power = {"started": False, "keep_on": "", "on_new": False, "done": False}
 
     def _ended_by(signum, frame):                 # a terminate or a hang-up ends the rehearsal as an exit does: the VM is seen to
-        raise SystemExit(f"fleet: the rehearsal was stopped by signal {signum}")
-    before = {s: signal.signal(s, _ended_by) for s in (signal.SIGTERM, signal.SIGHUP)}
+        raise _RehearsalStopped(f"fleet: the rehearsal was stopped by signal {signum}")
+    before = {s: signal.signal(s, _ended_by) for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN}
     RUN_IN_FLIGHT.pop(box["id"], None)
     try:
         _start_practice_box(box, power)
@@ -785,6 +789,8 @@ def rehearse(a, inv):
                 for line in renew_due(inv, [box], ahead=True):
                     print(f"   lease: {line}")
             except (Exception, SystemExit) as e:
+                if isinstance(e, _RehearsalStopped):
+                    raise
                 print(f"   lease: not renewed ({e.__class__.__name__}: {str(e)[:120]}): fleet lease renew {box['id']} while it is on")
         return _rehearse(a, inv, m, box, power)
     finally:
@@ -834,6 +840,10 @@ def _stop_practice_box(box: dict, power: dict) -> None:
     if power.get("keep_on"):
         print(f"-- {label(box)} left running: {power['keep_on']}; {stop} after that")
         return
+    if power.get("on_new") and not power.get("done"):
+        print(f"-- {label(box)} left running: the rehearsal stopped with the box on the new edition, not where it found it;"
+              f" fleet rollback {box['id']} (or a new rehearsal), then {stop}")
+        return
     print(f"-- stopping {label(box)} again, as the rehearsal found it")
     if not vm_power(box, False):
         print(f"   its VM {vm_of(box)} would not stop: {stop}")
@@ -842,10 +852,13 @@ def _stop_practice_box(box: dict, power: dict) -> None:
 def _blocking(box: dict, r: dict) -> list[str]:
     """Why a check stops a rehearsal (it reads CRIT), or nothing; a practice box's lease does not stop it (the box is
     ours, and its lease is renewed while it is on)."""
+    if r.get("unreachable"):                      # off, or gone: a rehearsal reads a box that answers, whatever its VM says
+        return ["the box does not answer"]
     if r.get("status") != "CRIT":
         return []
     if box.get("vm"):
-        return [x["message"] for x in r.get("findings") or [] if x.get("level") == "CRIT" and x.get("code") != "lease"]
+        return [x["message"] for x in r.get("findings") or [] if x.get("level") == "CRIT"
+                and not (x.get("code") == "lease" and x.get("message", "").startswith("lease expired"))]
     return list(r.get("problems") or []) or ["CRIT"]
 
 
@@ -862,7 +875,6 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
     catalog = load_catalog()
     r = check_box(box, inv, catalog)
     write_check(r)
-    have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
     for _ in range(12 if power and power.get("started") else 0):    # just started: a box still booting is given two minutes
         if not _blocking(box, r):
             break
@@ -871,6 +883,7 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         write_check(r)
     if _blocking(box, r):
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(_blocking(box, r))}): mend it first")
+    have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
     if paused(box, r):
         sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_named(box, r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
     word = box.get("edition_resume") if pause_of(r) else None     # resumed by name: its first moves go past that pause
@@ -912,6 +925,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         print("-- upgrade")
         if run_edition(box, a.id, "upgrade", sent, resume=word, said=said) == "ok":
             on_new = True
+            if power is not None:
+                power["on_new"] = True
         else:
             why = "upgrade failed"
     why = why or checked("the upgrade")
@@ -926,6 +941,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         print("-- rollback")
         if run_edition(box, None, "rollback") == "ok":
             on_new = False
+            if power is not None:
+                power["on_new"] = False
             why = checked("the rollback")
         else:
             why = "rollback failed"
@@ -935,6 +952,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else None   # the pause its own way back wrote
         if run_edition(box, a.id, "upgrade", sent, resume=own) == "ok":
             on_new = True
+            if power is not None:
+                power["on_new"] = True
             why = checked("the second upgrade")
         else:
             why = "the second upgrade failed"
@@ -942,6 +961,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
         back = run_edition(box, None, "rollback") == "ok"
+        if back and power is not None:
+            power["on_new"] = False
         print("   " + ("back" if back else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
         if not back and power is not None:
             power["keep_on"] = f"it is not back where the rehearsal found it, and fleet rollback {box['id']} needs it on"
@@ -953,6 +974,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
     ran = said[0].rsplit("roles run: ", 1)[-1].split() if said and "roles run: " in said[0] else []
     unrun = [r for r in named if r not in ran]    # named, and not run: the practice box does not record them
+    if power is not None:
+        power["done"] = True                      # it ran to its end: where the box stands is the rehearsal's own word
     _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {proved} unrun={','.join(unrun) or '-'}" if not why
                                                     else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")

@@ -277,7 +277,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             elif dd < 30:
                 f("WARN", "domain", f"domain registration expires in {dd} days")
     age = raw.get("hub_backup_age_h") if box["mode"] == "pull" else None
-    if box["mode"] == "pull" and age is None and not is_frappe(box):
+    if box.get("vm"):                               # a practice box: what it holds is a rehearsal's, and it is off between them
+        f("INFO", "backup", "a practice box: what it holds is a rehearsal's, kept by no backup")
+    elif box["mode"] == "pull" and age is None and not is_frappe(box):
         # no copy off the box: judge the box's own nightly copy, and say that it is the only one
         ba = raw.get("box_backup_age_h", "?")
         if not str(ba).isdigit():
