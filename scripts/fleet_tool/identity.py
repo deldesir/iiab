@@ -38,6 +38,15 @@ def next_box_id(inv: dict) -> str:
 
 
 def cmd_onboard(a, inv):
+    if getattr(a, "vm_host", None) and not getattr(a, "vm", None):
+        sys.exit("fleet: --vm-host names the machine a practice box's VM runs on: give --vm NAME with it")
+    if getattr(a, "vm", None):                    # checked before anything is written: a refused record would stop every fleet command
+        from .vm import valid
+        why = valid({"name": a.vm, "host": a.vm_host} if getattr(a, "vm_host", None) else a.vm)
+        if why:
+            sys.exit(f"fleet: {why}")
+        if a.owner != "self" or getattr(a, "platform", "frappe") != "iiab" or a.connectivity == "offline":
+            sys.exit("fleet: a practice box (--vm) is a box of our own without a bench, reached by the hub: --owner self --platform iiab")
     if not ALIAS_RE.match(a.alias):
         sys.exit("fleet: alias must be a short lowercase slug (letters, digits, dashes), e.g. corner-shop")
     if a.id and not ID_RE.match(a.id):

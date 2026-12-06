@@ -585,7 +585,7 @@ def test_the_seed_reads_its_planning_from_the_tool():
     assert "from fleet_tool.config import CATALOG" in text                                   # the file fleet check reads, found the same way
     assert 'ensure({"type": "keyword", "name": monitor_name(b["id"], alias, "ERP api")' not in text          # no second list of what a box is owed
     assert "KUMA-SEED-FAILED no catalog" in text and "carries no monitor marks" in text and "args.prune = False" in text
-    assert "if plan or conn == \"offline\":" in text and "not pruned" in text                     # a plan that holds nothing prunes nothing
+    assert "if plan or conn == \"offline\" or b.get(\"vm\"):" in text and "not pruned" in text                     # a plan that holds nothing prunes nothing
 
 
 def test_status_shows_the_platform_and_onboard_checks_the_services(scratch, fake, bench_less, capsys):

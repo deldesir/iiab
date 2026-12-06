@@ -1757,6 +1757,8 @@ def _vm(fake, monkeypatch, state):
     now = {"state": state}
 
     def run_local(argv):
+        assert argv[0] == "timeout" and argv[1].isdigit(), argv          # every call on the VM is bounded in time
+        argv = argv[2:]
         seen.append(list(argv))
         if argv[:2] == ["multipass", "info"]:
             return 0, json.dumps({"info": {"demo-school": {"state": now["state"]}}}), ""
@@ -1839,6 +1841,8 @@ def _vm_elsewhere(fake, monkeypatch, state, host_up=True):
     now = {"state": state}
 
     def run_local(argv):
+        if argv[:1] == ["timeout"]:
+            argv = argv[2:]
         seen.append(list(argv))
         if argv[:1] != ["ssh"]:
             return 0, "", ""

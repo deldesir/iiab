@@ -629,12 +629,19 @@ multipass VM and stopped between rehearsals (`fleet onboard … --owner self --p
 over ssh (`--vm-host [user@]HOST`; `vm: {name: NAME, host: HOST}`): a Windows host with nothing of
 the distribution on it does, given the OpenSSH server with the hub's key, multipass, and the VM itself
 on the tailnet (multipass hides it behind the host's NAT otherwise). The hub runs the same multipass
-commands there. `rehearse` starts the VM when it is off, waits for the box to answer over ssh, and
-stops it again when it ends, rehearsal passed, failed or refused; when the VM's host cannot be asked,
-it refuses and says to start the VM on its host first. While the VM is off, the check says so instead
-of calling the box unreachable; when its host cannot be asked either, the check warns that whether it
-runs is not known (a VM that runs and does not answer is unreachable as any box). The monitors leave
-it out, and a rollout skips it: only a rehearsal moves it. It carries every
+commands there, each bounded in time. `rehearse` starts the VM when it is off, waits up to three
+minutes for the box to answer over ssh and up to two more for it to stop reading CRIT while it boots,
+renews its lease when the fleet renews leases by itself, and stops the VM again when it ends,
+rehearsal passed, failed, refused, interrupted or terminated; it leaves the VM running when an edition
+run may still be going on the box, or when the box is not back where the rehearsal found it, and says
+so. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
+host that cannot be asked, is refused with the advice to start the VM there first. A practice box's
+lease never holds its rehearsal back, and the night's renewal leaves it to its rehearsals. While the
+VM is off, the check says so instead of calling the box unreachable; when its host cannot be asked
+either, the check warns that whether it runs is not known (a VM that runs and does not answer is
+unreachable as any box). The monitors leave it out (the seed prunes what it had), `fleet reboot --all`
+passes over it, and a rollout skips it: only a rehearsal moves it. `fleet onboard --vm` refuses a
+record that is not a box of our own without a bench before writing anything. It carries every
 role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
 named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
 is on (`multipass start NAME`, then `fleet deploy-agent`, `fleet runrole`).

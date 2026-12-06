@@ -318,8 +318,8 @@ def cmd_reboot(a, inv):
     if getattr(a, "all", False):
         rc = 0
         for b in select_boxes(inv, [], True):
-            if b.get("local") or b["mode"] == "push" or b["status"] in ("suspended", "offboarded"):
-                continue
+            if b.get("local") or b["mode"] == "push" or b["status"] in ("suspended", "offboarded") or b.get("vm"):
+                continue                          # (a practice box is off between rehearsals: reboot it by name when it is on)
             sub = argparse.Namespace(id=b["id"], now=a.now, all=False)
             rc = cmd_reboot(sub, inv)
             if rc:

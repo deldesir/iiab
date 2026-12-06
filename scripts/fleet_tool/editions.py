@@ -425,6 +425,9 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     return copy_for(box, eid, have, run, again, left, off), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
+RUN_IN_FLIGHT: dict = {}                          # box id -> the edition run started there and not yet followed to its verdict
+
+
 def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None,
                 said: list | None = None) -> str:
     """edition-run.sh on the box under systemd-run (a dropped ssh session does not stop it half
@@ -456,6 +459,7 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
         print(f"   could not start the edition's run: {out}")
         return "failed"
     print(f"   started {unit} ({mode}{' ' + eid if eid else ''}); log {log}")
+    RUN_IN_FLIGHT[box["id"]] = unit               # until its verdict is read: a timeout or an interrupt leaves it named
     deadline, last = time.time() + 7200, ""      # roles can take long on a small machine
     while time.time() < deadline:
         time.sleep(20)
@@ -466,6 +470,7 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
             last = tail
         verdicts = [ln for ln in out.splitlines() if ln.startswith(tuple(MARKERS.split("|")))]
         if verdicts:
+            RUN_IN_FLIGHT.pop(box["id"], None)
             if said is not None:
                 said.append(verdicts[0])
             return "failed" if verdicts[0].startswith("EDITION-FAILED") else "ahead" if verdicts[0].startswith("EDITION-AHEAD") else "ok"
@@ -762,46 +767,86 @@ def rehearse(a, inv):
         sys.exit(f"fleet: a rehearsal moves a box up, back and up again: on a box of the fleet's own (owner: self), never on {label(box)}")
     if not (a.now or in_window(box)):
         sys.exit(f"fleet: {label(box)} is outside its maintenance window {box.get('maintenance_window')} ({box.get('timezone')}); use --now")
-    started = _start_practice_box(box)
+    import signal
+    power = {"started": False, "keep_on": ""}
+
+    def _ended_by(signum, frame):                 # a terminate or a hang-up ends the rehearsal as an exit does: the VM is seen to
+        raise SystemExit(f"fleet: the rehearsal was stopped by signal {signum}")
+    before = {s: signal.signal(s, _ended_by) for s in (signal.SIGTERM, signal.SIGHUP)}
+    RUN_IN_FLIGHT.pop(box["id"], None)
     try:
-        return _rehearse(a, inv, m, box)
+        _start_practice_box(box, power)
+        if box.get("vm") and inv.get("auto_renew"):   # a practice box off at night is renewed while it is on
+            from .lease import renew_due
+            try:
+                for line in renew_due(inv, [box], ahead=True):
+                    print(f"   lease: {line}")
+            except (Exception, SystemExit) as e:
+                print(f"   lease: not renewed ({e.__class__.__name__}: {str(e)[:120]}): fleet lease renew {box['id']} while it is on")
+        return _rehearse(a, inv, m, box, power)
     finally:
-        if started:
-            _stop_practice_box(box)
+        for s, h in before.items():
+            signal.signal(s, h)
+        if power["started"]:
+            _stop_practice_box(box, power)
 
 
-def _start_practice_box(box: dict) -> bool:
-    """A practice box kept in a VM on the hub, started for its rehearsal when it is off: True when this run started it."""
+def _start_practice_box(box: dict, power: dict) -> None:
+    """A practice box kept in a VM, started for its rehearsal when it is off; power["started"] says this run started it."""
     if not box.get("vm"):
-        return False
+        return
     from .vm import OFF_STATES, vm_host, vm_of, vm_power, vm_state, where
     state = vm_state(box)
     if state == "Running":
-        return False
-    if not state and vm_host(box):
-        sys.exit(f"fleet: {label(box)}'s VM host {vm_host(box)} could not be asked over ssh: start {vm_of(box)} on its host first, then rehearse")
-    if state not in OFF_STATES:
-        sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} is {state or 'in a state the hub cannot read'}: nothing was started")
+        return
+    if state not in OFF_STATES:                   # not known to be off: a box that answers is rehearsed as it stands
+        if run_on(box, "true", timeout=20)[0] == 0:
+            return
+        if not state and vm_host(box):
+            sys.exit(f"fleet: {label(box)} does not answer and its VM host {vm_host(box)} could not be asked over ssh: start {vm_of(box)}"
+                     " on its host first, then rehearse")
+        sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} is {state or 'in a state the hub cannot read'} and the box does not"
+                 " answer: nothing was started")
     print(f"-- starting {label(box)} (its VM {vm_of(box)} {where(box)})")
+    power["started"] = True                       # set first: a start cut short, or one that failed half way, is stopped again
     if not vm_power(box, True):
         sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} would not start: nothing moved")
-    for _ in range(36):                           # up to 3 minutes for it to answer over ssh
-        rc, _ = run_on(box, "true", timeout=20)
-        if rc == 0:
-            return True
+    deadline = time.monotonic() + 180             # three minutes for it to answer over ssh
+    for _ in range(60):
+        if run_on(box, "true", timeout=20)[0] == 0:
+            run_on(box, "timeout 120 systemctl is-system-running --wait >/dev/null 2>&1; true", timeout=150)   # its units settled
+            return
+        if time.monotonic() > deadline:
+            break
         time.sleep(5)
-    vm_power(box, False)
     sys.exit(f"fleet: {label(box)} did not answer over ssh within 3 minutes of its VM starting: stopped again, nothing moved")
 
 
-def _stop_practice_box(box: dict) -> None:
+def _stop_practice_box(box: dict, power: dict) -> None:
     from .vm import vm_of, vm_power, where
+    stop = f"multipass stop {vm_of(box)} {where(box)}"
+    if RUN_IN_FLIGHT.get(box["id"]):
+        print(f"-- {label(box)} left running: an edition run ({RUN_IN_FLIGHT[box['id']]}) may still be going on it; {stop} once it ends")
+        return
+    if power.get("keep_on"):
+        print(f"-- {label(box)} left running: {power['keep_on']}; {stop} after that")
+        return
     print(f"-- stopping {label(box)} again, as the rehearsal found it")
     if not vm_power(box, False):
-        print(f"   its VM {vm_of(box)} would not stop: multipass stop {vm_of(box)} {where(box)}")
+        print(f"   its VM {vm_of(box)} would not stop: {stop}")
 
 
-def _rehearse(a, inv, m: dict, box: dict) -> int:
+def _blocking(box: dict, r: dict) -> list[str]:
+    """Why a check stops a rehearsal (it reads CRIT), or nothing; a practice box's lease does not stop it (the box is
+    ours, and its lease is renewed while it is on)."""
+    if r.get("status") != "CRIT":
+        return []
+    if box.get("vm"):
+        return [x["message"] for x in r.get("findings") or [] if x.get("level") == "CRIT" and x.get("code") != "lease"]
+    return list(r.get("problems") or []) or ["CRIT"]
+
+
+def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
     from .checks import check_box
     from .state import write_check
     line = a.for_line or m.get("line", "current")
@@ -815,8 +860,14 @@ def _rehearse(a, inv, m: dict, box: dict) -> int:
     r = check_box(box, inv, catalog)
     write_check(r)
     have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
-    if r["status"] == "CRIT":
-        sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(r['problems'])}): mend it first")
+    for _ in range(12 if power and power.get("started") else 0):    # just started: a box still booting is given two minutes
+        if not _blocking(box, r):
+            break
+        time.sleep(10)
+        r = check_box(box, inv, catalog)
+        write_check(r)
+    if _blocking(box, r):
+        sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(_blocking(box, r))}): mend it first")
     if paused(box, r):
         sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_named(box, r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
     word = box.get("edition_resume") if pause_of(r) else None     # resumed by name: its first moves go past that pause
@@ -847,7 +898,7 @@ def _rehearse(a, inv, m: dict, box: dict) -> int:
         r = check_box(box, inv, catalog)
         write_check(r)
         print(f"   check after {step}: {r['status']}" + (f" ({'; '.join(r['problems'])})" if r["problems"] else ""))
-        return f"CRIT after {step}" if r["status"] == "CRIT" else None
+        return f"CRIT after {step}" if _blocking(box, r) else None
 
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
     why, on_new, said = None, False, []
@@ -889,6 +940,8 @@ def _rehearse(a, inv, m: dict, box: dict) -> int:
         print("-- back to where the rehearsal began")
         back = run_edition(box, None, "rollback") == "ok"
         print("   " + ("back" if back else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
+        if not back and power is not None:
+            power["keep_on"] = f"it is not back where the rehearsal found it, and fleet rollback {box['id']} needs it on"
     if why and back:                              # the pause its own moves wrote is lifted: a rehearsal holds no customer's patch back
         rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
         own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""

@@ -10,7 +10,7 @@ import re
 from .transport import run_local
 
 VM_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-HOST_RE = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*")
+HOST_RE = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")   # never starts with "-" (an ssh option)
 OFF_STATES = ("Stopped", "Suspended")
 
 
@@ -30,10 +30,11 @@ def where(box: dict) -> str:
 
 
 def _multipass(box: dict, *args: str) -> tuple[int, str]:
+    """multipass on the VM's machine, bounded in time (a hung call must not hold the nightly check)."""
     argv = ["multipass", *args]
     if vm_host(box):
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", vm_host(box), *argv]
-    rc, out, _ = run_local(argv)
+    rc, out, _ = run_local(["timeout", "300" if args[:1] in (("start",), ("stop",)) else "60", *argv])
     return rc, out
 
 
