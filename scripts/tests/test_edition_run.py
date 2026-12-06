@@ -774,3 +774,12 @@ def test_a_rollback_keeps_enabled_a_unit_on_before_the_move_that_failed_since(la
     (lab.units / "mariadb.service").write_text("enabled stopped\n")                         # it crashed after the move
     rc, verdict, log = lab.run("rollback", OFF_AT=f"kiwix@{lab.c0[:7]}:mariadb.service")   # the older role, alone, disables it
     assert rc == 0 and _unit(lab, "mariadb.service") == "enabled stopped", log            # enabled again, not started
+
+
+def test_a_slot_an_earlier_script_wrote_with_retired_units_brings_them_back_on_the_way_back(lab):
+    _units(lab, **{"oldsvc.service": "enabled running"})
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    slot = sorted(Path(str(lab.stamp) + ".history").glob("[0-9]*"))[-1]
+    slot.write_text(slot.read_text() + "RETIRED=oldsvc.service\n")                      # as the script before this one wrote it
+    (lab.units / "oldsvc.service").write_text("disabled stopped\n")                       # as that move left it
+    assert lab.run("rollback")[0] == 0 and _unit(lab, "oldsvc.service") == "enabled running"

@@ -569,7 +569,11 @@ def upgrade_edition(c: dict, res: dict) -> int:
     # from what the line publishes: only a person knows why the box was moved back.
     hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
     if hold.exists():
-        kept = dict(line.partition("=")[::2] for line in hold.read_text().splitlines() if "=" in line)
+        kept = {}
+        for line in hold.read_text().splitlines():    # the first of each, as the box's script reads it
+            k, sep, v = line.partition("=")
+            if sep and k not in kept:
+                kept[k] = v
         pause = kept.get("ID", "") if re.fullmatch(r"[0-9a-f]{12}", kept.get("ID", "")) else ""
         why = f"this box's editions are paused since {kept.get('SINCE', '') or 'a way back'}" + (f" ({kept['WHY']})" if kept.get("WHY") else "")
         if not pause:                                  # a pause no hub can name: lifted on the box only

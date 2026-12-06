@@ -111,19 +111,23 @@ def cmd_upgrade(a, inv):
                 print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
                 continue
             if editions_stopped:
-                print(f"== {b['id']}: skipped (the editions' rollout stopped at {editions_stopped}); the shops' goes on")
+                print(f"== {b['id']}: skipped (the editions' rollout stopped at {editions_stopped}); the shops' goes on" if b["mode"] != "push" else
+                      f"== {b['id']}: offline box: its agent follows its line's head by itself, and the stop at {editions_stopped} does not hold it"
+                      f" (as an offline shop takes the shops' release); a person pauses it on the box (MODE=rollback, or a pause) to keep it back")
+                continue
+            from .editions import pause_of, paused
+            from .state import latest_check
+            last = latest_check(b["id"]) or {}
+            if paused(b, last):                       # a person stopped this box: those after it in canary order wait too
+                print(f"== {b['id']}: paused (pause {pause_of(last)}): fleet edition resume {b['id']} once a person has looked"
+                      " — the editions' rollout stops here; the shops' goes on")
+                editions_stopped, failed = b["id"], True
                 continue
         elif named_edition:
             print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
             continue
         if b["mode"] == "push":
-            from .editions import pause_of, paused
-            from .state import latest_check
-            last = latest_check(b["id"]) or {}
-            if eid and paused(b, last):
-                print(f"== {b['id']}: offline box, paused (pause {pause_of(last)}): it takes {eid} only after fleet edition resume {b['id']}")
-            else:
-                print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
+            print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
             continue
         if b["status"] in ("suspended", "offboarded") and not a.now:
             print(f"== {b['id']}: skipped ({b['status']})")

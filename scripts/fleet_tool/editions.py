@@ -286,7 +286,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     if c.get("edition_moving"):                   # its stamp may already name the edition it was going to
         return None, f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started"
     if paused(box, c):
-        return None, f"paused (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
+        return None, (f"paused (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
+                      f" (a pause lifted on the box is read again at its next check: fleet check {box['id']})")
     hm = maybe_edition(have) if have else {}
     behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
     if have and (have == eid or ((have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))) and not behind_its_own)):
@@ -630,8 +631,9 @@ def rehearse(a, inv):
     have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
     if r["status"] == "CRIT":
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(r['problems'])}): mend it first")
-    if pause_of(r):
+    if paused(box, r):
         sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_of(r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
+    word = box.get("edition_resume") if pause_of(r) else None     # resumed by name: its first moves go past that pause
     if have != prev or (prev and have_commit != from_commit):
         sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}{' at ' + have_commit[:10] if have else ''}; a rehearsal of {a.id} starts from the head of"
                  f" the {line} line as its boxes run it: {prev + ' at ' + from_commit[:10] if prev else 'no edition (a box as installed)'}")
@@ -643,6 +645,7 @@ def rehearse(a, inv):
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
         _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
         sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
+    proved = rehearsed_lists(m, line, prev)       # the lists sent, as they are now: a patch during the rehearsal is not proved by it
     before = _data_listing(box, catalog)
     record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
@@ -655,11 +658,11 @@ def rehearse(a, inv):
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
     why, on_new = None, False
     print("-- preflight")
-    if run_edition(box, a.id, "preflight", sent) != "ok":
+    if run_edition(box, a.id, "preflight", sent, resume=word) != "ok":
         why = "preflight failed"
     if not why:
         print("-- upgrade")
-        if run_edition(box, a.id, "upgrade", sent) == "ok":
+        if run_edition(box, a.id, "upgrade", sent, resume=word) == "ok":
             on_new = True
         else:
             why = "upgrade failed"
@@ -688,7 +691,7 @@ def rehearse(a, inv):
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
         print("   " + ("back" if run_edition(box, None, "rollback") == "ok" else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
-    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {rehearsed_lists(m, line, prev)}" if not why else "failed " + why.replace("\n", " ")[:120]))
+    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {proved}" if not why else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")
     if why:
         print(f"REHEARSAL-FAILED {a.id}: {why} — not publishable (D-035: an edition that does not install over the one before is not cut)")
@@ -812,9 +815,10 @@ def follow(a, inv):
 
 
 def resume(a, inv):
-    """`fleet edition resume ID`: the pause a rollback left on a box without a bench, lifted. An offline
-    box's agent is told through the fleet site, by the pause's own ID from its last report, so a word
-    given for one pause never lifts a later one; on a box the hub reaches, the file is removed."""
+    """`fleet edition resume ID`: the pause a way back (or a failed move) left on a box without a bench,
+    resumed by its own ID, so a word given for one pause never lifts a later one. On a box the hub
+    reaches, the pause is read on the box and its next move carries the ID (RESUME=), which removes the
+    pause when it ends; an offline box's agent is told through the fleet site, from its newest report."""
     box = select_boxes(inv, [a.id], False)[0]
     if is_frappe(box):
         sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition")
@@ -830,6 +834,8 @@ def resume(a, inv):
             sys.exit(f"fleet: {label(box)} has no pause")
         if pause == "held":
             sys.exit(f"fleet: {label(box)} has a pause without an ID, which no word from the hub can name: fleet-agent resume on the box lifts it")
+        if not re.fullmatch(r"[0-9a-f]{12}", pause):
+            sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
         box["edition_resume"] = pause             # carried by its next move (RESUME=), which removes the pause when it ends
         save_inventory(inv)
         log_action(f"edition resume {box['id']} pause={pause}")

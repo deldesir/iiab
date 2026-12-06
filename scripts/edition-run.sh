@@ -253,6 +253,8 @@ if [ "$MODE" = rollback ]; then
     if grep -q '^SERVICES=' "$HISTORY/$POP"; then
       before=" $(sval SERVICES "$HISTORY/$POP") "; kept=""
       for u in $SERVICES_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
+      # a slot an earlier script wrote may name units its move retired (RETIRED=): on again if on before that move
+      for u in $(sval RETIRED "$HISTORY/$POP"); do [[ "$u" =~ $UNIT_RE && "$before" == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
       SERVICES_ON=$kept
       # enabled now (not running) and enabled before the move, running or not
       before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""

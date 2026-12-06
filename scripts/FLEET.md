@@ -488,8 +488,9 @@ and size, the first 2000 per content root, and a total per root), `run=` (the ro
 runs by name, a stage role included, in that order), `reinstall=` (those it installs again) and
 `left=` (those left on purpose), its patches (`patch.N=<commit or -> <date> <security|content>
 <note>`), the record of each rehearsal (`rehearsed.<line>=<box> <from> <from commit> <date> ok
-<commit>`), of its publication, and of the edition its boxes move from (`previous=`; at a promotion,
-`previous.long=` with the lists of the long line's jump, `run.long=` and `reinstall.long=`, gathered
+<commit> <digest of the lists it ran>`), of its publication, and of the edition its boxes move from
+(`previous=`; at a promotion, `previous.long=` with the lists of the long line's jump, `run.long=`,
+`reinstall.long=` and `left.long=`, gathered
 from every current edition published since the long head). Two lines: a current edition each
 quarter, patched six months by default (a quarter beside the next), and a long one, a current
 edition that has run a quarter and is promoted, patched eighteen months. A box follows one line;
@@ -512,7 +513,7 @@ it waits.
 
 On the box, `scripts/edition-run.sh` does the moving, copied with the manifest by the hub (or run
 by the agent of an offline box) under a transient unit, its verdict in
-`/root/edition-run-<date>.log` (`EDITION-PREFLIGHT-OK`, `EDITION-OK`, `EDITION-ROLLBACK-OK`,
+`/root/edition-run-<date>.log` (an agent's move: `/root/edition-run-<date>T<time>-<pid>.log`, one per move) (`EDITION-PREFLIGHT-OK`, `EDITION-OK`, `EDITION-ROLLBACK-OK`,
 `EDITION-AHEAD`, `EDITION-FAILED: <why>`). Every value it takes from a manifest is checked before it
 is used. A box moves only from where its edition records: a patch of its own edition, the edition
 the manifest names as `previous` (or `previous.long` on the long line), or, in the copy the hub
@@ -627,7 +628,9 @@ which a move forward that ends removes. If the pause cannot be written, the reco
 so the box takes nothing until the way back is run again. The box itself refuses to move while it is
 paused, unless the move names that pause's ID (`RESUME=`), so no stale reading on the hub moves it; a
 paused box takes no edition by its agent, whatever its line publishes, and the hub moves it no
-further, and stops the editions' rollout there (the boxes after it in canary order wait), until a
+further, and stops the editions' rollout there whatever its window or freeze (the boxes the hub moves
+after it in canary order wait; an offline box's agent follows its line's head by itself, as an
+offline shop takes the shops' release, and a person pauses it on the box to keep it back), until a
 person resumes it: `fleet edition resume ID` reads the pause's ID (on a box the hub reaches, on the
 box at that moment; an offline box's from its newest report, through the fleet site) and keeps it in
 the inventory, and the box's next move carries it (from the hub as `RESUME=`; to an offline box's
@@ -636,8 +639,8 @@ the only way to lift a pause without an ID, or one on a box whose fleet site pre
 fleet site is updated before the agents). Only a person knows why a box was moved back; a security
 patch waits while it is paused. The check warns of a paused box, with the command, every night until
 it is resumed, says when the resume is given, and still says when its edition stopped being patched.
-A rehearsal refuses a box that is paused, and moves its practice box past the pause its own way back
-wrote; it records the lists it ran (run=, reinstall=, left=, in a digest), and `publish` and
+A rehearsal refuses a box that is paused and not resumed, moves a practice box resumed by name past
+that pause, and past the pause its own way back writes; it records the lists it ran (run=, reinstall=, left=, in a digest), and `publish` and
 `promote` refuse an edition whose lists changed after its rehearsal; a patch carries a new commit.
 Each run of `edition-run.sh` reads a copy of its manifest of its own, and the agent gives each run a
 log of its own, so neither a manifest put in place by a later run nor an earlier run's verdict is
