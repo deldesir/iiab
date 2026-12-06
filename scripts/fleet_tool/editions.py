@@ -158,9 +158,21 @@ def rehearsal(m: dict, line: str) -> dict:
     if len(parts) < 5:
         return {}
     ok = parts[4] == "ok"
+    unrun = parts[7][len("unrun="):] if ok and len(parts) > 7 and parts[7].startswith("unrun=") else None
     return {"box": parts[0], "from": parts[1], "from_commit": parts[2], "day": parts[3], "ok": ok,
             "target": parts[5] if ok and len(parts) > 5 else "", "lists": parts[6] if ok and len(parts) > 6 else "",
+            "unrun": None if unrun is None else [r for r in unrun.split(",") if r and r != "-"],
             "why": " ".join(parts[5:]) if not ok else ""}
+
+
+def unrun_said(r: dict) -> str:
+    """What a rehearsal left unproved, in a line: the roles the edition names that the practice box never ran."""
+    if r.get("unrun"):
+        return (f"its rehearsal on {r['box']} did not run {', '.join(r['unrun'])}, which it names: {r['box']}'s state file does not"
+                " record them, so their change reaches the boxes that do unrehearsed")
+    if r and r.get("ok") and r.get("unrun") is None:
+        return f"its rehearsal on {r['box']} did not record which of the roles it names it ran"
+    return ""
 
 
 def lists_digest(run, again, left) -> str:
@@ -374,10 +386,11 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
-def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None) -> str:
+def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None,
+                said: list | None = None) -> str:
     """edition-run.sh on the box under systemd-run (a dropped ssh session does not stop it half
     way), followed in its log to its verdict, as a shop's upgrade is followed: "ok", "failed", or
-    "ahead" (the box is past the edition: nothing to do)."""
+    "ahead" (the box is past the edition: nothing to do). The verdict's line goes into `said`."""
     from .upgrade import _verdict_then_last, box_log     # here: upgrade imports this module
     if not EDITION_SCRIPT.exists():
         sys.exit(f"fleet: {EDITION_SCRIPT} missing")
@@ -414,6 +427,8 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
             last = tail
         verdicts = [ln for ln in out.splitlines() if ln.startswith(tuple(MARKERS.split("|")))]
         if verdicts:
+            if said is not None:
+                said.append(verdicts[0])
             return "failed" if verdicts[0].startswith("EDITION-FAILED") else "ahead" if verdicts[0].startswith("EDITION-AHEAD") else "ok"
     print("   timed out after 2 hours")
     return "failed"
@@ -466,7 +481,7 @@ def _content_roots(box: dict, catalog: dict) -> list[str]:
 
 
 def cmd_edition(a, inv):
-    return {"cut": cut, "list": list_editions, "show": show, "patch": patch, "rehearse": rehearse, "publish": publish,
+    return {"cut": cut, "list": list_editions, "show": show, "patch": patch, "rehearse": rehearse, "publish": publish, "pause": pause,
             "promote": promote, "follow": follow, "resume": resume}[a.action](a, inv)
 
 
@@ -558,7 +573,8 @@ def list_editions(a, inv):
         if not m:
             continue
         head = [ln for ln, e in h.items() if e == p.stem]
-        said = [f"rehearsed for {ln} {'ok' if r['ok'] else 'FAILED'} on {r['box']} from {r['from']}" for ln in LINES if (r := rehearsal(m, ln))]
+        said = [f"rehearsed for {ln} {'ok' if r['ok'] else 'FAILED'} on {r['box']} from {r['from']}"
+                + (f" (did not run {', '.join(r['unrun'])})" if r.get("unrun") else "") for ln in LINES if (r := rehearsal(m, ln))]
         rows.append(f"{p.stem:<14} {m.get('line', '?'):<8} cut {m.get('captured', '?')[:10]}  patched to {m.get('until', '?')}  "
                     f"{len(patches(m))} patch(es)  " + ("; ".join(said) or "not rehearsed")
                     + (f"  (head of {' and '.join(head)})" if head else ""))
@@ -710,10 +726,13 @@ def rehearse(a, inv):
         sys.exit(f"fleet: {label(box)}'s checkout is {'unknown' if not at else 'at ' + a.id + ' already'}: a rehearsal that moves nothing proves nothing."
                  f" Rehearse on a box at {prev or 'an older commit'} (a box installed before the cut, not the one it was cut from)")
     if line == m.get("line", "current"):
+        named = (m.get("run") or "").split() + (m.get("reinstall") or "").split()
         sent = copy_for(box, a.id, prev, (m.get("run") or "").split(), (m.get("reinstall") or "").split())
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
         _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
+        named = run_long + again_long
         sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
+    named = list(dict.fromkeys(named))
     proved = rehearsed_lists(m, line, prev)       # the lists sent, as they are now: a patch during the rehearsal is not proved by it
     before = _data_listing(box, catalog)
     if before is None:
@@ -727,13 +746,13 @@ def rehearse(a, inv):
         return f"CRIT after {step}" if r["status"] == "CRIT" else None
 
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
-    why, on_new = None, False
+    why, on_new, said = None, False, []
     print("-- preflight")
     if run_edition(box, a.id, "preflight", sent, resume=word) != "ok":
         why = "preflight failed"
     if not why:
         print("-- upgrade")
-        if run_edition(box, a.id, "upgrade", sent, resume=word) == "ok":
+        if run_edition(box, a.id, "upgrade", sent, resume=word, said=said) == "ok":
             on_new = True
         else:
             why = "upgrade failed"
@@ -772,13 +791,18 @@ def rehearse(a, inv):
         if own and own != (word or ""):
             run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold")
             print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
-    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {proved}" if not why else "failed " + why.replace("\n", " ")[:120]))
+    ran = said[0].rsplit("roles run: ", 1)[-1].split() if said and "roles run: " in said[0] else []
+    unrun = [r for r in named if r not in ran]    # named, and not run: the practice box does not record them
+    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {proved} unrun={','.join(unrun) or '-'}" if not why
+                                                    else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")
     if why:
         print(f"REHEARSAL-FAILED {a.id}: {why} — not publishable (D-035: an edition that does not install over the one before is not cut)")
         return 1
     print(f"REHEARSAL-OK {a.id}: installed over {prev or 'a box as installed'}, data in place, back and up again. "
           f"Next: fleet edition {'promote' if line == 'long' and m.get('line') != 'long' else 'publish'} {a.id}")
+    if unrun:
+        print(f"   not run on {box['id']}, which does not record them: {', '.join(unrun)} (their change is not proved by this rehearsal)")
     return 0
 
 
@@ -831,6 +855,8 @@ def publish(a, inv):
     if why:
         sys.exit(f"fleet: {a.id} is not published: {why}. fleet edition rehearse {a.id} --on <a box of our own at {prev or 'no edition'}>;"
                  " an edition that has not installed over the one before is not published (D-035)")
+    if (unproved := unrun_said(rehearsal(m, line))):
+        print(f"   {unproved}")
     h[line] = a.id
     save_inventory(inv)
     _set_keys(a.id, {"previous": prev or "none"})        # the edition its boxes move from: the chain a box further behind is moved along
@@ -864,6 +890,8 @@ def promote(a, inv):
     if why:
         sys.exit(f"fleet: {a.id} is not promoted: {why}. fleet edition rehearse {a.id} --for long --on <a box of our own at {prev or 'no edition'}>:"
                  " the boxes on the long line jump from its head to this edition, and that jump is proved first")
+    if (unproved := unrun_said(rehearsal(m, "long"))):
+        print(f"   {unproved}")
     if prev:
         rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(maybe_edition(prev), prev), commit_of(m, m.get("release") or "the edition")])
         if rc != 0:
@@ -903,6 +931,50 @@ def _check_again(box: dict, inv: dict) -> None:
         print(f"   (the box could not be read again now: {e.__class__.__name__}; its next check will)")
 
 
+HUB_PAUSE_WHY = "paused from the hub"
+
+
+def pause(a, inv):
+    """`fleet edition pause ID`: a box without a bench takes no edition until `fleet edition resume`
+    names this pause, as after a way back. On a box the hub reaches, the pause is written on the box,
+    under the release lock (a move under way would end by removing it); an offline box's agent writes
+    it when the fleet site carries it."""
+    import os
+    import shlex
+    box = select_boxes(inv, [a.id], False)[0]
+    if is_frappe(box):
+        sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition (fleet freeze holds a shop back)")
+    pid = os.urandom(6).hex()
+    if box["mode"] != "push":
+        inner = ("h=/etc/iiab/fleet-edition.hold; if [ -e $h ]; then echo \"already=$(sed -n 's/^ID=//p' $h | head -n 1)\"; "
+                 f"else printf 'ID=%s\\nSINCE=%s\\nWHY=%s\\n' {pid} \"$(date -u +%FT%TZ)\" '{HUB_PAUSE_WHY}' > $h.new && mv -f $h.new $h && echo written=yes; fi")
+        rc, out = run_on(box, f"flock -n -E 75 /run/lock/bench-release.lock /bin/sh -c {shlex.quote(inner)}; rc=$?; [ $rc -ne 75 ] || echo locked=yes; exit $rc")
+        if "locked=yes" in (out or ""):
+            sys.exit(f"fleet: a move or an upgrade is running on {label(box)}: nothing was changed; pause it once it ends")
+        found = re.search(r"already=(\S*)", out or "")
+        if rc == 0 and found:
+            print(f"{label(box)} is paused already (pause {found.group(1) or 'without an ID'}): fleet edition resume {box['id']} lifts it")
+            return 0
+        if rc != 0 or "written=yes" not in (out or ""):
+            sys.exit(f"fleet: {label(box)}'s pause could not be written (rc={rc}): {(out or '')[-200:]}")
+        _check_again(box, inv)
+        log_action(f"edition pause {box['id']} pause={pid}")
+        print(f"{label(box)} paused (pause {pid}): it takes no edition until fleet edition resume {box['id']} names it")
+        return 0
+    if box.get("edition_pause"):
+        print(f"{label(box)} is paused from the hub already (pause {box['edition_pause']}): fleet edition resume {box['id']} lifts it")
+        return 0
+    box["edition_pause"] = pid
+    save_inventory(inv)
+    log_action(f"edition pause {box['id']} pause={pid}")
+    from .site import push
+    if push(inv, quiet=True) != 0:
+        sys.exit(f"fleet: the fleet site could not be told; fleet push carries the pause to {label(box)} when it can")
+    print(f"{label(box)} pauses at its agent's next run (pause {pid}, carried by the fleet site): it takes no edition until"
+          f" fleet edition resume {box['id']} names it")
+    return 0
+
+
 def resume(a, inv):
     """`fleet edition resume ID`: the pause a way back (or a failed move) left on a box without a bench,
     resumed by its own ID, so a word given for one pause never lifts a later one. On a box the hub
@@ -926,12 +998,24 @@ def resume(a, inv):
         if not re.fullmatch(r"[0-9a-f]{12}", pause):
             sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
         box["edition_resume"] = pause             # carried by its next move (RESUME=), which removes the pause when it ends
+        if box.get("edition_pause") == pause:     # a pause the fleet site carried for it, lifted with it
+            box.pop("edition_pause")
         save_inventory(inv)
         _check_again(box, inv)
         log_action(f"edition resume {box['id']} pause={pause}")
         print(f"{label(box)} resumed (pause {pause}): fleet upgrade {box['id']} moves it past that pause")
         return 0
-    from .site import latest_report
+    from .site import latest_report, push
+    if box.get("edition_pause"):                  # the hub's own pause: lifted by its ID, whether or not its agent wrote it yet
+        pause = box.pop("edition_pause")
+        box["edition_resume"] = pause
+        save_inventory(inv)
+        log_action(f"edition resume {box['id']} pause={pause} (the hub's)")
+        if push(inv, quiet=True) != 0:
+            sys.exit(f"fleet: the fleet site could not be told; fleet push carries the word to {label(box)} when it can")
+        print(f"{label(box)}'s pause from the hub ({pause}) is lifted at its agent's next run (a pause a way back left on it is"
+              f" lifted by its own ID: fleet edition resume {box['id']} once it has reported it)")
+        return 0
     rep = latest_report(box)                      # the box's own newest report first: a later pause has a new ID
     raw = (rep or {}).get("raw") if isinstance(rep, dict) and not rep.get("error") and rep.get("raw") else (latest_check(box["id"]) or {})
     pause = str((raw or {}).get("edition_hold") or "")
@@ -945,7 +1029,6 @@ def resume(a, inv):
     save_inventory(inv)
     _check_again(box, inv)
     log_action(f"edition resume {box['id']} pause={pause}")
-    from .site import push
     if push(inv, quiet=True) != 0:
         sys.exit(f"fleet: the fleet site could not be told; fleet push carries the word to {label(box)} when it can")
     print(f"{label(box)} resumes at its agent's next run, inside its window (pause {pause}, carried by the fleet site)")
