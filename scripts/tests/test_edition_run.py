@@ -110,7 +110,7 @@ class Lab:
         e = {**os.environ, "MODE": mode, "CHECKOUT": str(self.box), "STAMP": str(self.stamp), "IIAB_ENV": str(self.etc / "iiab.env"),
              "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.tmp / "runrole"), "LOG": str(self.log),
              "LOCK": str(self.tmp / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.tmp / "systemctl"),
-             "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
+             "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "TMPDIR": str(self.tmp), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead",
              "GIT_CONFIG_VALUE_0": "false", **env}
         if manifest:
             e["MANIFEST"] = str(manifest)
@@ -125,6 +125,11 @@ class Lab:
         out = self.calls.read_text().split("\n") if self.calls.exists() else []
         self.calls.unlink(missing_ok=True)
         return [x for x in out if x]
+
+    def pause(self):
+        """The ID of the pause a way back left, as a person reads it before resuming the box."""
+        h = Path(str(self.stamp) + ".hold")
+        return dict(line.split("=", 1) for line in h.read_text().splitlines() if "=" in line).get("ID", "") if h.exists() else ""
 
     def stamped(self):
         if not self.stamp.exists():
@@ -152,7 +157,7 @@ def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box
     assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
     s = lab.stamped()
     assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"]) == ("iiab-2026.12", "current", "2027-06-30", lab.c1)
-    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": "", "ENABLED": "", "RETIRED": ""}]   # where it was, and what the move ran
+    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": "", "ENABLED": ""}]   # where it was, and what the move ran
     assert not Path(str(lab.stamp) + ".moving").exists()
 
 
@@ -192,7 +197,8 @@ def test_a_way_back_that_fails_too_says_the_box_needs_a_hand(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest())
     assert rc == 1 and "stopped half way" in verdict                          # the way back is not finished: nothing moves forward over it
     assert lab.run("rollback")[0] == 0 and lab.ran() == [f"kiwix {lab.c0[:7]}"]   # the mended role run again where the box is
-    assert lab.run("upgrade", lab.manifest())[0] == 0
+    assert lab.run("upgrade", lab.manifest())[0] == 1                         # the way back paused it
+    assert lab.run("upgrade", lab.manifest(), RESUME=lab.pause())[0] == 0      # resumed by name
     lab.ran()
     rc, verdict, log = lab.run("upgrade", lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security x\n", run="kiwix kolibri"), FAIL_ROLES=f"kolibri@{lab.c2[:7]}")
     assert rc == 1 and "the box is back at" in verdict, log
@@ -514,7 +520,7 @@ def test_the_reading_falls_back_to_a_python_that_has_pyyaml(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest(), REACH_PYTHONS=f"{PY310} {shutil.which('python3')}")
     assert rc == 0, log
     assert lab.run("rollback")[0] == 0
-    rc, verdict, log = lab.run("upgrade", lab.manifest(), REACH_PYTHONS=PY310)
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), REACH_PYTHONS=PY310, RESUME=lab.pause())
     assert rc == 1 and "no Python with PyYAML" in verdict
 
 
@@ -682,7 +688,7 @@ def test_a_way_back_that_ends_leaves_a_hold_and_a_move_forward_removes_it(lab):
     assert lab.run("rollback")[0] == 0
     first = dict(line.split("=", 1) for line in hold.read_text().splitlines())
     assert re.fullmatch(r"[0-9a-f]{12}", first["ID"]) and first["SINCE"].startswith("20")
-    assert lab.run("upgrade", lab.manifest())[0] == 0 and not hold.exists()
+    assert lab.run("upgrade", lab.manifest(), RESUME=first["ID"])[0] == 0 and not hold.exists()
     assert lab.run("rollback")[0] == 0
     assert dict(line.split("=", 1) for line in hold.read_text().splitlines())["ID"] != first["ID"]     # each pause its own
     probe = next(ln for ln in (SCRIPT.parent / "fleet-probe").read_text().splitlines() if ln.startswith('echo "edition_hold='))
@@ -708,15 +714,6 @@ def test_a_socket_or_timer_on_and_a_unit_enabled_but_not_running_are_kept(lab):
     assert "unit kiwix.socket, on when the move started" in log and "enabled again, not started" in log
 
 
-def test_a_unit_an_edition_retires_is_left_off_and_comes_back_with_the_way_back(lab):
-    _units(lab, **{"old-thing.service": "enabled running"})
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="retire=old-thing.service\n"), OFF_ROLES="kiwix:old-thing.service")
-    assert rc == 0 and _unit(lab, "old-thing.service") == "disabled stopped", log
-    assert lab.history()[-1]["RETIRED"] == "old-thing.service"
-    rc, verdict, log = lab.run("rollback", OFF_ROLES="kiwix:old-thing.service")
-    assert rc == 0 and _unit(lab, "old-thing.service") == "enabled running", log      # on before the move it undoes
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="retire=--now.service\n"))
-    assert rc == 1 and "not a unit's name" in verdict
 
 
 def test_an_enabled_line_of_iiab_ini_the_roles_turned_off_is_put_back(lab):
@@ -724,15 +721,8 @@ def test_an_enabled_line_of_iiab_ini_the_roles_turned_off_is_put_back(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest(), INI_OFF="kiwix:mysql_enabled")
     assert rc == 0 and "mysql_enabled = True" in (lab.etc / "iiab.ini").read_text() and "put back" in log, log
     assert lab.run("rollback", INI_OFF="kiwix:mysql_enabled")[0] == 0 and "mysql_enabled = True" in (lab.etc / "iiab.ini").read_text()
-    (lab.etc / "local_vars.yml").write_text("mysql_enabled: False\n")                     # said False on purpose: left
-    assert lab.run("upgrade", lab.manifest(), INI_OFF="kiwix:mysql_enabled")[0] == 0
-    assert "mysql_enabled = False" in (lab.etc / "iiab.ini").read_text()
 
 
-def test_iiab_ini_is_left_as_the_roles_wrote_it_when_the_edition_retires_a_unit(lab):
-    _ini(lab, "mysql_enabled = True\n")
-    assert lab.run("upgrade", lab.manifest(extra="retire=mariadb.service\n"), INI_OFF="kiwix:mysql_enabled")[0] == 0
-    assert "mysql_enabled = False" in (lab.etc / "iiab.ini").read_text()
 
 
 def test_a_move_that_fails_and_returns_the_box_pauses_it(lab):
@@ -750,3 +740,37 @@ def test_a_way_back_whose_pause_cannot_be_written_keeps_the_record_of_the_move(l
     assert Path(str(lab.stamp) + ".moving").exists() and lab.head() == (lab.c0, "master")   # back, and the box takes nothing
     Path(str(lab.stamp) + ".hold.new").rmdir()
     assert lab.run("rollback")[0] == 0 and Path(str(lab.stamp) + ".hold").exists() and not Path(str(lab.stamp) + ".moving").exists()
+
+
+def test_a_paused_box_moves_only_when_told_its_pauses_id(lab):
+    assert lab.run("upgrade", lab.manifest())[0] == 0 and lab.run("rollback")[0] == 0
+    pause = lab.pause()
+    lab.ran()
+    for mode, env in (("preflight", {}), ("upgrade", {}), ("upgrade", {"RESUME": "ffffffffffff"})):
+        rc, verdict, log = lab.run(mode, lab.manifest(), **env)
+        assert rc == 1 and f"paused (pause {pause}: a way back to" in verdict and "nothing was touched" in verdict, verdict
+    assert lab.ran() == [] and lab.head() == (lab.c0, "master")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), RESUME=pause)
+    assert rc == 0 and f"resumed by name (pause {pause})" in log and not lab.pause()
+    Path(str(lab.stamp) + ".hold").write_text("SINCE=x\n")                                  # a pause without an ID: the box only
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), RESUME="held")
+    assert rc == 1 and "pause without an ID" in verdict and "fleet-agent resume on the box" in verdict
+
+
+def test_a_run_reads_a_copy_of_its_manifest_of_its_own(lab):
+    """A manifest put in place by a later run, while this one is reading its own, is not read half way."""
+    m = lab.manifest()
+    fake_py = lab.tmp / "py-that-swaps"
+    fake_py.write_text(f'#!/bin/bash\nprintf "content./nowhere/x=2026-01-01 999999999999999\\n" >> "{m}"\nexec python3 "$@"\n')
+    fake_py.chmod(0o755)
+    rc, verdict, log = lab.run("preflight", m, REACH_PYTHONS=str(fake_py), TMPDIR=str(lab.tmp))
+    assert rc == 0 and verdict == "EDITION-PREFLIGHT-OK", log                                # the swap after the copy is not this run's
+    assert not list(lab.tmp.glob("edition-manifest.*"))                                    # and the copy is gone
+
+
+def test_a_rollback_keeps_enabled_a_unit_on_before_the_move_that_failed_since(lab):
+    _units(lab, **{"mariadb.service": "enabled running"})
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    (lab.units / "mariadb.service").write_text("enabled stopped\n")                         # it crashed after the move
+    rc, verdict, log = lab.run("rollback", OFF_AT=f"kiwix@{lab.c0[:7]}:mariadb.service")   # the older role, alone, disables it
+    assert rc == 0 and _unit(lab, "mariadb.service") == "enabled stopped", log            # enabled again, not started

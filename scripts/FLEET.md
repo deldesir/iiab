@@ -549,14 +549,14 @@ knows them too, and in the move's history slot) and, after each list of roles, f
 after a role that fails, turns back on any its roles turned off and enables again any they disabled
 (without starting one that was not running), saying so. Every one is tried; those that will not
 start fail the move like a role that fails. An `X_enabled = True` line of `/etc/iiab/iiab.ini` that
-the roles turned to `False` is put back too, unless `local_vars.yml` sets that option to False. A
+the roles turned to `False` is put back too: the record says what the move kept on. A move changes
+nothing that was on, so a setting turned off in `local_vars.yml` and not yet applied takes effect by
+running its role by hand (`runrole`), not through an edition. A
 plain rollback keeps on the units that were on both before the move it undoes and when it begins,
 so a unit that move turned on is left as the older roles leave it. A unit started by a timer or by
 `systemd-run` is not enabled and is left as it is; a unit's name reaches `systemctl` only after
-`--`. An edition that retires a unit names it (`fleet edition cut … --retire UNIT`, or on a patch):
-a move leaves it as its roles leave it, `iiab.ini` stays as the roles wrote it, every path through
-that edition carries the name (the hub's copies, the long line's jump), and a rollback of that move
-turns it back on if it was on before.
+`--`. An edition whose roles turn a unit off on purpose (a service the distribution retires) is
+installed again at its tag: a move keeps what was on.
 
 The hub plans each box's move from its last check, which reports the edition the box runs and the
 commit its checkout stands at: a box on the edition before is sent the manifest; a box further back
@@ -624,16 +624,24 @@ walk as the hub's, and names the head. A way back that ends (`fleet rollback`, o
 the box, including the one that finishes a move stopped half way), and a move that fails and returns
 the box to where it started, leave `/etc/iiab/fleet-edition.hold`: a pause with its own ID (and why),
 which a move forward that ends removes. If the pause cannot be written, the record of the move stays,
-so the box takes nothing until the way back is run again. A paused box takes no edition by its agent,
-whatever its line publishes, and the hub moves it no further (on every box, the ones it reaches
-included), until a person resumes it: `fleet edition resume ID` reads the pause's ID from the box's
-newest report (an offline box's, through the fleet site; the hub's last check otherwise), keeps it in
-the inventory and sends it through the fleet site, and on a box the hub reaches removes the file; a
-word given for one pause never lifts a later one. `fleet-agent resume` on the box lifts it too, and is
+so the box takes nothing until the way back is run again. The box itself refuses to move while it is
+paused, unless the move names that pause's ID (`RESUME=`), so no stale reading on the hub moves it; a
+paused box takes no edition by its agent, whatever its line publishes, and the hub moves it no
+further, and stops the editions' rollout there (the boxes after it in canary order wait), until a
+person resumes it: `fleet edition resume ID` reads the pause's ID (on a box the hub reaches, on the
+box at that moment; an offline box's from its newest report, through the fleet site) and keeps it in
+the inventory, and the box's next move carries it (from the hub as `RESUME=`; to an offline box's
+agent through the fleet site); a word given for one pause never lifts a later one. `fleet-agent resume` on the box lifts it too, and is
 the only way to lift a pause without an ID, or one on a box whose fleet site predates resumes (the
 fleet site is updated before the agents). Only a person knows why a box was moved back; a security
 patch waits while it is paused. The check warns of a paused box, with the command, every night until
 it is resumed, says when the resume is given, and still says when its edition stopped being patched.
+A rehearsal refuses a box that is paused, and moves its practice box past the pause its own way back
+wrote; it records the lists it ran (run=, reinstall=, left=, in a digest), and `publish` and
+`promote` refuse an edition whose lists changed after its rehearsal; a patch carries a new commit.
+Each run of `edition-run.sh` reads a copy of its manifest of its own, and the agent gives each run a
+log of its own, so neither a manifest put in place by a later run nor an earlier run's verdict is
+read.
 A box with a move stopped half way takes nothing until the rollback that finishes it; a move under
 way is told apart from one that stopped by the release lock it holds. The agent runs a move in a unit
 of its own (`systemd-run`), as the hub does, so the limit on the agent's own unit never stops a move

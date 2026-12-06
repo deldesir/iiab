@@ -121,7 +121,7 @@ def cmd_upgrade(a, inv):
             from .state import latest_check
             last = latest_check(b["id"]) or {}
             if eid and paused(b, last):
-                print(f"== {b['id']}: offline box, paused since a way back on it (pause {pause_of(last)}): it takes {eid} only after fleet edition resume {b['id']}")
+                print(f"== {b['id']}: offline box, paused (pause {pause_of(last)}): it takes {eid} only after fleet edition resume {b['id']}")
             else:
                 print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
             continue
@@ -142,13 +142,17 @@ def cmd_upgrade(a, inv):
         print(f"== {b['id']} {b['host']}" + (f" -> {eid}" if eid else ""))
         if eid:
             sent, how = plan_move(b, inv, eid)
+            if sent is None and how.startswith("paused"):   # a person stopped this box: those after it in canary order wait too
+                print(f"== {b['id']}: {how} — the editions' rollout stops here; the shops' goes on")
+                editions_stopped, failed = b["id"], True
+                continue
             if sent is None:
                 print(f"== {b['id']}: skipped ({how})")
                 past.append(b["id"]) if "newer than" in how else waiting.append(b["id"])
                 continue
             if how:
                 print(f"   {how}")
-            outcome = run_edition(b, eid, "preflight" if a.preflight else "upgrade", sent)
+            outcome = run_edition(b, eid, "preflight" if a.preflight else "upgrade", sent, resume=b.get("edition_resume"))
             if outcome == "ahead":
                 print(f"   {b['id']} is past {eid}: nothing to do")
                 past.append(b["id"])

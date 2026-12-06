@@ -13,6 +13,7 @@
 #                    to where the last move started and the roles that move ran run again (those it
 #                    installed again, installed again); the apps' data is not restored
 #   MANIFEST=file    the edition's manifest (key=value lines; scripts/FLEET.md, "Editions")
+#   RESUME=id        the pause this move may go past (a paused box moves only when told its pause's ID)
 #
 # A move never leaves off a unit (service, socket, timer) that was enabled and running when it
 # started, nor disabled one that was enabled. A role run alone is not the full install: IIAB turns
@@ -21,7 +22,7 @@
 # disables MariaDB on a box whose matomo needs it. Whatever the move's roles turned off is turned back
 # on after them, and said, and an X_enabled line of iiab.ini the roles turned from True to False is put
 # back; one that will not start fails the move like a role that fails. An edition that retires a unit
-# names it (retire=): that unit is left off, and iiab.ini is left as the roles wrote it.
+# (whose roles turn it off on purpose) is installed again at its tag: a move keeps what was on.
 #
 # Which roles a move runs is the edition's word, chosen when it is cut or patched (the hub shows
 # the roles that changed) and proved by its rehearsal; the box does not guess it from the diff,
@@ -88,6 +89,9 @@ if [ "$MODE" = rollback ]; then
 else
   [ -n "$MANIFEST" ] || fail "MANIFEST is needed to $MODE"
   [ -r "$MANIFEST" ] || fail "manifest $MANIFEST unreadable"
+  OWN=$(mktemp "${TMPDIR:-/tmp}/edition-manifest.XXXXXX") && cp -- "$MANIFEST" "$OWN" || fail "the manifest could not be read into a copy of its own"
+  trap 'rm -f "$OWN"' EXIT
+  MANIFEST=$OWN                                 # read from here on: a manifest put in place by a later run is not this run's
   [ "$(mval kind)" = edition ] || fail "$MANIFEST is not an edition's manifest (no kind=edition)"
   EDITION=$(mval release); LINE=$(mval line); UNTIL=$(mval until); TARGET=$(target_of "$MANIFEST")
   [[ "$EDITION" =~ ^iiab-[0-9]{4}\.(0[1-9]|1[0-2])$ ]] || fail "edition name '$EDITION' is not iiab-YYYY.MM"
@@ -114,8 +118,6 @@ else
   fi
   read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
-  RETIRE=$(mval "retire$LISTS")
-  for u in $RETIRE; do [[ "$u" =~ $UNIT_RE ]] || fail "the manifest retires '$u', which is not a unit's name"; done
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
 fi
@@ -131,6 +133,13 @@ EDITION_COMMITS=""
 [ -n "$MANIFEST" ] && EDITION_COMMITS=" $(mval commit) $(awk -F= '/^patch\.[0-9]+=/ { split(substr($0, index($0, "=") + 1), a, " "); print a[1] }' "$MANIFEST" | tr '\n' ' ') "
 if [ -n "${AT_TAG:-}" ] && [[ "$EDITION_COMMITS" != *" $HEAD_NOW "* ]]; then
   fail "a box on no edition is moved by the hub, which reads the roles its jump reaches, or installed at $EDITION's tag: nothing was touched"
+fi
+if [ "$MODE" != rollback ] && [ -e "$HOLD" ]; then
+  pause=$(sval ID "$HOLD"); [[ "$pause" =~ ^[0-9a-f]{12}$ ]] || pause=""
+  if [ -z "$pause" ] || [ "${RESUME:-}" != "$pause" ]; then
+    fail "this box's editions are paused (pause ${pause:-without an ID}$(w=$(sval WHY "$HOLD"); [ -n "$w" ] && echo ": $w")): $( [ -n "$pause" ] && echo "fleet edition resume names it, or ")fleet-agent resume on the box; nothing was touched"
+  fi
+  echo "resumed by name (pause $pause)"
 fi
 if [ "$MODE" != rollback ] && [ -r "$STAMP.moving" ]; then
   fail "a move stopped half way on this box ($STAMP.moving): fleet rollback finishes it, back to where it started; nothing was touched"
@@ -171,13 +180,11 @@ services_on() { LC_ALL=C comm -12 <(units_enabled) <(units_running) | tr '\n' ' 
 services_enabled() { LC_ALL=C comm -23 <(units_enabled) <(units_running) | tr '\n' ' '; }   # enabled, not running (failed, stopped by hand): kept enabled
 # the X_enabled lines of iiab.ini that say True now
 ini_on() { grep -E '^[a-z0-9_]+_enabled = True$' "$IIAB_INI" 2>/dev/null </dev/null | sed 's/ = True$//' | tr '\n' ' '; }
-keep_ini() {   # an X_enabled line the roles turned from True to False, put back (unless local_vars says False, or the edition retires a unit)
+keep_ini() {   # an X_enabled line the roles turned from True to False, put back: the record says what the move kept on
   local o
-  [ -n "${RETIRE:-}" ] && return 0
   for o in ${INI_ON:-}; do
     [[ "$o" =~ ^[a-z0-9_]+_enabled$ ]] || continue
     grep -qx "$o = False" "$IIAB_INI" 2>/dev/null </dev/null || continue
-    grep -qE "^$o:[[:space:]]*[Ff]alse" "$LOCAL_VARS" 2>/dev/null </dev/null && continue
     sed -i "s/^$o = False\$/$o = True/" "$IIAB_INI" && echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles: put back"
   done
 }
@@ -189,7 +196,6 @@ keep_services() {   # every unit on when the move started, on again (and every e
   local u bad=()
   for u in ${SERVICES_ON:-}; do
     [[ "$u" =~ $UNIT_RE ]] || continue
-    [[ " ${RETIRE:-} " == *" $u "* ]] && { echo "   ($(kind_of "$u") $u is retired by $EDITION: left as its roles left it)"; continue; }
     $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { echo "   ($(kind_of "$u") $u, on when the move started, is gone: its role removed it)"; continue; }
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet -- "$u" </dev/null 2>/dev/null && continue
     echo "-- $(kind_of "$u") $u, on when the move started, was turned off by its roles: turned back on"
@@ -197,7 +203,6 @@ keep_services() {   # every unit on when the move started, on again (and every e
   done
   for u in ${ENABLED_ON:-}; do
     [[ "$u" =~ $UNIT_RE ]] || continue
-    [[ " ${RETIRE:-} " == *" $u "* ]] && continue
     $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || continue
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && continue
     echo "-- $(kind_of "$u") $u, enabled when the move started (not running), was disabled by its roles: enabled again, not started"
@@ -246,12 +251,11 @@ if [ "$MODE" = rollback ]; then
     # older roles leave it); a slot an older script wrote records none: those on now
     SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled)
     if grep -q '^SERVICES=' "$HISTORY/$POP"; then
-      # a unit the undone move retired comes back if it was on before that move
-      before=" $(sval SERVICES "$HISTORY/$POP") "; retired=" $(sval RETIRED "$HISTORY/$POP") "; kept=""
+      before=" $(sval SERVICES "$HISTORY/$POP") "; kept=""
       for u in $SERVICES_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
-      for u in $retired; do [[ "$before" == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
       SERVICES_ON=$kept
-      before=" $(sval ENABLED "$HISTORY/$POP") "; kept=""
+      # enabled now (not running) and enabled before the move, running or not
+      before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""
       for u in $ENABLED_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
       ENABLED_ON=$kept
     fi
@@ -401,9 +405,9 @@ fi
 # the roles this move ran: the way back runs them again
 mkdir -p "$HISTORY"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "RETIRED=${RETIRE:-}"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; } > "$HISTORY/$SLOT.new"
 else
-  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "RETIRED=${RETIRE:-}" > "$HISTORY/$SLOT.new"
+  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" > "$HISTORY/$SLOT.new"
 fi
 mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT"
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)"

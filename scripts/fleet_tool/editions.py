@@ -151,7 +151,25 @@ def rehearsal(m: dict, line: str) -> dict:
         return {}
     ok = parts[4] == "ok"
     return {"box": parts[0], "from": parts[1], "from_commit": parts[2], "day": parts[3], "ok": ok,
-            "target": parts[5] if ok and len(parts) > 5 else "", "why": " ".join(parts[5:]) if not ok else ""}
+            "target": parts[5] if ok and len(parts) > 5 else "", "lists": parts[6] if ok and len(parts) > 6 else "",
+            "why": " ".join(parts[5:]) if not ok else ""}
+
+
+def lists_digest(run, again, left) -> str:
+    """The lists a move runs, in twelve hex digits: what a rehearsal proved, compared when it is published."""
+    import hashlib
+    text = f"run={' '.join(run)}\nreinstall={' '.join(again)}\nleft={' '.join(sorted(set(left)))}\n"
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def rehearsed_lists(m: dict, line: str, prev: str) -> str:
+    """The digest of the lists a move to this edition runs on `line`: its own (run=, reinstall=, left=),
+    or before a promotion the long line's jump over every current edition since `prev`."""
+    if line == m.get("line", "current") or "run.long" in m:
+        s = ".long" if line == "long" and "run.long" in m else ""
+        return lists_digest((m.get("run" + s) or "").split(), (m.get("reinstall" + s) or "").split(), (m.get("left" + s) or "").split())
+    _, run, again, left = path_lists_for_long(m.get("release") or "", prev)
+    return lists_digest(run, again, left)
 
 
 def proved_for(m: dict, line: str, prev: str) -> str | None:
@@ -168,6 +186,8 @@ def proved_for(m: dict, line: str, prev: str) -> str | None:
         return f"it was rehearsed from {prev} at {r['from_commit'][:10]}, and {prev}'s boxes now run {edition_target(maybe_edition(prev))[:10]} (a patch came since)"
     if r["target"] != edition_target(m):
         return f"it was rehearsed at {r['target'][:10] or '?'}, and it puts a box on {edition_target(m)[:10]} now (a patch came after)"
+    if r["lists"] != rehearsed_lists(m, line, prev):
+        return "the roles it runs (run=, reinstall=, left=) changed after its rehearsal" if r["lists"] else "it was rehearsed before its lists were recorded"
     return None
 
 
@@ -197,21 +217,6 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
                  " (installed again), or --leave ROLE (it needs no run on a box of this line); a role nobody names never reaches a box")
     if changed:
         print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
-
-
-def _units(names) -> list[str]:
-    """--retire: unit names (a service, a socket, a timer), never an option."""
-    units = list(dict.fromkeys(names or []))
-    bad = [u for u in units if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9@._:-]*\.(service|socket|timer)", u)]
-    if bad:
-        sys.exit(f"fleet: --retire takes unit names (a .service, .socket or .timer): {', '.join(bad)}")
-    return units
-
-
-def path_retired(path: list[str]) -> list[str]:
-    """The units every edition on a path retires, and on a long-line edition those of the current
-    editions its jump passes over (retire.long): one list whichever line, a unit retired is retired."""
-    return list(dict.fromkeys(u for e in reversed(path) for k in ("retire", "retire.long") for u in (maybe_edition(e).get(k) or "").split()))
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
@@ -250,17 +255,14 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     return [], list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
 
 
-def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None, retire: list[str] | None = None) -> Path:
+def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
     """A copy of the edition's manifest for one box: the edition it must stand on (from=) and the roles
     of its whole path, so that one move carries it as far as the steps would."""
     from .config import STATE
-    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left=", "retire="))]
+    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left="))]
     if left is None:
         left = (maybe_edition(eid).get("left") or "").split()
-    if retire is None:
-        retire = (maybe_edition(eid).get("retire") or "").split()
-    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}",
-              f"retire={' '.join(dict.fromkeys(retire))}"]
+    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}"]
     p = STATE / f"edition-{box['id']}-{eid}.manifest"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n")
@@ -284,7 +286,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     if c.get("edition_moving"):                   # its stamp may already name the edition it was going to
         return None, f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started"
     if paused(box, c):
-        return None, f"paused since a way back on it (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
+        return None, f"paused (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
     hm = maybe_edition(have) if have else {}
     behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
     if have and (have == eid or ((have == m.get("previous") or (m.get("line") == "long" and have == m.get("previous.long"))) and not behind_its_own)):
@@ -306,11 +308,10 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         loose = [r for r in (changed or []) if r not in set(run) | set(again) | set(left)] if changed is not None else ["(unreadable)"]
         if loose:
             return None, f"its jump from {commit[:10]} reaches roles no edition on its path names ({', '.join(loose)}): it is installed again at the edition's tag"
-    retire = path_retired(path) + ((hm.get("retire") or "").split() if behind_its_own else [])
-    return copy_for(box, eid, have, run, again, left, retire), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
+    return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
-def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None) -> str:
+def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None) -> str:
     """edition-run.sh on the box under systemd-run (a dropped ssh session does not stop it half
     way), followed in its log to its verdict, as a shop's upgrade is followed: "ok", "failed", or
     "ahead" (the box is past the edition: nothing to do)."""
@@ -318,6 +319,8 @@ def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = N
     if not EDITION_SCRIPT.exists():
         sys.exit(f"fleet: {EDITION_SCRIPT} missing")
     env = [f"--setenv=MODE={mode}"]
+    if resume and re.fullmatch(r"[0-9a-f]{12}", resume):
+        env.append(f"--setenv=RESUME={resume}")   # the pause a person resumed by name: the box moves past that one only
     try:
         # under new names, renamed in place as the run starts: a run reading the old ones keeps them
         scp_to(box, EDITION_SCRIPT, "/root/edition-run.sh.new")
@@ -437,7 +440,6 @@ def cut(a, inv):
     left = set(getattr(a, "leave", None) or [])
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*run_also, *left]):
         sys.exit("fleet: --run and --leave take role names")
-    retire = _units(getattr(a, "retire", None))
     if [r for r in reinstall if re.match(r"\d-", r)]:
         sys.exit("fleet: a stage is run, never installed again: name it in --run")
     known = {row["role"] for row in rows.values()}
@@ -462,7 +464,7 @@ def cut(a, inv):
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
              f"release={eid}", "kind=edition", f"line={line}", f"captured={stamp}", f"cut_from={box['id']}", f"commit={kv['commit']}",
              f"base={kv['base']}", f"revision={kv.get('revision', '')}", f"os={kv['os']}", f"until={until}", f"reinstall={' '.join(reinstall)}",
-             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}", f"retire={' '.join(retire)}"]
+             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}"]
     if a.notes:
         lines.append(f"notes={a.notes}")
     for sid, row in sorted(rows.items()):
@@ -524,6 +526,8 @@ def patch(a, inv):
         rc, held, _ = run_local(["git", "-C", IIAB_CHECKOUT, "branch", "-r", "--contains", a.commit])
         if rc != 0 or not any(b.strip().startswith(("origin/master", "origin/edition/")) for b in held.splitlines()):
             sys.exit(f"fleet: {a.commit[:10]} is not on the fork's master or an edition branch: a box fetches from the fork, so it could not take it")
+        if a.commit == cur:                       # a patch is a commit: lists changed without one would reach boxes unproved
+            sys.exit(f"fleet: {a.id} already puts a box on {a.commit[:10]}: a patch carries a new commit")
         rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", cur, a.commit])
         if rc != 0:
             sys.exit(f"fleet: {a.commit[:10]} does not descend from {a.id}'s {cur[:10]}: a box on the edition could not fast-forward to it"
@@ -540,7 +544,6 @@ def patch(a, inv):
         left = set(getattr(a, "leave", None) or [])
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*add_run, *add_again, *left]):
             sys.exit("fleet: --run, --reinstall and --leave take role names")
-        retire = _units(getattr(a, "retire", None))
         if [r for r in add_again if re.match(r"\d-", r)]:
             sys.exit("fleet: a stage is run, never installed again: name it in --run")
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
@@ -552,10 +555,6 @@ def patch(a, inv):
             values["reinstall"] = " ".join(dict.fromkeys((m.get("reinstall") or "").split() + add_again))
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
-        if retire:
-            values["retire"] = " ".join(dict.fromkeys((m.get("retire") or "").split() + retire))
-            if "run.long" in m:
-                values["retire.long"] = " ".join(dict.fromkeys((m.get("retire.long") or "").split() + retire))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
             values["run.long"] = " ".join(dict.fromkeys((m.get("run.long") or "").split() + add_run))
             values["reinstall.long"] = " ".join(dict.fromkeys((m.get("reinstall.long") or "").split() + add_again))
@@ -631,6 +630,8 @@ def rehearse(a, inv):
     have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
     if r["status"] == "CRIT":
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(r['problems'])}): mend it first")
+    if pause_of(r):
+        sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_of(r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
     if have != prev or (prev and have_commit != from_commit):
         sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}{' at ' + have_commit[:10] if have else ''}; a rehearsal of {a.id} starts from the head of"
                  f" the {line} line as its boxes run it: {prev + ' at ' + from_commit[:10] if prev else 'no edition (a box as installed)'}")
@@ -641,9 +642,7 @@ def rehearse(a, inv):
         sent = copy_for(box, a.id, prev, (m.get("run") or "").split(), (m.get("reinstall") or "").split())
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
         _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
-        in_range = [p.stem for p in sorted(RELEASES.glob("iiab-*.manifest")) if (e := maybe_edition(p.stem)) and (e.get("published") or p.stem == a.id)
-                    and (not prev or p.stem > prev) and p.stem <= a.id]
-        sent = copy_for(box, a.id, prev, run_long, again_long, left_long, path_retired(list(reversed(in_range))))
+        sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
     before = _data_listing(box, catalog)
     record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
@@ -679,7 +678,9 @@ def rehearse(a, inv):
             why = "rollback failed"
     if not why:
         print("-- upgrade again")
-        if run_edition(box, a.id, "upgrade", sent) == "ok":
+        rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+        own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else None   # the pause its own way back wrote
+        if run_edition(box, a.id, "upgrade", sent, resume=own) == "ok":
             on_new = True
             why = checked("the second upgrade")
         else:
@@ -687,7 +688,7 @@ def rehearse(a, inv):
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
         print("   " + ("back" if run_edition(box, None, "rollback") == "ok" else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
-    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)}" if not why else "failed " + why.replace("\n", " ")[:120]))
+    _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {rehearsed_lists(m, line, prev)}" if not why else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")
     if why:
         print(f"REHEARSAL-FAILED {a.id}: {why} — not publishable (D-035: an edition that does not install over the one before is not cut)")
@@ -779,18 +780,17 @@ def promote(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
-    run_long, again_long, left_long, retire_long = [], [], set(), []
+    run_long, again_long, left_long = [], [], set()
     for p in sorted(RELEASES.glob("iiab-*.manifest")):
         e = maybe_edition(p.stem)
         if e and e.get("published") and (not prev or p.stem > prev) and p.stem <= a.id:
             run_long += (e.get("run") or "").split()
             again_long += (e.get("reinstall") or "").split()
             left_long |= set((e.get("left") or "").split())
-            retire_long += (e.get("retire") or "").split()
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
     _set_keys(a.id, {"line": "long", "until": until, "promoted": _today().isoformat(), "previous.long": prev or "none",
                      "run.long": " ".join(dict.fromkeys(run_long)), "reinstall.long": " ".join(dict.fromkeys(again_long)),
-                     "left.long": " ".join(sorted(left_long)), "retire.long": " ".join(dict.fromkeys(retire_long))})
+                     "left.long": " ".join(sorted(left_long))})
     h["long"] = a.id
     save_inventory(inv)
     log_action(f"edition promote {a.id} until={until}")
@@ -819,15 +819,22 @@ def resume(a, inv):
     if is_frappe(box):
         sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition")
     from .state import latest_check
-    if box["mode"] != "push":
-        pause = pause_of(latest_check(box["id"]) or {})
-        rc, out = run_on(box, "rm -f /etc/iiab/fleet-edition.hold && echo resumed")
-        if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", pause):
-            box["edition_resume"] = pause         # its last check still reports it until the next one
-            save_inventory(inv)
-        log_action(f"edition resume {box['id']} rc={rc}")
-        print(f"{label(box)}: " + (f"its pause is removed; fleet upgrade {box['id']} moves it" if rc == 0 else f"the pause could not be removed: {out[-200:]}"))
-        return 0 if rc == 0 else 1
+    if box["mode"] != "push":                     # read on the box now: the pause a person looks at is the one named
+        rc, out = run_on(box, "if [ -e /etc/iiab/fleet-edition.hold ]; then id=$(sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold);"
+                              " echo \"pause=${id:-held}\"; else echo pause=; fi")
+        found = re.search(r"pause=(\S*)", out or "") if rc == 0 else None
+        if found is None:
+            sys.exit(f"fleet: {label(box)}'s pause could not be read: {(out or '')[-200:]}")
+        pause = found.group(1)
+        if not pause:
+            sys.exit(f"fleet: {label(box)} has no pause")
+        if pause == "held":
+            sys.exit(f"fleet: {label(box)} has a pause without an ID, which no word from the hub can name: fleet-agent resume on the box lifts it")
+        box["edition_resume"] = pause             # carried by its next move (RESUME=), which removes the pause when it ends
+        save_inventory(inv)
+        log_action(f"edition resume {box['id']} pause={pause}")
+        print(f"{label(box)} resumed (pause {pause}): fleet upgrade {box['id']} moves it past that pause")
+        return 0
     from .site import latest_report
     rep = latest_report(box)                      # the box's own newest report first: a later pause has a new ID
     raw = (rep or {}).get("raw") if isinstance(rep, dict) and not rep.get("error") and rep.get("raw") else (latest_check(box["id"]) or {})
@@ -941,7 +948,7 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         else:
             how = f"fleet edition resume {box['id']} lifts it, once a person has looked" + ("" if box["mode"] == "push" else f", then fleet upgrade {box['id']}")
         if how:
-            f("WARN", "edition", f"its editions are paused since a way back on the box (pause {p}), on {have or 'no edition'}: {how}")
+            f("WARN", "edition", f"its editions are paused (pause {p}), on {have or 'no edition'}: {how}")
         else:
             f("INFO", "edition", f"its pause ({p}) is resumed: " + ("its agent moves it at its next run, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"))
         m = maybe_edition(have) if have else {}

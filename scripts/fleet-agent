@@ -596,7 +596,7 @@ def upgrade_edition(c: dict, res: dict) -> int:
         print(f"missing {EDITION_RUN} (fleet deploy-agent copies it)")
         return 1
     EDITION_MANIFEST.write_text(text)
-    log = EDITION_RUN.parent / f"edition-run-{dt.date.today():%Y-%m-%d}.log"
+    log = EDITION_RUN.parent / f"edition-run-{dt.datetime.now():%Y-%m-%dT%H%M%S}-{os.getpid()}.log"   # its own: never an earlier run's verdict
     # in a unit of its own, as the hub runs it: the agent's own unit has a time limit, and a move that
     # outlives it goes on to its end (the agent is the one stopped); the verdict is the log's last line
     unit = f"fleet-edition-agent-{dt.datetime.now():%Y%m%d%H%M%S}"
