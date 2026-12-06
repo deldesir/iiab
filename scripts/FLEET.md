@@ -665,6 +665,25 @@ checkout's) says so: the next edition moves it from there, or finds it past; a b
 over a kept `/etc/iiab` has its stamp files removed on the box, and then takes editions as a box on
 no edition.
 
+`scripts/tests/test_edition_model.py` drives all of this as sequences. It builds a simulated fleet
+of boxes without a bench, each running the real `edition-run.sh` on a git checkout of its own,
+reached by the hub's real code through a transport that answers from the boxes' true state. It then
+takes random steps: editions published and patched, rollouts, checks, rollbacks from the hub and on
+site, resumes, pauses by hand, failures one way or both, power cuts, units turned off, boxes out of
+reach. After every step it holds the rules a fleet keeps:
+- a paused box never moves forward unless its move names that pause;
+- every unit that was on stays on;
+- a stamp names the commit its checkout stands at;
+- no box stands on a commit that is not an edition's;
+- every way back and every failed move that returns leaves a pause, and a move forward removes it;
+- every rollback returns a box exactly to where its last move found it;
+- no box after a canary in trouble is moved;
+- an offline box's agent lifts a pause only by its own ID.
+
+With `FLEET_OPS_CHECKOUT` set to a checkout of the fleet site app, one box is offline: its real agent
+asks the real fleet site for its steps. `EDITION_MODEL_SEEDS` and `EDITION_MODEL_STEPS` run it
+longer than the suite's short default.
+
 ### The distribution's administration console, on request
 
 Off in every preset (the catalog's `admin-console` row says why). For one box, on request and

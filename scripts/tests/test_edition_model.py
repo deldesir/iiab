@@ -1,0 +1,565 @@
+"""The editions as sequences. A simulated fleet of boxes without a bench, each running the real
+edition-run.sh on a git checkout of its own (with the lab's fake runrole and systemctl), reached by the
+hub's real code through a simulated transport that answers from the boxes' true state. Random steps:
+editions published and patched, rollouts, checks, rollbacks from the hub and on site, resumes,
+failures one way or both, power cuts, units turned off, a box unreachable. After every step, the
+rules a fleet must keep:
+
+  R1  a paused box never moves forward unless the move names its pause's own ID
+  R2  every unit enabled and running before a move is so after it, unless the move stopped half way
+  R3  with no move under way, a box's stamp names the commit its checkout stands at (none: its first)
+  R4  no box stands on a commit that is not an edition's cut or patch, or the one it was installed at
+  R5  a way back that ends, and a failed move that returns, leave a pause; a move forward removes it
+  R6  every rollback returns a box exactly to where its last move found it
+  R7  in one rollout, no box after a canary in trouble (failed, paused, stopped half way, unreachable)
+      is moved
+  R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
+      person resumed it on the box
+
+With FLEET_OPS_CHECKOUT pointing at a checkout of the fleet site app, the last box is offline: its
+real agent asks the real fleet site (on the pretend site) for its next step, and the hub's push, check
+and resume reach the site the same way.
+
+EDITION_MODEL_STEPS and EDITION_MODEL_SEEDS (comma separated) run it longer: the default is short
+enough for the suite."""
+import datetime as dt
+import os
+import random
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import BENCH_LESS_SERVICE, CATALOG, IIAB_PROBE, INVENTORY, Fake
+from fleet_tool import cli, config, editions, transport
+from test_edition_run import GIT, OFF_LINES, SCRIPT, SYSTEMCTL_FAKE, _commit, _git
+
+STEPS = int(os.environ.get("EDITION_MODEL_STEPS", "30"))
+FLEET_OPS = Path(os.environ["FLEET_OPS_CHECKOUT"]) if os.environ.get("FLEET_OPS_CHECKOUT") else None
+SEEDS = [int(s) for s in os.environ.get("EDITION_MODEL_SEEDS", "1,2").split(",") if s.strip()]
+MARKERS = tuple(editions.MARKERS.split("|"))
+HEX12 = re.compile(r"[0-9a-f]{12}")
+RUNROLE = ('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "@CALLS@"\n'
+           'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\n')
+
+
+class SimBox:
+    """One box: a checkout of the shared origin, its /etc/iiab files, its units, its log."""
+
+    def __init__(self, root: Path, origin: Path, c0: str, n: int):
+        self.id, self.host, self.rank = f"box-1{n:02d}", f"sim{n}.example.test", 10 + n
+        self.dir = root / self.id
+        self.co, self.etc, self.units = self.dir / "iiab", self.dir / "etc", self.dir / "units"
+        for d in (self.etc, self.units, self.dir / "in"):
+            d.mkdir(parents=True)
+        subprocess.run([*GIT, "clone", "-q", str(origin), str(self.co)], check=True)
+        _git(self.co, "reset", "-q", "--hard", c0)
+        (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\n")
+        (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\n")
+        (self.etc / "iiab.ini").write_text("[mysql]\nmysql_enabled = True\n[kiwix]\nkiwix_enabled = True\n")
+        for u in ("mariadb.service", "kiwix-serve.service", "backup.timer"):
+            (self.units / u).write_text("enabled running\n")
+        sc = self.dir / "systemctl"
+        sc.write_text(SYSTEMCTL_FAKE.replace("@UNITS@", str(self.units)))
+        rr = self.dir / "runrole"
+        rr.write_text(RUNROLE.replace("@CALLS@", str(self.dir / "calls")) + OFF_LINES.replace("@UNITS@", str(self.units)).replace("@ETC@", str(self.etc))
+                      + "exit 0\n")
+        for p in (sc, rr):
+            p.chmod(0o755)
+        self.stamp, self.log = self.etc / "fleet-edition", self.dir / "edition-run.log"
+        self.inject: dict = {}                    # a fault planted: kept until a run runs a role
+        self.commits = lambda: set()              # every edition commit, read when a fault going forward is planted in a run
+        self.reachable = True
+        self.ran_roles = 0
+        self.installed = c0                       # the commit it was installed at: where it stands on no edition
+
+    # what is true on the box
+    def head(self) -> str:
+        return _git(self.co, "rev-parse", "HEAD")
+
+    def _kv(self, p: Path) -> dict | None:
+        if not p.exists():
+            return None
+        out: dict = {}
+        for line in p.read_text().splitlines():
+            k, sep, v = line.partition("=")
+            if sep and k not in out:
+                out[k] = v
+        return out
+
+    def stamped(self) -> dict | None:
+        return self._kv(self.stamp)
+
+    def hold(self) -> dict | None:
+        return self._kv(Path(str(self.stamp) + ".hold"))
+
+    def pause(self) -> str:
+        h = self.hold()
+        return "" if h is None else (h.get("ID", "") if HEX12.fullmatch(h.get("ID", "")) else "held")
+
+    def moving(self) -> bool:
+        return Path(str(self.stamp) + ".moving").exists()
+
+    def on(self) -> set[str]:
+        return {p.name for p in self.units.iterdir() if p.read_text().split() == ["enabled", "running"]}
+
+    def loglines(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def probe(self) -> str:
+        s, h = self.stamped() or {}, self.pause()
+        kv = {"iiab_edition": s.get("EDITION", ""), "edition_line": s.get("LINE", ""), "edition_until": s.get("UNTIL", ""),
+              "edition_commit": s.get("COMMIT", ""), "edition_moving": "1" if self.moving() else "", "edition_hold": h, "iiab_commit": self.head()}
+        out = IIAB_PROBE[1]
+        for k, v in kv.items():
+            out = out.replace(f"\n{k}=\n", f"\n{k}={v}\n", 1) if f"\n{k}=\n" in out else out
+        return out
+
+    def run(self, mode: str, manifest: Path | None = None, resume: str | None = None) -> str:
+        """The real script, as systemd-run would start it; the rules on the box are checked around it."""
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.dir), "MODE": mode, "CHECKOUT": str(self.co), "STAMP": str(self.stamp),
+               "IIAB_ENV": str(self.etc / "iiab.env"), "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.dir / "runrole"),
+               "LOG": str(self.log), "LOCK": str(self.dir / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.dir / "systemctl"),
+               "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "TMPDIR": str(self.dir),
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead", "GIT_CONFIG_VALUE_0": "false"}
+        planted = dict(self.inject)
+        if planted.pop("FAIL_FORWARD_FROM", None) is not None:   # fails under every commit but the one it stands on: the way back works
+            here = self.head()
+            planted["FAIL_ROLES"] = " ".join(f"{r}@{c[:7]}" for c in self.commits() if c != here for r in ("kiwix", "kolibri"))
+        env.update(planted)
+        calls = self.dir / "calls"
+        ran_before = len(calls.read_text().splitlines()) if calls.exists() else 0
+        if manifest:
+            env["MANIFEST"] = str(manifest)
+        if resume:
+            env["RESUME"] = resume
+        before = dict(head=self.head(), stamp=self.stamped(), hold=self.hold(), pause=self.pause(), moving=self.moving(), on=self.on())
+        n = len(self.loglines())
+        subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+        lines = self.loglines()[n:]
+        if (len(calls.read_text().splitlines()) if calls.exists() else 0) > ran_before:
+            self.inject = {}                      # a role ran: the fault has had its chance
+            self.ran_roles += 1
+        marked = [ln for ln in lines if ln.startswith(MARKERS)]
+        verdict = marked[-1] if marked else ""
+        after = dict(head=self.head(), stamp=self.stamped(), pause=self.pause(), moving=self.moving(), on=self.on())
+        self.rules_of_a_run(mode, resume, before, after, verdict)
+        return verdict
+
+    def rules_of_a_run(self, mode, resume, before, after, verdict):
+        tag = f"{self.id} {mode} (resume {resume or '-'}): {verdict!r}"
+        if mode in ("preflight", "upgrade") and before["hold"] is not None and not (before["pause"] != "held" and resume == before["pause"]):
+            assert verdict.startswith("EDITION-FAILED") and "nothing was touched" in verdict, f"R1 {tag}"   # refused before anything moved
+            assert (after["head"], after["stamp"]) == (before["head"], before["stamp"]), f"R1 moved while paused: {tag}"
+        if not after["moving"] and verdict:
+            assert before["on"] <= after["on"], f"R2 units left off: {sorted(before['on'] - after['on'])}; {tag}"
+        if mode == "rollback" and verdict.startswith("EDITION-ROLLBACK-OK"):
+            assert HEX12.fullmatch(after["pause"] or ""), f"R5 no pause after a way back: {tag}"
+        if mode == "upgrade" and verdict.endswith("and paused"):
+            assert HEX12.fullmatch(after["pause"] or "") and not after["moving"], f"R5 no pause after a failed move that returned: {tag}"
+        if mode == "upgrade" and verdict.startswith("EDITION-OK"):
+            assert after["pause"] == "", f"R5 a pause left after a move forward: {tag}"
+
+
+class SimTransport(Fake):
+    """The hub's transport, answered by the simulated boxes: their probe, their log, their pause, and
+    the real script run when the hub starts one."""
+
+    def __init__(self, boxes: list[SimBox], seed_repo: Path):
+        super().__init__({b.host: {"run": {}, "http": {f"https://{b.host}/kiwix/": "200"}, "tls": 90} for b in boxes})
+        self.by_host = {b.host: b for b in boxes}
+        self.seed_repo = seed_repo
+        self.files: dict = {}
+        self.runs: list[tuple] = []
+
+    def _box(self, box) -> SimBox:
+        return self.by_host[box["host"]]
+
+    def run_on(self, box, cmd, timeout=120):
+        b = self._box(box)
+        self.calls.append(("run_on", box["id"], cmd))
+        if not b.reachable:
+            return 255, "ssh: connect to host: No route to host"
+        if "targets=" in cmd:
+            return 0, b.probe()
+        if cmd.strip() == "date +%F":
+            return 0, f"{dt.date.today():%Y-%m-%d}"
+        if cmd.startswith("wc -l <"):
+            return 0, str(len(b.loglines()))
+        if "systemd-run" in cmd and "/root/edition-run.sh" in cmd:
+            env = dict(re.findall(r"--setenv=(\w+)=(\S+)", cmd))
+            manifest = self.files.get((b.id, "/root/edition.manifest.new")) if "MANIFEST" in env else None
+            verdict = b.run(env["MODE"], manifest, env.get("RESUME"))
+            self.runs.append((b.id, env["MODE"], env.get("RESUME"), verdict))
+            return 0, ""
+        if cmd.startswith("tail -n +"):
+            lines = b.loglines()[int(re.match(r"tail -n \+(\d+)", cmd).group(1)) - 1:]
+            marked = [ln for ln in lines if ln.startswith(MARKERS)]
+            return 0, "\n".join(([marked[-1]] if marked else []) + ([lines[-1]] if lines else []))
+        if "fleet-edition.hold ]; then id=" in cmd:
+            return 0, f"pause={b.pause()}\n" if b.hold() is not None else "pause=\n"
+        if cmd.startswith("sed -n") and "fleet-edition.hold 2>/dev/null" in cmd:
+            return 0, (b.pause() + "\n") if HEX12.fullmatch(b.pause() or "") else ""
+        if "rm -f /etc/iiab/fleet-edition.hold" in cmd:
+            m = re.search(r"\]\s*=\s*([0-9a-f]{12})\s*\]", cmd) or re.search(r"= ([0-9a-f]{12}) \]", cmd)
+            if m and b.pause() == m.group(1):
+                Path(str(b.stamp) + ".hold").unlink()
+            return 0, ""
+        if cmd.startswith("for p in"):
+            return 0, ""
+        return 1, f"sim: no answer for {cmd[:80]}"
+
+    def scp_to(self, box, src, dest, mode="0755"):
+        b = self._box(box)
+        if not b.reachable:
+            raise subprocess.CalledProcessError(255, ["scp", str(src), dest])
+        self.calls.append(("scp_to", box["id"], str(src), dest, mode))
+        p = b.dir / "in" / Path(dest).name
+        p.write_text(Path(src).read_text())
+        self.files[(b.id, dest)] = p
+
+    def run_local(self, argv):
+        self.calls.append(("run_local", list(argv)))
+        r = subprocess.run(list(argv), capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout, r.stderr
+
+
+class Fleet:
+    """The fleet as the hub and the boxes see it, with the model the rules compare against."""
+
+    def __init__(self, root: Path, scratch: Path, monkeypatch, n: int = 3, offline: bool = False):
+        self.root, self.scratch = root, scratch
+        self.origin, self.seed = root / "origin.git", root / "seed"
+        subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
+        subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
+        _git(self.seed, "remote", "add", "origin", str(self.origin))
+        self.c0 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 0\n", "roles/kolibri/tasks/main.yml": "kolibri: 0\n",
+                                      "roles/nginx/tasks/main.yml": "nginx: 0\n", "roles/3-base-server/tasks/main.yml": "stage: 0\n",
+                                      "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
+        self.boxes = [SimBox(root, self.origin, self.c0, i + 1) for i in range(n)]
+        for b in self.boxes:
+            b.commits = lambda: set(self.allowed)
+        self.tick, self.month = 0, 0
+        self.allowed = {self.c0}
+        self.model = {b.id: {"stack": [], "pending": None} for b in self.boxes}
+        head = INVENTORY.split("boxes:")[0]
+        boxes = "".join(f"""  - id: {b.id}
+    alias: sim{i + 1}
+    host: {b.host}
+    business: A simulated school
+    role: customer
+    owner: customer
+    platform: iiab
+    connectivity: {"offline" if (offline and b is self.boxes[-1]) else "public"}
+    canary_rank: {b.rank}
+    services: [library]
+""" for i, b in enumerate(self.boxes))
+        (scratch / "fleet.yml").write_text(head + "boxes:\n" + boxes)
+        (scratch / "catalog.yml").write_text(CATALOG + BENCH_LESS_SERVICE)
+        self.t = SimTransport(self.boxes, self.seed)
+        monkeypatch.setattr(transport, "backend", self.t)
+        monkeypatch.setattr(editions, "IIAB_CHECKOUT", str(self.seed))
+        self.offline = self.boxes[-1] if offline else None
+        if offline:
+            self._the_site(monkeypatch)
+        clock = [1_800_000_000.0]                 # the hub's clock: each sleep moves it on (a run cut short times out in two hours of it)
+        monkeypatch.setattr(editions, "time", type("Clock", (), {"time": staticmethod(lambda: clock[0]),
+                                                                 "sleep": staticmethod(lambda s: clock.__setitem__(0, clock[0] + s))}))
+
+    def _the_site(self, monkeypatch):
+        """The fleet site (the real app on the pretend site), the offline box's real agent, and the
+        hub's push, check and resume reaching them."""
+        import hashlib
+        import importlib
+        import sys
+        from fleet_tool import checks, site
+        from test_fleet_tool import _agent
+        monkeypatch.syspath_prepend(str(FLEET_OPS))
+        for k in ("frappe", "frappe.utils", "frappe.utils.password", "fleet_ops.api", "fleet_ops.tests.pretend_site"):
+            monkeypatch.delitem(sys.modules, k, raising=False)
+        pretend = importlib.import_module("fleet_ops.tests.pretend_site")
+        b = self.offline
+        self.site = pretend.Site([{"box_id": b.id, "alias": "offline", "role": "Customer", "owner_type": "Customer", "status": "Active",
+                                   "platform": "IIAB", "edition_line": "Current", "agent_token_hash": hashlib.sha256(b"tok").hexdigest()}],
+                                 dt.datetime(2026, 12, 6, 12, 0))
+        pretend.install(self.site)
+        u = sys.modules["frappe.utils"]
+        u.nowdate, u.cint, u.flt = (lambda: "2026-12-06"), (lambda v: int(v or 0)), (lambda v: float(v or 0))
+        self.api = importlib.import_module("fleet_ops.api")
+        self.Row = pretend.Row
+
+        def push(inv, quiet=False):               # fleet push: the hub's editions and the box's words, on the site
+            heads = inv.get("editions") or {}
+            for p in config.RELEASES.glob("iiab-*.manifest"):
+                self.site.tables["Fleet Release"][p.stem] = self.Row(name=p.stem, release=p.stem, kind="Edition", manifest_text=p.read_text(),
+                                                                     head_of=" ".join(k for k, v in sorted(heads.items()) if v == p.stem))
+            row = self.site.tables["Managed Box"][b.id]
+            mine = next(x for x in inv["boxes"] if x["id"] == b.id)
+            row["edition_resume"], row["edition_line"] = mine.get("edition_resume") or "", "Current"
+            return 0
+        self.push = push
+        monkeypatch.setattr(site, "push", push)
+        report = lambda box: ({"checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),   # noqa: E731
+                               "raw": checks.parse_probe(self.by_id(box["id"]).probe(), [])} if self.by_id(box["id"]).reachable else {"error": "unreachable"})
+        monkeypatch.setattr(site, "latest_report", report)
+        monkeypatch.setattr(checks, "latest_report", report)
+        a = self.agent = _agent()
+        root = b.dir / "root"
+        root.mkdir()
+        for k, v in {"STATE": b.dir / "agent-state", "EDITION_STAMP": b.stamp, "EDITION_RUN": root / "edition-run.sh",
+                     "EDITION_MANIFEST": root / "edition.manifest", "IIAB_CHECKOUT": b.co, "RELEASE_LOCK": b.dir / "release.lock"}.items():
+            monkeypatch.setattr(a, k, v)
+        (root / "edition-run.sh").write_text(SCRIPT.read_text())
+        monkeypatch.setattr(a, "report", lambda c: 0)
+        monkeypatch.setattr(a, "post_json", lambda url, body, timeout=60: {"message": self.api.current_manifest(**body)})
+        real_run = subprocess.run
+
+        def run(argv, *args, **kw):              # systemd-run: the move in the simulated box, its lines in the agent's log
+            if isinstance(argv, (list, tuple)) and argv and argv[0] == "systemd-run":
+                env = dict(x[len("--setenv="):].split("=", 1) for x in argv if x.startswith("--setenv="))
+                n = len(b.loglines())
+                b.run(env["MODE"], Path(env["MANIFEST"]) if env.get("MANIFEST") else None)
+                with open(env["LOG"], "a") as fh:
+                    fh.write("".join(f"{ln}\n" for ln in b.loglines()[n:]))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return real_run(argv, *args, **kw)
+        monkeypatch.setattr(a.subprocess, "run", run)
+        self.conf = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": b.id,
+                     "FLEET_AGENT_TOKEN": "tok", "MAINTENANCE_WINDOW": ""}
+
+    def by_id(self, bid: str) -> SimBox:
+        return next(x for x in self.boxes if x.id == bid)
+
+    def agent_tick(self) -> str:
+        """One run of the offline box's upgrade timer, the site pushed first as the hub's night does; R8 after it."""
+        b = self.offline
+        self.push(config.load_inventory())
+        word = self.site.tables["Managed Box"][b.id].get("edition_resume") or ""
+        before = b.pause()
+        import contextlib
+        import io
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rc = self.agent.upgrade(self.conf)
+        after = b.pause()
+        if before and HEX12.fullmatch(before) and after != before:
+            assert word == before, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
+        if before == "held":
+            assert after == "held", f"R8 {b.id}: its agent lifted a pause without an ID"
+        return f"agent tick rc={rc} pause {before or '-'} -> {after or '-'}: " + " / ".join(said.getvalue().strip().splitlines()[-2:])[:200]
+
+    # the hub's side of an edition: a commit on the fork, a manifest naming what it reaches
+    def _new_commit(self, rng: random.Random) -> str:
+        self.tick += 1
+        role = rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri"])
+        return _commit(self.seed, {f"roles/{r}/tasks/main.yml": f"{r}: {self.tick}\n" for r in role.split()}, f"c{self.tick}")
+
+    def head(self) -> str:
+        return (config.load_inventory().get("editions") or {}).get("current") or ""
+
+    def publish(self, rng):
+        prev = self.head()
+        since = editions.edition_target(editions.maybe_edition(prev)) if prev else self.c0
+        commit = self._new_commit(rng)
+        self.month += 1
+        eid = f"iiab-2027.{self.month:02d}" if self.month <= 12 else f"iiab-2028.{self.month - 12:02d}"
+        run = editions.changed_roles(since, commit) or []
+        (config.RELEASES / f"{eid}.manifest").write_text(
+            f"release={eid}\nkind=edition\nline=current\ncaptured={dt.date.today()}T00:00:00Z\ncut_from=box-101\ncommit={commit}\nbase=8.3\n"
+            f"os=ubuntu-2404\nuntil={dt.date.today() + dt.timedelta(days=200)}\nreinstall=\nrun={' '.join(run)}\nleft=\n"
+            f"previous={prev or 'none'}\npublished={dt.date.today()} current\n")
+        inv = config.load_inventory()
+        inv.setdefault("editions", {})["current"] = eid
+        config.save_inventory(inv)
+        self.allowed.add(commit)
+        return f"publish {eid} at {commit[:7]} run={run}"
+
+    def patch(self, rng):
+        eid = self.head()
+        if not eid:
+            return "patch: no head"
+        m = editions.maybe_edition(eid)
+        cur = editions.edition_target(m)
+        commit = self._new_commit(rng)
+        reached = editions.changed_roles(cur, commit) or []
+        n = len(editions.patches(m)) + 1
+        p = config.RELEASES / f"{eid}.manifest"
+        text = p.read_text()
+        run = list(dict.fromkeys((m.get("run") or "").split() + reached))
+        text = re.sub(r"^run=.*$", f"run={' '.join(run)}", text, flags=re.M) + f"patch.{n}={commit} {dt.date.today()} security a fix\n"
+        p.write_text(text)
+        self.allowed.add(commit)
+        return f"patch {eid} #{n} at {commit[:7]} reached={reached}"
+
+    # the rules every step keeps
+    def rules(self, step: str):
+        for b in self.boxes:
+            tag = f"{b.id} after {step}"
+            s = b.stamped()
+            if not b.moving():
+                assert (s or {}).get("COMMIT", "") == b.head() if s else b.head() == b.installed, \
+                    f"R3 stamp {s and s.get('COMMIT', '')[:7]} / checkout {b.head()[:7]}: {tag}"
+            assert b.head() in self.allowed, f"R4 {b.head()[:7]} is no edition's commit: {tag}"
+
+    def position(self, b: SimBox) -> tuple:
+        s = b.stamped() or {}
+        return b.head(), s.get("EDITION", ""), s.get("COMMIT", "")
+
+    def follow(self, b: SimBox, before: tuple, moving_before: bool, verdicts: list[tuple]):
+        """R6: the model of each box's moves, kept from the runs a step made on it."""
+        mdl = self.model[b.id]
+        for mode, verdict, pos_before, pos_after, moving_after, was_moving in verdicts:
+            if mode == "upgrade" and verdict.startswith("EDITION-OK") and pos_after != pos_before:
+                mdl["stack"].append(pos_before)
+            elif mode == "upgrade" and moving_after and not was_moving:
+                mdl["pending"] = pos_before                         # a move forward stopped half way: a rollback returns it there
+            elif mode == "rollback" and moving_after and not was_moving:
+                mdl["pending"] = mdl["stack"].pop() if mdl["stack"] else None   # a way back stopped half way: the rollback that finishes it ends there
+            elif mode == "rollback" and verdict.startswith("EDITION-ROLLBACK-OK"):
+                if was_moving:
+                    want = mdl["pending"]
+                    mdl["pending"] = None
+                else:
+                    want = mdl["stack"].pop() if mdl["stack"] else None
+                if want is not None:
+                    assert pos_after == want, f"R6 {b.id} back at {pos_after[0][:7]} {pos_after[1]}, its last move found it at {want[0][:7]} {want[1]}"
+
+
+def _tracked(fleet: Fleet):
+    """The box's run wrapped so each one's positions are kept for the model."""
+    seen: dict = {b.id: [] for b in fleet.boxes}
+    for b in fleet.boxes:
+        real = b.run
+
+        def run(mode, manifest=None, resume=None, b=b, real=real):
+            pos, was = fleet.position(b), b.moving()
+            verdict = real(mode, manifest, resume)
+            seen[b.id].append((mode, verdict, pos, fleet.position(b), b.moving(), was))
+            return verdict
+        b.run = run
+    return seen
+
+
+def _trouble_before(fleet: Fleet) -> dict:
+    """What the hub knows of each box before a rollout: its last check."""
+    from fleet_tool.state import latest_check
+    out = {}
+    for b in fleet.boxes:
+        c = latest_check(b.id) or {}
+        pause = str(c.get("edition_hold") or "")
+        box = next(x for x in config.load_inventory()["boxes"] if x["id"] == b.id)
+        out[b.id] = bool((pause and (pause == "held" or box.get("edition_resume") != pause)) or c.get("edition_moving") or c.get("unreachable"))
+    return out
+
+
+@pytest.mark.parametrize("offline", [False] + ([True] if FLEET_OPS else []), ids=lambda o: "with-an-offline-box" if o else "reachable")
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, scratch, tmp_path, monkeypatch, capsys):
+    rng = random.Random(seed)
+    fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch, offline=offline)
+    seen = _tracked(fleet)
+    log = []
+
+    def hub(*argv):
+        try:
+            return cli.main(list(argv))
+        except SystemExit as e:                   # a refusal is an answer
+            return e.code
+
+    log.append(f"  - {fleet.publish(rng)}")
+    if offline:                                   # an offline box takes editions by its agent once installed at an edition's tag
+        b = fleet.offline
+        tag = editions.edition_target(editions.maybe_edition(fleet.head()))
+        _git(b.co, "fetch", "-q", "origin")
+        _git(b.co, "checkout", "-q", "--detach", tag)
+        b.installed = tag
+    hub("check", "--all", "--no-push")
+    steps = [("publish", 5), ("patch", 8), ("upgrade", 18), ("check", 6), ("hub-rollback", 4), ("site-rollback", 3), ("hub-resume", 12),
+             ("site-resume", 3), ("site-pause", 2), ("fail-forward", 5), ("fail-both", 2), ("power-cut", 2), ("unit-off", 4), ("unreachable", 2)]
+    if offline:
+        steps += [("agent", 14)]
+    away: dict = {}                               # a box out of reach for a few steps
+    names, weights = zip(*steps)
+    for i in range(STEPS):
+        for bid in [k for k, v in away.items() if v <= 1]:
+            next(x for x in fleet.boxes if x.id == bid).reachable = True
+            away.pop(bid)
+        away.update({k: v - 1 for k, v in away.items()})
+        op = rng.choices(names, weights)[0]
+        b = rng.choice(fleet.boxes)
+        for x in seen.values():
+            x.clear()
+        before = {x.id: fleet.position(x) for x in fleet.boxes}
+        if op == "publish":
+            what = fleet.publish(rng)
+        elif op == "patch":
+            what = fleet.patch(rng)
+        elif op == "upgrade":
+            trouble = _trouble_before(fleet)
+            fleet.t.runs.clear()
+            rc = hub("upgrade", "--all", "--now")
+            order = sorted(fleet.boxes, key=lambda x: x.rank)
+            stopped = None
+            for x in order:                                          # R7
+                ups = [r for r in fleet.t.runs if r[0] == x.id and r[1] == "upgrade"]
+                if stopped:
+                    assert not ups, f"R7 {x.id} moved after {stopped} stopped the rollout (step {i}, seed {seed})"
+                    continue
+                if trouble[x.id] or any(r[3].startswith("EDITION-FAILED") for r in ups):
+                    stopped = x.id
+            what = f"upgrade rc={rc} runs={[(r[0], r[1], r[3][:40]) for r in fleet.t.runs]}"
+        elif op == "check":
+            what = f"check rc={hub('check', '--all', '--no-push')}"
+        elif op == "agent":
+            what = fleet.agent_tick()
+        elif op == "hub-rollback":
+            what = f"rollback {b.id} rc={hub('rollback', b.id, '--now')}"
+        elif op == "site-rollback":
+            what = f"site rollback {b.id}: {b.run('rollback')}"
+        elif op == "hub-resume":
+            what = f"resume {b.id} rc={hub('edition', 'resume', b.id)}"
+        elif op == "site-resume":
+            Path(str(b.stamp) + ".hold").unlink(missing_ok=True)
+            what = f"site resume {b.id}"
+        elif op == "site-pause":                  # a person pauses the box by hand (the agent's own command on the offline box)
+            if b is fleet.offline:
+                import contextlib
+                import io
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fleet.agent.pause_editions()
+            elif b.hold() is None:
+                Path(str(b.stamp) + ".hold").write_text(f"ID={rng.getrandbits(48):012x}\nSINCE=2026-12-06T00:00:00Z\nWHY=paused by hand\n")
+            what = f"site pause {b.id}: {b.pause()}"
+        elif op == "fail-forward":
+            b.inject = {"FAIL_FORWARD_FROM": "1"}
+            what = f"next move of {b.id} fails going forward"
+        elif op == "fail-both":
+            b.inject = {"FAIL_ROLES": "kiwix kolibri"}
+            what = f"next run of {b.id} fails both ways"
+        elif op == "power-cut":
+            b.inject = {"KILL_AT": rng.choice(["kiwix", "kolibri"])}
+            what = f"next run of {b.id} is cut"
+        elif op == "unit-off":
+            b.inject = {"OFF_ROLES": "kiwix:mariadb.service kolibri:backup.timer"}
+            what = f"next run of {b.id} turns units off"
+        else:
+            b.reachable, away[b.id] = False, rng.randint(1, 4)
+            what = f"{b.id} out of reach for {away[b.id]} steps"
+        log.append(f"{i:3d} {op:14s} {what}")
+        if os.environ.get("EDITION_MODEL_DEBUG"):
+            log.append("      " + " | ".join(f"{x.id} at {x.head()[:7]} {(x.stamped() or {}).get('EDITION', '-')} hold={x.pause() or '-'} moving={x.moving()}"
+                                          f" stack={[(p[0][:7], p[1]) for p in fleet.model[x.id]['stack']]} runs={[(r[0], r[1][:30]) for r in seen[x.id]]}"
+                                          for x in fleet.boxes if x.id == os.environ['EDITION_MODEL_DEBUG']))
+        try:
+            for x in fleet.boxes:
+                fleet.follow(x, before[x.id], False, seen[x.id])
+            fleet.rules(f"step {i} {op}")
+        except AssertionError as e:
+            if os.environ.get("EDITION_MODEL_SHOW"):
+                Path(os.environ["EDITION_MODEL_SHOW"]).write_text("\n".join(log) + "\n")
+            raise AssertionError(f"{e}\n(seed {seed}; the steps so far:\n" + "\n".join(log[-25:]) + ")") from None
+    capsys.readouterr()
+    log.append("runs that ran roles: " + ", ".join(f"{b.id} {b.ran_roles}" for b in fleet.boxes))
+    if os.environ.get("EDITION_MODEL_SHOW"):     # the steps taken, to see what a run did
+        Path(os.environ["EDITION_MODEL_SHOW"]).write_text("\n".join(log) + "\n")
