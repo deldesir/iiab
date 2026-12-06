@@ -203,10 +203,16 @@ services_enabled() { LC_ALL=C comm -23 <(units_enabled) <(units_running) | tr '\
 # the X_enabled lines of iiab.ini that say True now
 ini_on() { grep -E '^[a-z0-9_]+_enabled = True$' "$IIAB_INI" 2>/dev/null </dev/null | sed 's/ = True$//' | tr '\n' ' '; }
 keep_ini() {   # an X_enabled line the roles turned from True to False, put back: the record says what the move kept on
+  # (a move to an edition that turns units off, off=, leaves iiab.ini as its roles wrote it, and records the lines it left)
   local o
   for o in ${INI_ON:-}; do
     [[ "$o" =~ ^[a-z0-9_]+_enabled$ ]] || continue
     grep -qx "$o = False" "$IIAB_INI" 2>/dev/null </dev/null || continue
+    if [[ "${KEEP_OFF:-}" =~ [^[:space:]] ]]; then
+      [[ " ${LEFT_OFF[*]:-} " == *" $o "* ]] && continue
+      echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles; $EDITION turns units off (off=): left so"
+      LEFT_OFF+=("$o"); continue
+    fi
     sed -i "s/^$o = False\$/$o = True/" "$IIAB_INI" && echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles: put back"
   done
 }
@@ -219,7 +225,8 @@ keep_services() {   # every unit on when the move started, on again (and every e
   local u bad=()
   for u in ${SERVICES_ON:-}; do
     [[ "$u" =~ $UNIT_RE ]] || continue
-    $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { echo "   ($(kind_of "$u") $u, on when the move started, is gone: its role removed it)"; continue; }
+    # a unit its role removed is recorded with those left off: a way back that brings its file back turns it on again
+    $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { echo "   ($(kind_of "$u") $u, on when the move started, is gone: its role removed it)"; LEFT_OFF+=("$u"); continue; }
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet -- "$u" </dev/null 2>/dev/null && continue
     if [[ "${KEEP_OFF:-}" == *" $u "* ]]; then echo "-- $(kind_of "$u") $u, on when the move started, was turned off by its roles, as $EDITION names (off=): left off"; LEFT_OFF+=("$u"); continue; fi
     echo "-- $(kind_of "$u") $u, on when the move started, was turned off by its roles: turned back on"
@@ -227,7 +234,7 @@ keep_services() {   # every unit on when the move started, on again (and every e
   done
   for u in ${ENABLED_ON:-}; do
     [[ "$u" =~ $UNIT_RE ]] || continue
-    $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || continue
+    $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { LEFT_OFF+=("$u"); continue; }
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && continue
     if [[ "${KEEP_OFF:-}" == *" $u "* ]]; then echo "-- $(kind_of "$u") $u, enabled when the move started, was disabled by its roles, as $EDITION names (off=): left so"; LEFT_OFF+=("$u"); continue; fi
     echo "-- $(kind_of "$u") $u, enabled when the move started (not running), was disabled by its roles: enabled again, not started"
@@ -297,6 +304,7 @@ if [ "$MODE" = rollback ]; then
   if [ -z "$(sval DIRECTION "$STAMP.moving" 2>/dev/null)" ] && [ -n "${POP:-}" ] && grep -q '^INI=' "$HISTORY/$POP" 2>/dev/null; then
     before=" $(sval INI "$HISTORY/$POP") "; kept=""   # True now and True before the move it undoes
     for o in $INI_ON; do [[ "$before" == *" $o "* ]] && kept+="$o "; done
+    for o in $(sval RETIRED "$HISTORY/$POP"); do [[ "$o" =~ ^[a-z0-9_]+_enabled$ && "$before" == *" $o "* && " $kept " != *" $o "* ]] && kept+="$o "; done
     INI_ON=$kept
   fi
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
@@ -468,10 +476,10 @@ fi
 unrecorded() { fail "the move ran, but $1 could not be written (free room on $(dirname "$STAMP")): the record of the move stays, so the box takes nothing more; fleet rollback returns it to where it started"; }
 mkdir -p "$HISTORY" || unrecorded "where the box stood ($HISTORY)"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "INI=$INI_ON"; [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"; echo "INI=$INI_ON"; } > "$HISTORY/$SLOT.new"
 else
-  { printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON"
-    [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"; } > "$HISTORY/$SLOT.new"
+  { [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"
+    printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON"; } > "$HISTORY/$SLOT.new"
 fi && mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT" || { rm -f "$HISTORY/$SLOT.new"; unrecorded "where the box stood ($HISTORY/$SLOT)"; }
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)" || unrecorded "the edition it runs ($STAMP)"
 rm -f "$STAMP.moving" "$HOLD"

@@ -583,8 +583,12 @@ it (`fleet edition cut --off UNIT`, or a security patch's `--off`; `off=` in the
 for the long line's jump, gathered at a promotion, and the hub's copy for a box further back carries
 those of every edition on its path): a move to it that ends leaves that unit off when its roles turned
 it off, says so, and records it in the move's history slot (`RETIRED=`), so a rollback turns it back on
-when it was on before the move. A move that fails, and its way back, bring back every unit that was
-on. A unit the roles leave on stays on; a unit not named is kept on as ever.
+when it was on before the move. Such a move leaves `iiab.ini` as its roles wrote it (an `X_enabled`
+line they turned to `False` stays so, and is recorded with the units), so the record agrees with the
+units; a rollback puts those lines back with them. A unit whose file the move's roles removed is
+recorded the same way, so a rollback that brings the file back turns it on again when it was on. A move
+that fails, and its way back, bring back every unit that was on. A unit the roles leave on stays on; a
+unit not named is kept on as ever.
 
 The hub plans each box's move from a reading of the box taken just before it (a box it reaches,
 when its line has an edition or the box stands on one; an offline box is moved by its agent), which

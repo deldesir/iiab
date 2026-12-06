@@ -643,6 +643,8 @@ def show(a, inv):
 
 def patch(a, inv):
     m = read_edition(a.id)
+    if a.kind == "content" and getattr(a, "off", None):
+        sys.exit("fleet: a content patch runs no role, so it turns no unit off: --off goes with --kind security")
     if a.kind not in PATCH_KINDS:
         sys.exit(f"fleet: --kind is one of {', '.join(PATCH_KINDS)}")
     note = " ".join((a.note or "").split())
