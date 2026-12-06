@@ -108,6 +108,7 @@ def push(inv: dict, quiet: bool = False) -> int:
             "box_id": b["id"], "alias": b["alias"], "host": b["host"], "business": b["business"], "role": b["role"], "owner": b["owner"],
             "platform": b.get("platform", "frappe"), "edition_line": "" if b.get("platform", "frappe") == "frappe" else b.get("edition_line") or "current",
             "edition_resume": "" if b.get("platform", "frappe") == "frappe" else b.get("edition_resume") or "",
+            "edition_pause": "" if b.get("platform", "frappe") == "frappe" else b.get("edition_pause") or "",
             "profile": b.get("profile", ""), "plan": b.get("plan", ""), "status": b["status"], "canary_rank": b["canary_rank"],
             "timezone": b.get("timezone", ""), "maintenance_window": b.get("maintenance_window", ""),
             "connectivity": b["connectivity"], "services": b["services"],

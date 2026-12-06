@@ -13,17 +13,21 @@ rules a fleet must keep:
   R6  every rollback returns a box exactly to where its last move found it
   R7  in one rollout, no box after a canary in trouble (failed, paused, stopped half way, unreachable)
       is moved
-  R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
-      person resumed it on the box
+  R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID as its
+      resume, or the pause is the hub's own and the site no longer carries it, or a person resumed it on
+      the box
   R9  a move that ends runs every role the box carries that changed on the way, at the commit it moved
       to, and its verdict names only roles that ran; a stage is never run
   R10 a run never installs a role the box never installed, and never changes the install's STAGE
   R11 after a rollout, every box the hub moves that had no fault planted and stood before any box in
-      trouble is on its target: its line's head, or its own edition's newest patch when its line has
-      none (the long line before its first promotion)
+      trouble (as it stands, whatever the hub's last check said) is on its target: its line's head, or
+      its own edition's newest patch when its line has none (the long line before its first promotion)
   R12 an agent never moves a box the hub reaches; once the box is offline, an agent run moves it on
       whenever it stands short of its target and nothing holds it
   R13 a way back with no fault planted, on a box with a move to return from, ends
+  R14 an offline box's agent writes the pause the hub put on it (fleet edition pause, carried by the
+      fleet site) when no pause stands on the box or the one that stands was resumed, and takes nothing
+      while it stands
 
 Each box runs its checkout's own runrole, as a real box does: the install's commit carries one that does
 not read RUNROLE_EXTRA_VARS yet, and every role run passes 0-init's check (no X_install False with
@@ -342,6 +346,13 @@ class SimTransport(Fake):
             return 0, f"pause={b.pause()}\n" if b.hold() is not None else "pause=\n"
         if cmd.startswith("sed -n") and "fleet-edition.hold 2>/dev/null" in cmd:
             return 0, (b.pause() + "\n") if HEX12.fullmatch(b.pause() or "") else ""
+        if "fleet-edition.hold; if [ -e" in cmd:        # fleet edition pause on a box the hub reaches (a move runs whole here: the lock is free)
+            pid = re.search(r"printf [^;]*? ([0-9a-f]{12}) ", cmd).group(1)
+            resumed = next((x for x in re.findall(r"[0-9a-f]{12}", cmd) if x != pid), None)
+            if b.hold() is not None and (b.hold() or {}).get("ID", "") != resumed:
+                return 0, f"already={(b.hold() or {}).get('ID', '')}\n"
+            Path(str(b.stamp) + ".hold").write_text(f"ID={pid}\nSINCE=2026-12-06T00:00:00Z\nWHY=paused from the hub\n")
+            return 0, "written=yes\n"
         if "rm -f /etc/iiab/fleet-edition.hold" in cmd:
             m = re.search(r"\]\s*=\s*([0-9a-f]{12})\s*\]", cmd) or re.search(r"= ([0-9a-f]{12}) \]", cmd)
             if m and b.pause() == m.group(1):
@@ -447,6 +458,7 @@ class Fleet:
             row = self.site.tables["Managed Box"][b.id]
             mine = next(x for x in inv["boxes"] if x["id"] == b.id)
             row["edition_resume"], row["edition_line"] = mine.get("edition_resume") or "", "Current"
+            row["edition_pause"] = mine.get("edition_pause") or ""
             row["connectivity"] = (mine.get("connectivity") or "public").capitalize()
             return 0
         self.push = push
@@ -490,10 +502,14 @@ class Fleet:
         b = self.offline
         self.push(config.load_inventory())
         word = self.site.tables["Managed Box"][b.id].get("edition_resume") or ""
+        asked = self.site.tables["Managed Box"][b.id].get("edition_pause") or ""
         before = b.pause()
         pos, target = self.position(b), self.target(b)
-        free = (not b.moving() and not self.faulty(b) and bool((b.stamped() or {}).get("EDITION"))
-                and (not before or (before != "held" and word == before)))
+        hubs = bool(HEX12.fullmatch(before or "")) and (b.hold() or {}).get("WHY") == "paused from the hub"
+        hub_lifted = hubs and before != asked             # the hub's own pause, which the site no longer carries: lifted by this run
+        hub_pause = bool(asked) and asked != word and (not before or before == word or hub_lifted)   # the hub's pause, written by this run
+        free = (not b.moving() and not self.faulty(b) and bool((b.stamped() or {}).get("EDITION")) and not hub_pause
+                and (not before or (before != "held" and word == before) or hub_lifted))
         import contextlib
         import io
         said = io.StringIO()
@@ -501,9 +517,11 @@ class Fleet:
             rc = self.agent.upgrade(self.conf)
         after = b.pause()
         if before and HEX12.fullmatch(before) and after != before:
-            assert word == before, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
+            assert word == before or hub_lifted, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
         if before == "held":
             assert after == "held", f"R8 {b.id}: its agent lifted a pause without an ID"
+        if hub_pause:
+            assert after == asked and self.position(b) == pos, f"R14 {b.id}: the hub's pause {asked} on the site, the box's after its agent's run: {after or 'none'}"
         told = " / ".join(said.getvalue().strip().splitlines()[-2:])[:200]
         if not self.gone:
             assert self.position(b) == pos, f"R12 {b.id}: its agent moved a box the hub reaches ({told})"
@@ -651,14 +669,16 @@ def _tracked(fleet: Fleet):
 
 
 def _trouble_before(fleet: Fleet) -> dict:
-    """What the hub knows of each box before a rollout: its last check."""
-    from fleet_tool.state import latest_check
+    """Which boxes stand in trouble before a rollout, as they are (the rollout reads each box it reaches
+    just before planning its move): paused and not resumed by that pause's ID, a move under way or cut
+    short, or out of reach."""
     out = {}
     for b in fleet.boxes:
-        c = latest_check(b.id) or {}
-        pause = str(c.get("edition_hold") or "")
+        pause = b.pause()
         box = next(x for x in config.load_inventory()["boxes"] if x["id"] == b.id)
-        out[b.id] = bool((pause and (pause == "held" or box.get("edition_resume") != pause)) or c.get("edition_moving") or c.get("unreachable"))
+        hub = box.get("edition_pause") or ""     # the hub's own pause, kept on the hub: it holds the box wherever it stands
+        out[b.id] = bool((pause and (pause == "held" or box.get("edition_resume") != pause)) or (hub and box.get("edition_resume") != hub)
+                         or b.moving() or not b.reachable)
     return out
 
 
@@ -699,7 +719,7 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
                f" resume rc={hub('edition', 'resume', b2.id)}")
     hub("check", "--all", "--no-push")
     steps = [("publish", 5), ("patch", 8), ("upgrade", 18), ("check", 6), ("hub-rollback", 4), ("site-rollback", 3), ("hub-resume", 12),
-             ("site-resume", 3), ("site-pause", 2), ("fail-forward", 5), ("fail-both", 2), ("power-cut", 2), ("unit-off", 4), ("unreachable", 2)]
+             ("site-resume", 3), ("site-pause", 2), ("hub-pause", 5), ("fail-forward", 5), ("fail-both", 2), ("power-cut", 2), ("unit-off", 4), ("unreachable", 2)]
     if offline:
         steps += [("agent", 14)]
     offline_at = rng.randint(2, max(3, STEPS // 3)) if offline else -1   # the last box leaves the hub's reach for good, early on
@@ -722,14 +742,15 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
             what = fleet.patch(rng)
         elif op == "upgrade":
             trouble = _trouble_before(fleet)
-            # the hub plans from its last check: a box changed on site since (rolled back, resumed, cut) may be sent
-            # a move it refuses; that one is not held to its target, and the hub's check after it puts its view right
-            fault = {x.id: fleet.faulty(x) or not x.reachable or fleet.stale(x) for x in fleet.boxes}
+            # the hub reads each box just before planning its move: a box changed on site since its last check
+            # (rolled back, resumed, cut short) is held to its target as any other
+            stale = {x.id for x in fleet.boxes if fleet.stale(x)}
+            fault = {x.id: fleet.faulty(x) or not x.reachable for x in fleet.boxes}
             fleet.t.runs.clear()
             ncalls = len(fleet.t.calls)
             rc = hub("upgrade", "--all", "--now")
             tried = {c[1] for c in fleet.t.calls[ncalls:] if c[0] == "run_on"}
-            what = f"upgrade rc={rc} runs={[(r[0], r[1], r[3][:60]) for r in fleet.t.runs]}"
+            what = f"upgrade rc={rc} runs={[(r[0], r[1], r[3][:60]) for r in fleet.t.runs]}" + (f" stale before: {sorted(stale)}" if stale else "")
             order = sorted([x for x in fleet.boxes if not (fleet.gone and x is fleet.offline)], key=lambda x: x.rank)
             stopped = None
             for x in order:                                          # R7, R11
@@ -771,6 +792,12 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
             elif b.hold() is None:
                 Path(str(b.stamp) + ".hold").write_text(f"ID={rng.getrandbits(48):012x}\nSINCE=2026-12-06T00:00:00Z\nWHY=paused by hand\n")
             what = f"site pause {b.id}: {b.pause()}"
+        elif op == "hub-pause":                   # fleet edition pause: on the box the hub reaches, through the site for the offline one
+            if fleet.gone and rng.random() < 0.6:
+                b = fleet.offline
+            what = f"hub pause {b.id} rc={hub('edition', 'pause', b.id)}: {b.pause() or '-'}"
+            if fleet.gone and b is fleet.offline:   # its agent runs at once: R14 on every such pause
+                what += f" / {fleet.agent_tick()}"
         elif op == "fail-forward":
             b.inject = {"FAIL_FORWARD_FROM": "1"}
             what = f"next move of {b.id} fails going forward"

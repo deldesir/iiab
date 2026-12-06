@@ -3,6 +3,7 @@
 import pytest
 
 from fleet_tool import checks, cli, config, editions, releases
+from test_fleet_editions import _the_box_answers_as_its_check  # noqa: F401 (the fake box answers as its check here too)
 from test_fleet_editions import (C1, C2, THIS, TODAY, _checked, _edition, _head, _no_sleep, _probe_with, _second_box, _catalog_with_rows,
                                  _our_own)
 from test_fleet_tool import _script_bench_run
@@ -37,6 +38,7 @@ def test_a_canary_unreachable_since_its_move_does_not_let_the_rollout_pass_it(sc
     _head(scratch, current=THIS)
     state.write_check({"id": "box-004", "checked_at": "2026-12-05T00:00:00+00:00", "status": "CRIT", "unreachable": True,
                        "findings": [{"level": "CRIT", "code": "unreachable", "message": "unreachable: ssh exit 255"}]})
+    fake.hosts["school.example.test"]["run"]["targets="] = (255, "ssh: connect to host school.example.test port 22: No route to host")   # still
     _checked(box="box-005", edition="", commit="0" * 40)
     monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["kiwix"])
     _script_bench_run(fake, "school2.example.test", "edition-run", "EDITION-OK: moved")
@@ -150,7 +152,7 @@ def test_a_failed_rehearsal_of_the_next_edition_does_not_hold_the_heads_security
     run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="e" * 40, iiab_commit="e" * 40)
     run["fleet-edition.hold 2>/dev/null"] = (0, "0123456789ab\n")                       # the pause its failed move wrote
     real = editions.run_edition
-    def run_edition(box, eid, mode, manifest=None, resume=None):                          # preflight passes; the upgrade's role fails and the box returns, paused
+    def run_edition(box, eid, mode, manifest=None, resume=None, said=None):                          # preflight passes; the upgrade's role fails and the box returns, paused
         return "ok" if mode == "preflight" else "failed"
     monkeypatch.setattr(editions, "run_edition", run_edition)
     assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
@@ -179,9 +181,9 @@ def test_a_canary_paused_resumed_failing_again_and_resumed_again_moves_as_its_re
     hold["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="111111111111")   # what the box reports
     hold["fleet-edition.hold ]; then id="] = (0, "pause=111111111111\n")
     assert cli.main(["edition", "resume", "box-004"]) == 0
-    hold["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="222222222222")   # after the next failure
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-FAILED: role kiwix failed under iiab-2026.12; the box is back at aaaaaaa (iiab-2026.09) with kiwix run again, and paused")
     assert cli.main(["upgrade", "box-004", "--now"]) == 1                                 # failed again: the box wrote P2
+    hold["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="222222222222")   # what it reports since
     first = [c[2] for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
     assert first and "--setenv=RESUME=111111111111" in first[0]                           # the first resume was carried and the move ran
     hold["fleet-edition.hold ]; then id="] = (0, "pause=222222222222\n")

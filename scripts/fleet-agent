@@ -549,6 +549,25 @@ def upgrade_edition(c: dict, res: dict) -> int:
     if not eid or res.get("kind") != "edition":
         print("no edition for this box on the hub (none published on its line, or the fleet site predates editions)")
         return 0
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    asked = str(res.get("pause") or "")              # a pause the hub put on the box (fleet edition pause), by its ID
+    standing = ""
+    if hold.exists():
+        standing = next((ln[3:] for ln in hold.read_text().splitlines() if ln.startswith("ID=")), "") or "held"   # no ID: a pause all the same
+    # a pause the hub put on the box, which the fleet site no longer carries: resumed from the hub (a site that
+    # predates the hub's pause carries no word on it at all, and lifts nothing)
+    if ("pause" in res and re.fullmatch(r"[0-9a-f]{12}", standing) and standing != asked
+            and "WHY=paused from the hub" in hold.read_text().splitlines()):
+        hold.unlink(missing_ok=True)
+        print(f"the hub's pause ({standing}) is lifted from the hub: it moves again, a step at a time")
+        standing = ""
+    # written where no pause stands, or over one a person resumed already (it would be lifted in this run)
+    if re.fullmatch(r"[0-9a-f]{12}", asked) and asked != str(res.get("resume") or "") and (not standing or standing == str(res.get("resume") or "")):
+        hold.parent.mkdir(parents=True, exist_ok=True)
+        tmp = hold.with_name(hold.name + ".new")
+        tmp.write_text(f"ID={asked}\nSINCE={dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}\nWHY=paused from the hub\n")
+        tmp.replace(hold)
+        print(f"paused from the hub (pause {asked}): it takes no edition until fleet edition resume on the hub lifts it")
     if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
         if move_under_way():
             print(f"edition {eid} pending: a move is under way on this box")
@@ -569,7 +588,6 @@ def upgrade_edition(c: dict, res: dict) -> int:
     # own ID: the box takes no edition until a person resumes it, from the hub (fleet edition resume: the
     # fleet site's answer carries the ID it names) or on the box (fleet-agent resume). Nothing is guessed
     # from what the line publishes: only a person knows why the box was moved back.
-    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
     if hold.exists():
         kept = {}
         for line in hold.read_text().splitlines():    # the first of each, as the box's script reads it
@@ -652,8 +670,11 @@ def resume_editions() -> int:
     if not hold.exists():
         print("no pause on this box: its agent takes the next step of its line inside its window")
         return 0
+    from_hub = "WHY=paused from the hub" in hold.read_text()
     hold.unlink(missing_ok=True)
-    print("editions resumed: the agent takes the next step of its line at its next run, inside its window")
+    print("editions resumed: the agent takes the next step of its line at its next run, inside its window"
+          + ("; this pause came from the hub, which keeps it: the box takes no edition until fleet edition resume on the hub lifts it"
+             " (an offline box's agent writes it here again at its next run)" if from_hub else ""))
     return 0
 
 

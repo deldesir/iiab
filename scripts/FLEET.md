@@ -474,7 +474,8 @@ fleet edition patch iiab-2026.12 --kind security --commit <sha> --note "..."   #
 fleet edition rehearse iiab-2026.12 --for long --on box-905   # before a promotion: over the long line's head
 fleet edition promote iiab-2026.12                     # after a quarter: the long edition, patched eighteen months
 fleet edition follow box-004 long                      # which line a box follows (current by default)
-fleet edition resume box-004                           # lift the pause a rollback left (an offline box: through the fleet site)
+fleet edition pause box-004                            # it takes no edition until resumed (an offline box: through the fleet site)
+fleet edition resume box-004                           # lift the pause a rollback, or fleet edition pause, left (an offline box: through the fleet site)
 fleet rollback box-004 --now                           # one move back; again for the one before (never to an edition by name)
 ```
 
@@ -488,7 +489,7 @@ and size, the first 2000 per content root, and a total per root), `run=` (the ro
 runs, on the boxes that installed them), `reinstall=` (those it installs again) and
 `left=` (those left on purpose), its patches (`patch.N=<commit or -> <date> <security|content>
 <note>`), the record of each rehearsal (`rehearsed.<line>=<box> <from> <from commit> <date> ok
-<commit> <digest of the lists it ran>`), of its publication, and of the edition its boxes move from
+<commit> <digest of the lists it ran> unrun=<named roles the practice box did not run, or ->`), of its publication, and of the edition its boxes move from
 (`previous=`; at a promotion, `previous.long=` with the lists of the long line's jump, `run.long=`,
 `reinstall.long=` and `left.long=`, gathered
 from every current edition published since the long head). Two lines: a current edition each
@@ -580,8 +581,10 @@ so a unit that move turned on is left as the older roles leave it. A unit starte
 `--`. An edition whose roles turn a unit off on purpose (a service the distribution retires) is
 installed again at its tag: a move keeps what was on.
 
-The hub plans each box's move from its last check, which reports the edition the box runs and the
-commit its checkout stands at: a box on the edition before is sent the manifest; a box further back
+The hub plans each box's move from a reading of the box taken just before it (a box it reaches,
+when its line has an edition or the box stands on one; an offline box is moved by its agent), which
+reports the edition the box runs and the commit its checkout stands at, its pause and any move under
+way, so a box rolled back, resumed or cut short on site since its last check is moved as it stands: a box on the edition before is sent the manifest; a box further back
 is sent a copy carrying its whole path, in one move; a box on no edition is moved only when the
 roles its jump from its own commit reaches are named, or left, by the editions on its path; a box
 with no recorded path, or never checked since editions came, waits and is named. Without the hub's
@@ -662,7 +665,7 @@ paused, unless the move names that pause's ID (`RESUME=`), so no stale reading o
 paused box takes no edition by its agent, whatever its line publishes, and the hub moves it no
 further, and stops the editions' rollout there whatever its window or freeze (the boxes the hub moves
 after it in canary order wait; an offline box's agent follows its line's head by itself, as an
-offline shop takes the shops' release, and `fleet-agent pause` on the box keeps it back), until a
+offline shop takes the shops' release, and `fleet edition pause` keeps it back), until a
 person resumes it: `fleet edition resume ID` reads the pause's ID (on a box the hub reaches, on the
 box at that moment; an offline box's from its newest report, through the fleet site) and keeps it in
 the inventory, and the box's next move carries it (from the hub as `RESUME=`; to an offline box's
@@ -671,9 +674,21 @@ the only way to lift a pause without an ID, or one on a box whose fleet site pre
 fleet site is updated before the agents). Only a person knows why a box was moved back; a security
 patch waits while it is paused. The check warns of a paused box, with the command, every night until
 it is resumed, says when the resume is given, and still says when its edition stopped being patched.
-A box whose last check finds a move stopped half way (or under way), or finds it unreachable, stops
+A box whose reading finds a move stopped half way (or under way), or finds it unreachable, stops
 the editions' rollout the same way, as does a paused one: a canary in worse trouble than a failed move
-never lets the boxes after it pass. `fleet-agent pause` pauses a box by hand, with its own ID. A box
+never lets the boxes after it pass. `fleet-agent pause` pauses a box by hand, with its own ID.
+`fleet edition pause ID` pauses it from the hub, with an ID of its own, which the hub keeps
+(`edition_pause`): nothing done on the box lifts it, neither a way back that writes its own pause
+over it nor `fleet-agent resume`, and the hub moves the box no further until `fleet edition resume`
+lifts it. On a box the hub reaches it is also written on the box, under the release lock (refused
+while a move or an upgrade runs, which would end by removing it), over a pause a person resumed
+already but never over one that still holds; the fleet site carries it, and an offline box's agent
+writes it on the box where no pause stands or the one that stands was resumed. The check says whether
+an offline box holds it yet: an agent deployed before `fleet edition pause` came does not read it, and
+still takes its line's editions until `fleet deploy-agent` replaces it while the hub reaches the box.
+`fleet edition resume` lifts the hub's pause first: on a box the hub reaches it removes it there, and an
+offline box's agent lifts it once the fleet site no longer carries it; a resume already given for the
+box's own pause is kept, and that pause, if it stands, is resumed by its own ID. A box
 that runs an edition newer than its line's head (it follows the long line from a newer current one)
 is still moved to its own edition's newest patch, and the check says when it lacks it. After a failed
 move, and after a resume, the hub reads the box again, so the pause a person resumes is the one the
@@ -683,6 +698,10 @@ box's data cannot be read, and fails when it cannot be read after the upgrade; a
 with its practice box back where it began lifts the pause its own moves wrote, so it never holds back
 a customer's patch; it records the lists it ran (run=, reinstall=, left=, in a digest), and `publish` and
 `promote` refuse an edition whose lists changed after its rehearsal; a patch carries a new commit.
+A move runs a role only where the box's state file records it, so a rehearsal proves only the roles
+its practice box records: it compares the roles the box ran (its verdict's `roles run:`) with those
+the edition names, records the ones not run (`unrun=`), and `rehearse`, `list`, `publish` and
+`promote` name them.
 Each run of `edition-run.sh` reads a copy of its manifest of its own, and the agent gives each run a
 log of its own, so neither a manifest put in place by a later run nor an earlier run's verdict is
 read.
