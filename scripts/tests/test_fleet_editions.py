@@ -4,6 +4,7 @@ offline path. The box's own half, edition-run.sh, is run for real in test_editio
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1166,3 +1167,13 @@ def test_a_long_rehearsal_proves_the_jump_it_sent_not_one_patched_while_it_ran(s
     assert cli.main(["edition", "rehearse", "iiab-2026.09", "--for", "long", "--on", "box-004", "--now"]) == 0
     with pytest.raises(SystemExit, match="changed after its rehearsal"):
         cli.main(["edition", "promote", "iiab-2026.09"])
+
+
+def test_fleet_agent_pause_writes_a_pause_with_its_own_id_and_resume_lifts_it(tmp_path, monkeypatch, capsys):
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": ""})
+    assert agent.pause_editions() == 0
+    hold = dict(ln.split("=", 1) for ln in _pause_file(agent).read_text().splitlines())
+    assert re.fullmatch(r"[0-9a-f]{12}", hold["ID"]) and hold["WHY"] == "paused by hand"
+    assert agent.pause_editions() == 0 and "paused already" in capsys.readouterr().out.splitlines()[-1]
+    assert agent.upgrade(AGENT_C) == 0 and ran == []                                          # its agent takes nothing
+    assert agent.resume_editions() == 0 and not _pause_file(agent).exists()

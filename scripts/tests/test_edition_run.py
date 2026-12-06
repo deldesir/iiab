@@ -157,7 +157,7 @@ def test_an_upgrade_moves_the_checkout_runs_the_changed_roles_and_stamps_the_box
     assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
     s = lab.stamped()
     assert (s["EDITION"], s["LINE"], s["UNTIL"], s["COMMIT"]) == ("iiab-2026.12", "current", "2027-06-30", lab.c1)
-    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": "", "ENABLED": ""}]   # where it was, and what the move ran
+    assert lab.history() == [{"EDITION": "", "COMMIT": lab.c0, "BRANCH": "master", "RUN": "kiwix", "REINSTALL": "", "SERVICES": "", "ENABLED": "", "INI": ""}]   # where it was, and what the move ran
     assert not Path(str(lab.stamp) + ".moving").exists()
 
 

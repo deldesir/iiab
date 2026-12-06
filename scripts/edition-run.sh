@@ -222,7 +222,7 @@ checkout_to() {   # checkout_to <commit> <branch the box was on there>
 pop() {   # pop <slot>: the stamp the box had before the move recorded in that slot, back in place
   [ -n "$1" ] && [ -r "$HISTORY/$1" ] || return 0
   if [ -n "$(sval EDITION "$HISTORY/$1")" ]; then
-    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
+    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
   else
     rm -f "$STAMP"                          # back where it was before its first edition
   fi
@@ -266,6 +266,11 @@ if [ "$MODE" = rollback ]; then
   fi
   role_names "${ROLES[@]}" $AGAIN || fail "the record of the move names a role that is not a role's name"
   INI_ON=$(ini_on)
+  if [ -z "$(sval DIRECTION "$STAMP.moving" 2>/dev/null)" ] && [ -n "${POP:-}" ] && grep -q '^INI=' "$HISTORY/$POP" 2>/dev/null; then
+    before=" $(sval INI "$HISTORY/$POP") "; kept=""   # True now and True before the move it undoes
+    for o in $INI_ON; do [[ "$before" == *" $o "* ]] && kept+="$o "; done
+    INI_ON=$kept
+  fi
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
   root_floor
   write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
@@ -407,9 +412,9 @@ fi
 # the roles this move ran: the way back runs them again
 mkdir -p "$HISTORY"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "INI=$INI_ON"; } > "$HISTORY/$SLOT.new"
 else
-  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" > "$HISTORY/$SLOT.new"
+  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON" > "$HISTORY/$SLOT.new"
 fi
 mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT"
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)"

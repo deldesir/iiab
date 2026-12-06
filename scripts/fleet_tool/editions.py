@@ -75,6 +75,14 @@ def patches(m: dict) -> list[tuple[int, str, str, str, str]]:
     return sorted(out)
 
 
+def commit_of(m: dict, what: str) -> str:
+    """An edition's target, checked: 40 hex digits, or the command stops (never an option handed to git)."""
+    c = edition_target(m)
+    if not re.fullmatch(r"[0-9a-f]{40}", c or ""):
+        sys.exit(f"fleet: {what} names a commit that is not one ({(c or '')[:20]!r}): its manifest is to be mended first")
+    return c
+
+
 def edition_target(m: dict) -> str:
     """The commit an edition puts a box on: its newest patch that carries a commit, else the cut.
     edition-run.sh reads the same rule from the same file (the tests hold the two together)."""
@@ -284,7 +292,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     if "iiab_edition" not in c:
         return None, f"not checked since editions came (fleet check {box['id']} first)"
     if c.get("edition_moving"):                   # its stamp may already name the edition it was going to
-        return None, f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started"
+        return None, ("a move is under way on it" if c.get("edition_moving") == "running" else
+                      f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started")
     if paused(box, c):
         return None, (f"paused (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
                       f" (a pause lifted on the box is read again at its next check: fleet check {box['id']})")
@@ -529,14 +538,14 @@ def patch(a, inv):
             sys.exit(f"fleet: {a.commit[:10]} is not on the fork's master or an edition branch: a box fetches from the fork, so it could not take it")
         if a.commit == cur:                       # a patch is a commit: lists changed without one would reach boxes unproved
             sys.exit(f"fleet: {a.id} already puts a box on {a.commit[:10]}: a patch carries a new commit")
-        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", cur, a.commit])
+        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(m, a.id), a.commit])
         if rc != 0:
             sys.exit(f"fleet: {a.commit[:10]} does not descend from {a.id}'s {cur[:10]}: a box on the edition could not fast-forward to it"
                      f" (a patch is a commit on the edition's own branch, edition/{a.id}, on top of what it carries)")
         later = [p.stem for p in sorted(RELEASES.glob("iiab-*.manifest")) if (s := maybe_edition(p.stem)).get("published")
                  and a.id in (s.get("previous"), s.get("previous.long"))]
         for nxt in later:
-            rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", a.commit, edition_target(maybe_edition(nxt))])
+            rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", a.commit, commit_of(maybe_edition(nxt), nxt)])
             if rc != 0:
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
@@ -586,7 +595,7 @@ def patch(a, inv):
     return 0
 
 
-def _data_listing(box: dict, catalog: dict) -> dict[str, str]:
+def _data_listing(box: dict, catalog: dict) -> dict[str, str] | None:
     """Each data path and content root of the box's catalog rows: present (with its size) or absent."""
     paths = sorted({p for sid in box["services"] for k in ("data", "content") for p in (catalog["services"].get(sid) or {}).get(k) or []})
     paths = [p for p in paths if re.fullmatch(r"/[\w./-]+", p)]
@@ -594,6 +603,8 @@ def _data_listing(box: dict, catalog: dict) -> dict[str, str]:
         return {}
     rc, out = run_on(box, "for p in " + " ".join(paths) + "; do if [ -e \"$p\" ]; then echo \"$p present $(du -sb \"$p\" 2>/dev/null | cut -f1)\";"
                      " else echo \"$p absent\"; fi; done", timeout=600)
+    if rc != 0:
+        return None                               # not read: never taken for a box whose data is all in place
     seen = {}
     for line in out.splitlines():
         parts = line.split()
@@ -647,6 +658,8 @@ def rehearse(a, inv):
         sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
     proved = rehearsed_lists(m, line, prev)       # the lists sent, as they are now: a patch during the rehearsal is not proved by it
     before = _data_listing(box, catalog)
+    if before is None:
+        sys.exit(f"fleet: {label(box)}'s data could not be read before the rehearsal (its data paths): nothing moved")
     record = f"{box['id']} {prev or 'none'} {from_commit or '-'} {_today()}"
 
     def checked(step: str) -> str | None:
@@ -669,8 +682,10 @@ def rehearse(a, inv):
     why = why or checked("the upgrade")
     if not why:
         after = _data_listing(box, catalog)
-        gone = [p for p, v in before.items() if v.startswith("present") and not after.get(p, "").startswith("present")]
-        if gone:
+        gone = [p for p, v in before.items() if v.startswith("present") and not (after or {}).get(p, "").startswith("present")]
+        if after is None:
+            why = "its data could not be read after the upgrade"
+        elif gone:
             why = f"data gone after the upgrade: {', '.join(gone)}"
     if not why:
         print("-- rollback")
@@ -688,9 +703,17 @@ def rehearse(a, inv):
             why = checked("the second upgrade")
         else:
             why = "the second upgrade failed"
+    back = True
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
-        print("   " + ("back" if run_edition(box, None, "rollback") == "ok" else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
+        back = run_edition(box, None, "rollback") == "ok"
+        print("   " + ("back" if back else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
+    if why and back:                              # the pause its own moves wrote is lifted: a rehearsal holds no customer's patch back
+        rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+        own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""
+        if own and own != (word or ""):
+            run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold")
+            print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
     _append(a.id, f"rehearsed.{line}={record} " + (f"ok {edition_target(m)} {proved}" if not why else "failed " + why.replace("\n", " ")[:120]))
     log_action(f"edition rehearse {a.id} on={box['id']} from={prev or 'none'} result={'ok' if not why else 'FAILED ' + why}")
     if why:
@@ -737,7 +760,7 @@ def publish(a, inv):
     if prev and prev > a.id:
         sys.exit(f"fleet: the {line} line is at {prev}, newer than {a.id}")
     if prev:
-        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", edition_target(maybe_edition(prev)), edition_target(m)])
+        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(maybe_edition(prev), prev), commit_of(m, m.get("release") or "the edition")])
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what {prev}'s boxes run (its newest patch): they could not move forward to it."
                      f" Merge edition/{prev} into master, cut again and rehearse")
@@ -779,7 +802,7 @@ def promote(a, inv):
         sys.exit(f"fleet: {a.id} is not promoted: {why}. fleet edition rehearse {a.id} --for long --on <a box of our own at {prev or 'no edition'}>:"
                  " the boxes on the long line jump from its head to this edition, and that jump is proved first")
     if prev:
-        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", edition_target(maybe_edition(prev)), edition_target(m)])
+        rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(maybe_edition(prev), prev), commit_of(m, m.get("release") or "the edition")])
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
@@ -814,6 +837,16 @@ def follow(a, inv):
     return 0
 
 
+def _check_again(box: dict, inv: dict) -> None:
+    """The box read again after a resume: the planner and the check see the pause the word names."""
+    from .checks import check_box
+    from .state import write_check
+    try:
+        write_check(check_box(box, inv, load_catalog()))
+    except Exception as e:                        # the word is kept all the same; the next check reads the box
+        print(f"   (the box could not be read again now: {e.__class__.__name__}; its next check will)")
+
+
 def resume(a, inv):
     """`fleet edition resume ID`: the pause a way back (or a failed move) left on a box without a bench,
     resumed by its own ID, so a word given for one pause never lifts a later one. On a box the hub
@@ -838,6 +871,7 @@ def resume(a, inv):
             sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
         box["edition_resume"] = pause             # carried by its next move (RESUME=), which removes the pause when it ends
         save_inventory(inv)
+        _check_again(box, inv)
         log_action(f"edition resume {box['id']} pause={pause}")
         print(f"{label(box)} resumed (pause {pause}): fleet upgrade {box['id']} moves it past that pause")
         return 0
@@ -853,6 +887,7 @@ def resume(a, inv):
         sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
     box["edition_resume"] = pause
     save_inventory(inv)
+    _check_again(box, inv)
     log_action(f"edition resume {box['id']} pause={pause}")
     from .site import push
     if push(inv, quiet=True) != 0:
@@ -899,6 +934,16 @@ def paused(box: dict, raw: dict) -> bool:
     """Paused, and not resumed by name since: a resume names the pause's own ID."""
     p = pause_of(raw)
     return bool(p) and (p == "held" or box.get("edition_resume") != p)
+
+
+def own_patch(box: dict, raw: dict, eid: str) -> str | None:
+    """The box's own edition, when it runs one newer than `eid` (its line's head) and has not taken that
+    edition's newest patch: a security patch reaches it whatever its line (D-009)."""
+    have, commit = str(raw.get("iiab_edition") or ""), str(raw.get("edition_commit") or "")
+    m = maybe_edition(have) if is_edition_id(have) and have > (eid or "") else {}
+    if not (m and m.get("published") and re.fullmatch(r"[0-9a-f]{40}", commit)):
+        return None
+    return have if edition_target(m) != commit else None
 
 
 def edition_commits() -> set[str]:
@@ -980,7 +1025,10 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
                                                                                     "follow the current line, or wait for a newer edition"))
         return
     if head and have > head:
-        f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
+        if own_patch(box, raw, head):
+            f("WARN", "edition", f"runs {have}, newer than the head of its {line} line ({head}), without its own edition's newest patch: {move}")
+        else:
+            f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
         return
     hm = maybe_edition(head) if head else {}
     if head and have != head and head > have:

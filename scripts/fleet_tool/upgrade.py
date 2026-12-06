@@ -110,19 +110,26 @@ def cmd_upgrade(a, inv):
             if not eid:
                 print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
                 continue
-            if editions_stopped:
-                print(f"== {b['id']}: skipped (the editions' rollout stopped at {editions_stopped}); the shops' goes on" if b["mode"] != "push" else
-                      f"== {b['id']}: offline box: its agent follows its line's head by itself, and the stop at {editions_stopped} does not hold it"
-                      f" (as an offline shop takes the shops' release); a person pauses it on the box (MODE=rollback, or a pause) to keep it back")
-                continue
-            from .editions import pause_of, paused
+            from .editions import own_patch, pause_of, paused
             from .state import latest_check
             last = latest_check(b["id"]) or {}
-            if paused(b, last):                       # a person stopped this box: those after it in canary order wait too
-                print(f"== {b['id']}: paused (pause {pause_of(last)}): fleet edition resume {b['id']} once a person has looked"
-                      " — the editions' rollout stops here; the shops' goes on")
+            trouble = (f"paused (pause {pause_of(last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
+                       "a move is under way on it" if last.get("edition_moving") == "running" else
+                       f"a move stopped half way on it: {'on the box, MODE=rollback bash /root/edition-run.sh' if b['mode'] == 'push' else 'fleet rollback ' + b['id']}"
+                       " finishes it" if last.get("edition_moving") else
+                       f"unreachable at its last check ({last.get('checked_at', '?')}): fleet check {b['id']}" if last.get("unreachable") else "")
+            if editions_stopped:
+                if trouble or b["mode"] != "push":
+                    print(f"== {b['id']}: skipped (the editions' rollout stopped at {editions_stopped})" + (f"; {trouble}" if trouble else "") + "; the shops' goes on")
+                else:
+                    print(f"== {b['id']}: offline box: its agent follows its line's head by itself, and the stop at {editions_stopped} does not hold it"
+                          f" (as an offline shop takes the shops' release); fleet-agent pause on the box keeps it back")
+                continue
+            if trouble:                               # those after it in canary order wait, as after a failed move
+                print(f"== {b['id']}: {trouble} — the editions' rollout stops here; the shops' goes on")
                 editions_stopped, failed = b["id"], True
                 continue
+            eid = own_patch(b, last, eid) or eid      # past its line's head, behind its own edition's patch: that patch
         elif named_edition:
             print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
             continue
@@ -168,6 +175,8 @@ def cmd_upgrade(a, inv):
         log_action(f"upgrade {b['id']} {'edition=' + eid if eid else 'release=' + str(rid)} preflight={a.preflight} result={'ok' if ok else 'FAILED'}")
         if not ok and eid:
             print(f"EDITION-FAILED {b['id']} — the editions' rollout stops here; the shops' goes on")
+            if not a.preflight:
+                write_check(check_box(b, inv, catalog))       # its pause, read now: the one a person resumes
             editions_stopped, failed = b["id"], True
             continue
         if not ok:
