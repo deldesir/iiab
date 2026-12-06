@@ -1510,8 +1510,13 @@ def test_the_hub_pauses_a_box_it_reaches_on_the_box_under_the_release_lock(scrat
     inv = config.load_inventory()                                                            # the box's own answers, without the hub's pause
     next(b for b in inv["boxes"] if b["id"] == "box-004").pop("edition_pause")
     config.save_inventory(inv)
-    run["fleet-edition.hold; if [ -e"] = (0, "already=0123456789ab\n")
-    assert cli.main(["edition", "pause", "box-004"]) == 0 and "paused already (pause 0123456789ab)" in capsys.readouterr().out
+    run["fleet-edition.hold; if [ -e"] = (0, "already=0123456789ab\n")                  # a pause of its own stands: the hub's is kept behind it
+    assert cli.main(["edition", "pause", "box-004"]) == 0 and "holds a pause of its own (0123456789ab)" in capsys.readouterr().out
+    behind = _box004()["edition_pause"]
+    assert re.fullmatch(r"[0-9a-f]{12}", behind) and behind != "0123456789ab"
+    inv = config.load_inventory()
+    next(b for b in inv["boxes"] if b["id"] == "box-004").pop("edition_pause")
+    config.save_inventory(inv)
     run["fleet-edition.hold; if [ -e"] = (75, "locked=yes\n")
     with pytest.raises(SystemExit, match="a move or an upgrade is running"):
         cli.main(["edition", "pause", "box-004"])
@@ -1698,3 +1703,19 @@ def test_list_says_when_a_rehearsal_did_not_record_the_roles_it_ran(scratch, fak
     assert cli.main(["edition", "list"]) == 0
     row = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(THIS))
     assert "which roles it ran not recorded" in row, row
+
+
+
+def test_a_hub_pause_kept_behind_the_boxs_own_holds_once_that_one_is_lifted(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra="previous=none\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_commit="a" * 40, edition_hold="0123456789ab")   # a hand pause stands
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-edition.hold; if [ -e"] = (0, "already=0123456789ab\n")
+    assert cli.main(["edition", "pause", "box-004"]) == 0
+    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40)   # lifted on the box
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 1
+    assert not [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
