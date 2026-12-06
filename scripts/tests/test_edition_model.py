@@ -124,8 +124,8 @@ def edition_lists(changed: list[str]) -> tuple[list[str], list[str]]:
     return run, [r for r in changed if re.match(r"\d-", r)]
 
 
-RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")
-EVERY_BOX = ("hardening", "banner")                        # roles that write no installed line and that every box carries (banner comes later)    # roles that write their installed line, as IIAB's do
+RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
+EVERY_BOX = ("hardening", "banner")                        # roles that write no installed line and that every box carries (banner comes later)
 STAGE = "3-base-server"
 
 
@@ -289,6 +289,8 @@ class SimBox:
                     ran.add(t[1] if t[0] == "--reinstall" else t[0])
             missed = sorted((changed & before["carries"]) - ran)
             assert not missed, f"R9 the move changed {missed}, which the box carries, and never ran them at {after['head'][:7]}; {tag}"
+            said = set(verdict.split("roles run: ", 1)[1].split()) - {"none"} if "roles run: " in verdict else set()
+            assert said <= ran, f"R9 the verdict says {sorted(said - ran)} ran, which did not run at {after['head'][:7]}; {tag}"
         if mode in ("preflight", "upgrade") and before["hold"] is not None and not (before["pause"] != "held" and resume == before["pause"]):
             assert verdict.startswith("EDITION-FAILED") and "nothing was touched" in verdict, f"R1 {tag}"   # refused before anything moved
             assert (after["head"], after["stamp"]) == (before["head"], before["stamp"]), f"R1 moved while paused: {tag}"
