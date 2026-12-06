@@ -1348,3 +1348,28 @@ def test_the_check_warns_of_hardening_applied_without_its_record(scratch, fake, 
     assert any("hardening is applied but its state file does not record it" in str(x) and "fleet runrole box-004 hardening" in str(x) for x in found), found
     raw = checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, hardening="recorded")[1], [])
     assert not [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if "hardening" in str(x)]
+
+
+def test_the_hardening_advice_fits_where_the_box_stands(scratch, fake, bench_less, monkeypatch):
+    """At a commit whose hardening does not write the line, or on no edition, the box takes an edition first (a role
+    run on master would move it past the edition); during a move, no advice at all."""
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    def edition_findings(**kv):
+        raw = checks.parse_probe(_probe_with(**kv)[1], [])
+        return [str(x) for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    monkeypatch.setattr(fake, "run_local", lambda argv: (1, "", "") if argv[3:5] == ["grep", "-q"] else (0, "", ""))   # an older hardening
+    older = edition_findings(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, hardening="unrecorded")
+    assert any("once it stands on an edition whose hardening writes the line (fleet upgrade box-004), fleet runrole box-004 hardening" in x
+               for x in older), older
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))
+    nowhere = edition_findings(iiab_edition="", iiab_commit=C1, hardening="unrecorded")
+    assert any("once it stands on an edition" in x for x in nowhere), nowhere
+    moving = edition_findings(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, edition_moving="1", hardening="unrecorded")
+    assert not [x for x in moving if "hardening" in x], moving
+
+
+def test_runrole_waits_for_a_move_between_editions(scratch, fake, bench_less, capsys):
+    fake.hosts["school.example.test"]["run"]["fleet-edition.moving"] = (0, "moving\n")
+    with pytest.raises(SystemExit, match="a move between editions is under way or stopped half way"):
+        cli.main(["runrole", "box-004", "hardening"])

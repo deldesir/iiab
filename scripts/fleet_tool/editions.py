@@ -214,9 +214,8 @@ def changed_roles(since: str, until: str) -> list[str] | None:
 
 
 def writes_no_installed_line(role: str, commit: str) -> bool:
-    """The role, at that commit in the hub's checkout, writes no installed line in its own files (hardening:
-    applied whole, safe to run again): a box cannot tell from its state file whether it carries it, so it
-    runs it wherever a move reaches it. A stage, a role gone at that commit, or a reading that fails: False."""
+    """The role, at that commit in the hub's checkout, writes no installed line in its own files: no box records it,
+    so a move would run it nowhere. A stage, a role gone at that commit, or a reading that fails: False."""
     if re.match(r"\d-", role) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", role) or not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
         return False
     if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{role}/tasks"])[0] != 0:
@@ -1025,6 +1024,21 @@ def stale_stamp(raw: dict) -> bool:
             and re.fullmatch(r"[0-9a-f]{40}", here) is not None and stamped != here)
 
 
+def hardening_advice(box: dict, raw: dict) -> str:
+    """What writes the hardening line on a box that applied the role before it recorded itself: running the role once,
+    from a commit whose hardening writes the line; a box on no edition, or at an older commit, takes an edition first
+    (a role run moves a box on master to master's head, past the edition)."""
+    run = "on the box, ./runrole hardening in /opt/iiab/iiab" if box["mode"] == "push" else f"fleet runrole {box['id']} hardening"
+    move = "its agent moves it" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
+    at = str(raw.get("iiab_commit") or "")
+    said = "hardening is applied but its state file does not record it, so an edition's hardening fix skips this box: "
+    readable = re.fullmatch(r"[0-9a-f]{40}", at) is not None and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{at}^{{commit}}"])[0] == 0
+    if raw.get("iiab_edition") and readable and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{at}:roles/hardening/tasks"])[0] == 0 \
+            and not writes_no_installed_line("hardening", at):
+        return said + f"{run}, once"
+    return said + f"once it stands on an edition whose hardening writes the line ({move}), {run}, once"
+
+
 def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     """The check's reading of a box without a bench: the edition it runs (its stamp, read by the
     probe), whether that edition is still patched (the hub's manifest first: a promotion moves the
@@ -1034,9 +1048,6 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     line = line_of(box)
     head = heads(inv).get(line) or ""
     have, commit = raw.get("iiab_edition") or "", raw.get("edition_commit") or ""
-    if raw.get("hardening") == "unrecorded":      # applied before the role recorded itself: an edition's hardening fix skips the box
-        how = "on the box, ./runrole hardening in /opt/iiab/iiab" if box["mode"] == "push" else f"fleet runrole {box['id']} hardening"
-        f("WARN", "edition", f"hardening is applied but its state file does not record it, so an edition's hardening fix skips this box: {how}, once")
     if raw.get("edition_moving") == "running":
         f("INFO", "edition", "a move between editions is under way on the box")
         return
@@ -1044,6 +1055,8 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         how = "on the box, MODE=rollback bash /root/edition-run.sh" if box["mode"] == "push" else f"fleet rollback {box['id']}"
         f("WARN", "edition", f"a move between editions stopped half way on the box: {how} finishes it, back to where it started")
         return
+    if raw.get("hardening") == "unrecorded":      # applied before the role recorded itself: an edition's hardening fix skips the box
+        f("WARN", "edition", hardening_advice(box, raw))
     if stale_stamp(raw):                          # said, and the reading goes on: the next edition moves the box from where it stands
         f("INFO", "edition", f"its checkout ({raw['iiab_commit'][:7]}) has moved by hand since its last move ({have} at {raw['edition_commit'][:7]}):"
                              f" the next edition moves it from there, or finds it past; {STALE_FIX}")
