@@ -533,7 +533,7 @@ def cut(a, inv):
              f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}"]
     if a.notes:
         lines.append(f"notes={a.notes}")
-    for sid, row in sorted(rows.items()):
+    for _sid, row in sorted(rows.items()):
         lines.append(f"role.{row['role']}={' '.join(sorted(row.get('switches') or {}))}")
     lines += sorted(kv["_apt"]) + kv["_content"]
     RELEASES.mkdir(parents=True, exist_ok=True)
@@ -1091,7 +1091,7 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     move = "its agent moves it, an edition at a time, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
     if not have:
         if head:
-            f("INFO", "edition", f"on no edition (its checkout is kept by hand, or as installed); " + (
+            f("INFO", "edition", "on no edition (its checkout is kept by hand, or as installed); " + (
                 "its agent takes an edition only when the box stands at that edition's tag or one of its patches" if box["mode"] == "push" else
                 f"fleet upgrade {box['id']} moves it to {head} unless its checkout is past it (then it is installed again at the edition's tag)"))
         return

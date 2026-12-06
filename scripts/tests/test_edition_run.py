@@ -580,7 +580,7 @@ def test_a_service_that_was_not_on_is_left_as_it_was(lab):
 
 def test_a_service_that_will_not_start_again_fails_the_move_and_returns_the_box(lab):
     _units(lab, **{"mariadb.service": "enabled running"})
-    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES=f"kiwix:mariadb.service", NOSTART="mariadb.service")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), OFF_ROLES="kiwix:mariadb.service", NOSTART="mariadb.service")
     assert rc == 1 and "service mariadb.service (on when the move started, it would not start again) failed under iiab-2026.12" in verdict, log
     assert lab.head()[0] == lab.c0 and not lab.stamped()
 

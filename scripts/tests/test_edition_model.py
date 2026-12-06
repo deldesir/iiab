@@ -665,7 +665,7 @@ def _trouble_before(fleet: Fleet) -> dict:
 @pytest.mark.parametrize("offline", [False] + ([True] if FLEET_OPS else []), ids=lambda o: "with-an-offline-box" if o else "reachable")
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, scratch, tmp_path, monkeypatch, capsys):
-    rng = random.Random(seed)
+    rng = random.Random(seed)                     # noqa: S311 (a test's reproducible sequence, not a secret)
     fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch, offline=offline)
     seen = _tracked(fleet)
     log = []

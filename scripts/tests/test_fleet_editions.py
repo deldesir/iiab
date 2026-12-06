@@ -2,7 +2,6 @@
 follow; the rollout and the way back for a box without a bench; the check's reading; the agent's
 offline path. The box's own half, edition-run.sh, is run for real in test_edition_run.py."""
 import datetime as dt
-import json
 import os
 import re
 import subprocess
@@ -601,7 +600,6 @@ def test_a_box_installed_at_a_tag_runs_its_roles_where_it_stands(scratch, fake, 
 def test_an_offline_box_past_its_edition_does_nothing(tmp_path, monkeypatch, capsys):
     text = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\n"
     agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": text})
-    real_run = agent.subprocess.run
     monkeypatch.setattr(agent.subprocess, "run", lambda argv, env=None, **k: subprocess.CompletedProcess(argv, 3, stdout="", stderr=""))
     monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-AHEAD: past it" if "tail" in cmd else "")
     c = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": "box-004", "FLEET_AGENT_TOKEN": "t", "MAINTENANCE_WINDOW": ""}

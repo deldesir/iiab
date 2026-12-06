@@ -1,9 +1,8 @@
 """Sequences across runs and boxes: the editions' rollout and a canary in trouble, the pause and its resume, the rehearsal."""
-import datetime as dt
 
 import pytest
 
-from fleet_tool import checks, cli, config, editions, releases, upgrade
+from fleet_tool import checks, cli, config, editions, releases
 from test_fleet_editions import (C1, C2, THIS, TODAY, _checked, _edition, _head, _no_sleep, _probe_with, _second_box, _catalog_with_rows,
                                  _our_own)
 from test_fleet_tool import _script_bench_run
@@ -22,7 +21,7 @@ def test_a_canary_whose_move_stopped_half_way_does_not_let_the_rollout_pass_it_t
     _checked(box="box-005", edition="", commit="0" * 40)
     monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["kiwix"])
     _script_bench_run(fake, "school2.example.test", "edition-run", "EDITION-OK: moved")
-    rc = cli.main(["upgrade", "box-004", "box-005", "--now"])
+    cli.main(["upgrade", "box-004", "box-005", "--now"])
     out = capsys.readouterr().out
     moved = [c for c in fake.calls if c[0] == "run_on" and c[1] == "box-005" and "MODE=upgrade" in c[2]]
     assert not moved, out          # box-005 moved past a canary whose move is broken
@@ -41,7 +40,7 @@ def test_a_canary_unreachable_since_its_move_does_not_let_the_rollout_pass_it(sc
     _checked(box="box-005", edition="", commit="0" * 40)
     monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["kiwix"])
     _script_bench_run(fake, "school2.example.test", "edition-run", "EDITION-OK: moved")
-    rc = cli.main(["upgrade", "box-004", "box-005", "--now"])
+    cli.main(["upgrade", "box-004", "box-005", "--now"])
     out = capsys.readouterr().out
     moved = [c for c in fake.calls if c[0] == "run_on" and c[1] == "box-005" and "MODE=upgrade" in c[2]]
     assert not moved, out

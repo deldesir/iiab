@@ -185,8 +185,8 @@ def refresh_checkout(box: dict) -> tuple[bool, str]:
         " $(grep -m1 '^EDITION=' /etc/iiab/fleet-edition 2>/dev/null | cut -d= -f2-); exit 0;; esac; ")
     cmd = (f"cd {IIAB_CHECKOUT} && git status --porcelain --untracked-files=no | grep -q . && echo IIAB-DIRTY && exit 1; "
            + edition +
-           f"[ \"$(git rev-parse --abbrev-ref HEAD)\" = master ] || {{ echo IIAB-BRANCH $(git rev-parse --abbrev-ref HEAD); exit 1; }}; "
-           f"git fetch -q origin master && git merge -q --ff-only origin/master && echo IIAB-OK $(git rev-parse --short HEAD)")
+           "[ \"$(git rev-parse --abbrev-ref HEAD)\" = master ] || { echo IIAB-BRANCH $(git rev-parse --abbrev-ref HEAD); exit 1; }; "
+           "git fetch -q origin master && git merge -q --ff-only origin/master && echo IIAB-OK $(git rev-parse --short HEAD)")
     rc, out = run_on(box, cmd, timeout=300)
     last = (out.strip().splitlines() or [""])[-1]
     if rc == 0 and last.startswith("IIAB-EDITION"):

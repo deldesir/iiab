@@ -1,9 +1,8 @@
 """Sequences of the box's own moves, in the lab: what a way back puts back."""
-from pathlib import Path
 
 import pytest
 
-from test_edition_run import Lab, _git
+from test_edition_run import Lab
 
 
 @pytest.fixture

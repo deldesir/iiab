@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .checks import _set_backup_box, check_box
-from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, is_frappe, label, load_catalog, log_action, require_bench, require_targets,
+from .config import (HUB_BACKUPS, ROLLBACK_SCRIPT, STATE, UPGRADE_SCRIPT, frozen, in_window, is_frappe, label, load_catalog, log_action, require_targets,
                      select_boxes, write_private)
 from .releases import manifest_path, read_manifest
 from .site import push
