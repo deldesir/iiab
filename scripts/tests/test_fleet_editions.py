@@ -1486,7 +1486,7 @@ def test_a_rehearsal_records_the_named_roles_its_box_did_not_run_and_publish_say
     assert releases.read_manifest(THIS)["rehearsed.current"].endswith(" unrun=hardening")
     assert cli.main(["edition", "list"]) == 0 and "(did not run hardening)" in capsys.readouterr().out
     assert cli.main(["edition", "publish", THIS]) == 0
-    assert "did not run hardening, which it names: box-004's state file does not record them" in capsys.readouterr().out
+    assert "did not run hardening, which it names (box-004's state file does not record them" in capsys.readouterr().out
 
 
 def test_publish_says_when_a_rehearsal_did_not_record_the_roles_it_ran(scratch, fake, bench_less, monkeypatch, capsys):
@@ -1525,7 +1525,7 @@ def test_the_hub_pauses_an_offline_box_through_the_fleet_site_and_resumes_it_the
         {k: next(b for b in inv["boxes"] if b["id"] == "box-004").get(k) for k in ("edition_pause", "edition_resume")}) or 0)
     assert cli.main(["edition", "pause", "box-004"]) == 0
     pid = pushed[-1]["edition_pause"]
-    assert re.fullmatch(r"[0-9a-f]{12}", pid) and f"pause {pid}, carried by the fleet site" in capsys.readouterr().out
+    assert re.fullmatch(r"[0-9a-f]{12}", pid) and f"the fleet site carries the pause ({pid})" in capsys.readouterr().out
     assert not [c for c in fake.calls if c[0] == "run_on"]                                  # an offline box is not reached
     assert cli.main(["edition", "pause", "box-004"]) == 0 and "paused from the hub already" in capsys.readouterr().out and len(pushed) == 1
     assert cli.main(["edition", "resume", "box-004"]) == 0                                  # whether or not its agent wrote it yet
@@ -1571,3 +1571,126 @@ def test_a_sync_carries_the_hubs_pause_of_a_box_without_a_bench(scratch, fake, b
     boxes = sent[0]["boxes"]
     assert next(b for b in boxes if b["box_id"] == "box-004")["edition_pause"] == "fedcba987654"
     assert all(b["edition_pause"] == "" for b in boxes if b["platform"] == "frappe")
+
+
+def _connectivity(value):
+    inv = config.load_inventory()
+    next(b for b in inv["boxes"] if b["id"] == "box-004")["connectivity"] = value
+    config.save_inventory(inv)
+
+
+def _box004():
+    return next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-004")
+
+
+def test_the_hubs_pause_of_an_offline_box_holds_it_once_the_hub_reaches_it_and_resume_lifts_it(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    import fleet_tool.site as site
+    monkeypatch.setattr(site, "push", lambda inv, quiet=False: 0)
+    _connectivity("offline")
+    assert cli.main(["edition", "pause", "box-004"]) == 0
+    pid = _box004()["edition_pause"]
+    _connectivity("public")                                                                 # reachable again before its agent wrote it
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra="previous=none\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_commit="a" * 40)              # no hold on the box
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    capsys.readouterr()
+    assert cli.main(["upgrade", "box-004", "--now"]) == 1
+    assert f"paused (pause {pid})" in capsys.readouterr().out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
+    fake.hosts["school.example.test"]["run"]["fleet-edition.hold ]; then id="] = (0, "pause=\n")
+    assert cli.main(["edition", "resume", "box-004"]) == 0
+    assert not _box004().get("edition_pause") and _box004()["edition_resume"] == pid
+    assert cli.main(["upgrade", "box-004", "--now"]) == 0
+    assert [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
+
+
+def test_the_check_says_whether_an_offline_box_holds_the_hubs_pause(scratch, fake, bench_less):
+    from fleet_tool import checks
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    box["connectivity"], box["mode"], box["edition_pause"] = "offline", "push", "fedcba987654"
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra="previous=none\n", published=True)
+    _edition(scratch, commit=C1, extra="previous=iiab-2026.09\n", published=True)
+    inv["editions"] = {"current": THIS}
+    said = []
+    raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_line="current")[1], [])
+    editions.judge_edition(box, raw, inv, editions._today(), lambda level, code, msg: said.append((level, msg)))
+    assert any(lv == "WARN" and "does not hold that pause yet" in m and "fedcba987654" in m for lv, m in said), said
+    said.clear()
+    raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_line="current",
+                                         edition_hold="fedcba987654")[1], [])
+    editions.judge_edition(box, raw, inv, editions._today(), lambda level, code, msg: said.append((level, msg)))
+    assert any(lv == "WARN" and "paused from the hub (pause fedcba987654)" in m for lv, m in said), said
+
+
+def test_an_offline_agent_replaces_a_resumed_pause_with_the_hubs_and_moves_nothing(tmp_path, monkeypatch, capsys):
+    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": "111111111111", "pause": "fedcba987654"}
+    agent, ran = _agent_edition(tmp_path, monkeypatch, answer)
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: iiab-2026.12" if "tail" in cmd else "")
+    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    hold = agent.EDITION_STAMP.with_name("fleet-edition.hold")
+    hold.write_text("ID=111111111111\nSINCE=2026-12-06T00:00:00Z\nWHY=role kiwix failed\n")      # resumed by a person already
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and hold.read_text().startswith("ID=fedcba987654\n")
+    hold.write_text("ID=\nSINCE=2026-12-06T00:00:00Z\n")                                   # a pause without an ID is never written over
+    answer["resume"] = ""
+    assert agent.upgrade(AGENT_C) == 0 and ran == [] and hold.read_text().startswith("ID=\n")
+
+
+def test_the_hubs_pause_of_a_box_it_reaches_replaces_a_pause_already_resumed(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    inv = config.load_inventory()
+    next(b for b in inv["boxes"] if b["id"] == "box-004")["edition_resume"] = "111111111111"   # fleet edition resume, given earlier
+    config.save_inventory(inv)
+    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra="previous=none\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _head(scratch, current=THIS)
+    _checked(edition="iiab-2026.09", commit="a" * 40, edition_commit="a" * 40, edition_hold="111111111111")
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-edition.hold; if [ -e"] = (0, "written=yes\n")
+    assert cli.main(["edition", "pause", "box-004"]) == 0
+    sent = next(c[2] for c in fake.calls if c[0] == "run_on" and "fleet-edition.hold; if [ -e" in c[2])
+    assert "111111111111" in sent, sent                                                     # the resumed one is named, to be replaced
+    assert not _box004().get("edition_resume")
+    pid = re.search(r"printf [^;]* ([0-9a-f]{12}) ", sent).group(1)
+    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold=pid)
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["upgrade", "box-004", "--now"]) == 1
+    assert not [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
+
+
+def test_the_pause_command_run_by_a_real_shell_writes_replaces_a_resumed_pause_and_waits_for_the_lock(scratch, fake, bench_less, tmp_path):
+    import fcntl
+    import subprocess as sp
+    inv = config.load_inventory()
+    next(b for b in inv["boxes"] if b["id"] == "box-004")["edition_resume"] = "111111111111"
+    config.save_inventory(inv)
+    fake.hosts["school.example.test"]["run"]["fleet-edition.hold; if [ -e"] = (0, "written=yes\n")
+    assert cli.main(["edition", "pause", "box-004"]) == 0
+    cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "fleet-edition.hold; if [ -e" in c[2])
+    hold, lock = tmp_path / "fleet-edition.hold", tmp_path / "bench-release.lock"
+    cmd = cmd.replace("/etc/iiab/fleet-edition.hold", str(hold)).replace("/run/lock/bench-release.lock", str(lock))
+    sh = lambda: sp.run(["bash", "-c", cmd], capture_output=True, text=True)            # noqa: E731
+    hold.write_text("ID=111111111111\nWHY=a way back\n")                                   # resumed: replaced
+    r = sh()
+    assert r.returncode == 0 and "written=yes" in r.stdout and hold.read_text().startswith("ID=") and "111111111111" not in hold.read_text()
+    hold.write_text("ID=222222222222\nWHY=a way back\n")                                   # not resumed: said, kept
+    r = sh()
+    assert r.returncode == 0 and "already=222222222222" in r.stdout and hold.read_text().startswith("ID=222222222222")
+    hold.unlink()
+    with open(lock, "w") as fh:                                                            # a move holds the lock
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        r = sh()
+    assert r.returncode == 75 and "locked=yes" in r.stdout and not hold.exists()
+    r = sh()
+    assert r.returncode == 0 and "written=yes" in r.stdout and hold.exists()
+
+
+def test_list_says_when_a_rehearsal_did_not_record_the_roles_it_ran(scratch, fake, bench_less, capsys):
+    _edition(scratch, extra=f"run=kiwix\nrehearsed.current=box-004 none - {TODAY} ok {C1}\n")
+    _prove(scratch)
+    assert cli.main(["edition", "list"]) == 0
+    row = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(THIS))
+    assert "which roles it ran not recorded" in row, row

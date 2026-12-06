@@ -25,7 +25,8 @@ rules a fleet must keep:
       whenever it stands short of its target and nothing holds it
   R13 a way back with no fault planted, on a box with a move to return from, ends
   R14 an offline box's agent writes the pause the hub put on it (fleet edition pause, carried by the
-      fleet site) when no pause stands on the box, and takes nothing while it stands
+      fleet site) when no pause stands on the box or the one that stands was resumed, and takes nothing
+      while it stands
 
 Each box runs its checkout's own runrole, as a real box does: the install's commit carries one that does
 not read RUNROLE_EXTRA_VARS yet, and every role run passes 0-init's check (no X_install False with
@@ -345,9 +346,10 @@ class SimTransport(Fake):
         if cmd.startswith("sed -n") and "fleet-edition.hold 2>/dev/null" in cmd:
             return 0, (b.pause() + "\n") if HEX12.fullmatch(b.pause() or "") else ""
         if "fleet-edition.hold; if [ -e" in cmd:        # fleet edition pause on a box the hub reaches (a move runs whole here: the lock is free)
-            if b.hold() is not None:
+            pid = re.search(r"printf [^;]*? ([0-9a-f]{12}) ", cmd).group(1)
+            resumed = next((x for x in re.findall(r"[0-9a-f]{12}", cmd) if x != pid), None)
+            if b.hold() is not None and (b.hold() or {}).get("ID", "") != resumed:
                 return 0, f"already={(b.hold() or {}).get('ID', '')}\n"
-            pid = re.search(r"\b([0-9a-f]{12})\b", cmd).group(1)
             Path(str(b.stamp) + ".hold").write_text(f"ID={pid}\nSINCE=2026-12-06T00:00:00Z\nWHY=paused from the hub\n")
             return 0, "written=yes\n"
         if "rm -f /etc/iiab/fleet-edition.hold" in cmd:
@@ -502,7 +504,7 @@ class Fleet:
         asked = self.site.tables["Managed Box"][b.id].get("edition_pause") or ""
         before = b.pause()
         pos, target = self.position(b), self.target(b)
-        hub_pause = bool(asked) and asked != word and not before   # the hub's pause, written by this run
+        hub_pause = bool(asked) and asked != word and (not before or before == word)   # the hub's pause, written by this run
         free = (not b.moving() and not self.faulty(b) and bool((b.stamped() or {}).get("EDITION")) and not hub_pause
                 and (not before or (before != "held" and word == before)))
         import contextlib
@@ -671,7 +673,9 @@ def _trouble_before(fleet: Fleet) -> dict:
     for b in fleet.boxes:
         pause = b.pause()
         box = next(x for x in config.load_inventory()["boxes"] if x["id"] == b.id)
-        out[b.id] = bool((pause and (pause == "held" or box.get("edition_resume") != pause)) or b.moving() or not b.reachable)
+        hub = box.get("edition_pause") or ""     # the hub's own pause, kept on the hub: it holds the box wherever it stands
+        out[b.id] = bool((pause and (pause == "held" or box.get("edition_resume") != pause)) or (hub and box.get("edition_resume") != hub)
+                         or b.moving() or not b.reachable)
     return out
 
 

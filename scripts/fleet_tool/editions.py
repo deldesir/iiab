@@ -168,8 +168,8 @@ def rehearsal(m: dict, line: str) -> dict:
 def unrun_said(r: dict) -> str:
     """What a rehearsal left unproved, in a line: the roles the edition names that the practice box never ran."""
     if r.get("unrun"):
-        return (f"its rehearsal on {r['box']} did not run {', '.join(r['unrun'])}, which it names: {r['box']}'s state file does not"
-                " record them, so their change reaches the boxes that do unrehearsed")
+        return (f"its rehearsal on {r['box']} did not run {', '.join(r['unrun'])}, which it names ({r['box']}'s state file does not record"
+                " them, or its move did not reach them): their change reaches the boxes that run them unrehearsed")
     if r and r.get("ok") and r.get("unrun") is None:
         return f"its rehearsal on {r['box']} did not record which of the roles it names it ran"
     return ""
@@ -360,7 +360,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         return None, ("a move is under way on it" if c.get("edition_moving") == "running" else
                       f"a move stopped half way on it: fleet rollback {box['id']} finishes it, back to where it started")
     if paused(box, c):
-        return None, (f"paused (pause {pause_of(c)}): fleet edition resume {box['id']} once a person has looked"
+        return None, (f"paused (pause {pause_named(box, c)}): fleet edition resume {box['id']} once a person has looked"
                       f" (a pause lifted on the box is read again at its next check: fleet check {box['id']})")
     hm = maybe_edition(have) if have else {}
     behind_its_own = bool(have) and bool(commit) and bool(hm) and commit != edition_target(hm)
@@ -574,7 +574,8 @@ def list_editions(a, inv):
             continue
         head = [ln for ln, e in h.items() if e == p.stem]
         said = [f"rehearsed for {ln} {'ok' if r['ok'] else 'FAILED'} on {r['box']} from {r['from']}"
-                + (f" (did not run {', '.join(r['unrun'])})" if r.get("unrun") else "") for ln in LINES if (r := rehearsal(m, ln))]
+                + (f" (did not run {', '.join(r['unrun'])})" if r.get("unrun") else " (which roles it ran not recorded)" if r["ok"] and r.get("unrun") is None
+                   else "") for ln in LINES if (r := rehearsal(m, ln))]
         rows.append(f"{p.stem:<14} {m.get('line', '?'):<8} cut {m.get('captured', '?')[:10]}  patched to {m.get('until', '?')}  "
                     f"{len(patches(m))} patch(es)  " + ("; ".join(said) or "not rehearsed")
                     + (f"  (head of {' and '.join(head)})" if head else ""))
@@ -714,7 +715,7 @@ def rehearse(a, inv):
     if r["status"] == "CRIT":
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(r['problems'])}): mend it first")
     if paused(box, r):
-        sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_of(r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
+        sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_named(box, r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
     word = box.get("edition_resume") if pause_of(r) else None     # resumed by name: its first moves go past that pause
     if have != prev or (prev and have_commit != from_commit):
         sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}{' at ' + have_commit[:10] if have else ''}; a rehearsal of {a.id} starts from the head of"
@@ -945,8 +946,15 @@ def pause(a, inv):
     if is_frappe(box):
         sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition (fleet freeze holds a shop back)")
     pid = os.urandom(6).hex()
+    if hub_pause(box) and box.get("edition_resume") != hub_pause(box):
+        print(f"{label(box)} is paused from the hub already (pause {hub_pause(box)}): fleet edition resume {box['id']} lifts it")
+        return 0
+    resumed = str(box.get("edition_resume") or "")
+    resumed = resumed if re.fullmatch(r"[0-9a-f]{12}", resumed) else "-"
     if box["mode"] != "push":
-        inner = ("h=/etc/iiab/fleet-edition.hold; if [ -e $h ]; then echo \"already=$(sed -n 's/^ID=//p' $h | head -n 1)\"; "
+        # a pause that stands and is not resumed is said; one a person resumed already (its move would lift it) is replaced
+        inner = (f"h=/etc/iiab/fleet-edition.hold; if [ -e $h ] && [ \"$(sed -n 's/^ID=//p' $h | head -n 1)\" != '{resumed}' ]; then"
+                 " echo \"already=$(sed -n 's/^ID=//p' $h | head -n 1)\"; "
                  f"else printf 'ID=%s\\nSINCE=%s\\nWHY=%s\\n' {pid} \"$(date -u +%FT%TZ)\" '{HUB_PAUSE_WHY}' > $h.new && mv -f $h.new $h && echo written=yes; fi")
         rc, out = run_on(box, f"flock -n -E 75 /run/lock/bench-release.lock /bin/sh -c {shlex.quote(inner)}; rc=$?; [ $rc -ne 75 ] || echo locked=yes; exit $rc")
         if "locked=yes" in (out or ""):
@@ -957,12 +965,12 @@ def pause(a, inv):
             return 0
         if rc != 0 or "written=yes" not in (out or ""):
             sys.exit(f"fleet: {label(box)}'s pause could not be written (rc={rc}): {(out or '')[-200:]}")
+        if resumed != "-":                        # the word for the pause it replaced names no pause now
+            box.pop("edition_resume", None)
+            save_inventory(inv)
         _check_again(box, inv)
         log_action(f"edition pause {box['id']} pause={pid}")
         print(f"{label(box)} paused (pause {pid}): it takes no edition until fleet edition resume {box['id']} names it")
-        return 0
-    if box.get("edition_pause"):
-        print(f"{label(box)} is paused from the hub already (pause {box['edition_pause']}): fleet edition resume {box['id']} lifts it")
         return 0
     box["edition_pause"] = pid
     save_inventory(inv)
@@ -970,8 +978,9 @@ def pause(a, inv):
     from .site import push
     if push(inv, quiet=True) != 0:
         sys.exit(f"fleet: the fleet site could not be told; fleet push carries the pause to {label(box)} when it can")
-    print(f"{label(box)} pauses at its agent's next run (pause {pid}, carried by the fleet site): it takes no edition until"
-          f" fleet edition resume {box['id']} names it")
+    print(f"{label(box)}: the hub moves it no further, and the fleet site carries the pause ({pid}) to its agent, which writes it on the box"
+          f" at its next run and takes no edition until fleet edition resume {box['id']} names it (an agent deployed before fleet edition pause"
+          f" came does not read it); fleet check says once the box holds it")
     return 0
 
 
@@ -984,6 +993,20 @@ def resume(a, inv):
     if is_frappe(box):
         sys.exit(f"fleet: {label(box)} carries a bench: it takes the shops' release, not an edition")
     from .state import latest_check
+    from .site import latest_report, push
+    hp = hub_pause(box)
+    if hp and box.get("edition_resume") != hp:    # the hub's own pause: lifted by its ID, whether or not the box holds it yet
+        box.pop("edition_pause")
+        box["edition_resume"] = hp                # the box that holds it moves past it (RESUME=, or its agent through the fleet site)
+        save_inventory(inv)
+        log_action(f"edition resume {box['id']} pause={hp} (the hub's)")
+        if box["mode"] == "push" and push(inv, quiet=True) != 0:
+            sys.exit(f"fleet: the fleet site could not be told; fleet push carries the word to {label(box)} when it can")
+        if box["mode"] != "push":
+            _check_again(box, inv)
+        print(f"{label(box)}'s pause from the hub ({hp}) is lifted" + (" at its agent's next run" if box["mode"] == "push" else f": fleet upgrade {box['id']} moves it")
+              + f" (a pause a way back left on it is lifted by its own ID: fleet edition resume {box['id']} again once a person has looked)")
+        return 0
     if box["mode"] != "push":                     # read on the box now: the pause a person looks at is the one named
         rc, out = run_on(box, "if [ -e /etc/iiab/fleet-edition.hold ]; then id=$(sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold);"
                               " echo \"pause=${id:-held}\"; else echo pause=; fi")
@@ -998,23 +1021,10 @@ def resume(a, inv):
         if not re.fullmatch(r"[0-9a-f]{12}", pause):
             sys.exit(f"fleet: {label(box)} reports a pause that is not one ({pause[:20]!r})")
         box["edition_resume"] = pause             # carried by its next move (RESUME=), which removes the pause when it ends
-        if box.get("edition_pause") == pause:     # a pause the fleet site carried for it, lifted with it
-            box.pop("edition_pause")
         save_inventory(inv)
         _check_again(box, inv)
         log_action(f"edition resume {box['id']} pause={pause}")
         print(f"{label(box)} resumed (pause {pause}): fleet upgrade {box['id']} moves it past that pause")
-        return 0
-    from .site import latest_report, push
-    if box.get("edition_pause"):                  # the hub's own pause: lifted by its ID, whether or not its agent wrote it yet
-        pause = box.pop("edition_pause")
-        box["edition_resume"] = pause
-        save_inventory(inv)
-        log_action(f"edition resume {box['id']} pause={pause} (the hub's)")
-        if push(inv, quiet=True) != 0:
-            sys.exit(f"fleet: the fleet site could not be told; fleet push carries the word to {label(box)} when it can")
-        print(f"{label(box)}'s pause from the hub ({pause}) is lifted at its agent's next run (a pause a way back left on it is"
-              f" lifted by its own ID: fleet edition resume {box['id']} once it has reported it)")
         return 0
     rep = latest_report(box)                      # the box's own newest report first: a later pause has a new ID
     raw = (rep or {}).get("raw") if isinstance(rep, dict) and not rep.get("error") and rep.get("raw") else (latest_check(box["id"]) or {})
@@ -1069,10 +1079,25 @@ def pause_of(raw: dict) -> str:
     return p if re.fullmatch(r"[0-9a-f]{12}|held", p) else ("held" if p else "")
 
 
-def paused(box: dict, raw: dict) -> bool:
-    """Paused, and not resumed by name since: a resume names the pause's own ID."""
+def hub_pause(box: dict) -> str:
+    """The pause the hub put on the box (fleet edition pause, kept in the inventory for an offline box), or ""."""
+    p = str(box.get("edition_pause") or "")
+    return p if re.fullmatch(r"[0-9a-f]{12}", p) else ""
+
+
+def pause_named(box: dict, raw: dict) -> str:
+    """The pause that holds the box: its own (reported), unless resumed by name; else the hub's; else ""."""
     p = pause_of(raw)
-    return bool(p) and (p == "held" or box.get("edition_resume") != p)
+    if p and (p == "held" or box.get("edition_resume") != p):
+        return p
+    hp = hub_pause(box)
+    return hp if hp and box.get("edition_resume") != hp else ""
+
+
+def paused(box: dict, raw: dict) -> bool:
+    """Paused, and not resumed by name since: a resume names the pause's own ID. The hub's own pause holds
+    the box whether or not its agent wrote it on the box yet, reached by the hub or not."""
+    return bool(pause_named(box, raw))
 
 
 def own_patch(box: dict, raw: dict, eid: str) -> str | None:
@@ -1151,6 +1176,18 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     if stale_stamp(raw):                          # said, and the reading goes on: the next edition moves the box from where it stands
         f("INFO", "edition", f"its checkout ({raw['iiab_commit'][:7]}) has moved by hand since its last move ({have} at {raw['edition_commit'][:7]}):"
                              f" the next edition moves it from there, or finds it past; {STALE_FIX}")
+    hp = hub_pause(box)
+    if hp and box.get("edition_resume") != hp:
+        if pause_of(raw) == hp:
+            f("WARN", "edition", f"its editions are paused from the hub (pause {hp}), on {have or 'no edition'}: fleet edition resume {box['id']} lifts it")
+        elif box["mode"] == "push":
+            f("WARN", "edition", f"the hub paused it (pause {hp}) and its last report does not hold that pause yet: its agent writes it at its next run"
+                                 " (an agent deployed before fleet edition pause came does not, and still takes its line's editions: fleet deploy-agent"
+                                 f" once the hub reaches it); fleet edition resume {box['id']} lifts it")
+        else:
+            f("WARN", "edition", f"its editions are paused from the hub (pause {hp}, kept on the hub): the hub moves it no further until fleet edition"
+                                 f" resume {box['id']}")
+        return
     p = pause_of(raw)
     if p:
         if p == "held":

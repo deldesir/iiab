@@ -551,7 +551,11 @@ def upgrade_edition(c: dict, res: dict) -> int:
         return 0
     hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
     asked = str(res.get("pause") or "")              # a pause the hub put on the box (fleet edition pause), by its ID
-    if re.fullmatch(r"[0-9a-f]{12}", asked) and asked != str(res.get("resume") or "") and not hold.exists():
+    standing = ""
+    if hold.exists():
+        standing = next((ln[3:] for ln in hold.read_text().splitlines() if ln.startswith("ID=")), "") or "held"   # no ID: a pause all the same
+    # written where no pause stands, or over one a person resumed already (it would be lifted in this run)
+    if re.fullmatch(r"[0-9a-f]{12}", asked) and asked != str(res.get("resume") or "") and (not standing or standing == str(res.get("resume") or "")):
         hold.parent.mkdir(parents=True, exist_ok=True)
         tmp = hold.with_name(hold.name + ".new")
         tmp.write_text(f"ID={asked}\nSINCE={dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}\nWHY=paused from the hub\n")

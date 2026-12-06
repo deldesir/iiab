@@ -107,7 +107,7 @@ def cmd_upgrade(a, inv):
                 print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")
                 continue
             eid = a.release if named_edition else edition_for(b, inv)
-            from .editions import own_patch, pause_of, paused
+            from .editions import own_patch, pause_named, paused
             from .state import latest_check
             last = latest_check(b["id"]) or {}
             if b["mode"] != "push" and not editions_stopped and (eid or last.get("iiab_edition")):
@@ -115,7 +115,7 @@ def cmd_upgrade(a, inv):
                 last = latest_check(b["id"]) or {}        # or cut short on site since its last check is moved as it stands
             if not eid:                               # its line has nothing published yet: its own edition's newest patch still reaches it (D-009)
                 eid = own_patch(b, last, "") or ""
-            trouble = (f"paused (pause {pause_of(last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
+            trouble = (f"paused (pause {pause_named(b, last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
                        "a move is under way on it" if last.get("edition_moving") == "running" else
                        f"a move stopped half way on it: {'on the box, MODE=rollback bash /root/edition-run.sh' if b['mode'] == 'push' else 'fleet rollback ' + b['id']}"
                        " finishes it" if last.get("edition_moving") else

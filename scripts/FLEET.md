@@ -679,10 +679,15 @@ the editions' rollout the same way, as does a paused one: a canary in worse trou
 never lets the boxes after it pass. `fleet-agent pause` pauses a box by hand, with its own ID.
 `fleet edition pause ID` pauses it from the hub, with an ID of its own: on a box the hub reaches it is
 written on the box under the release lock (refused while a move or an upgrade runs, which would end by
-removing it); for an offline box the inventory keeps it (`edition_pause`), the fleet site carries it,
-and the box's agent writes it on the box at its next run when no pause stands there. `fleet edition
-resume` lifts a pause from the hub by its ID, whether or not the agent wrote it yet; one lifted on the
-box alone (`fleet-agent resume`) is written again at the agent's next run, until the hub resumes it. A box
+removing it), over a pause a person resumed already (its move would lift it) but never over one that
+still holds; for an offline box the inventory keeps it (`edition_pause`), the hub moves the box no
+further (once it reaches it again too), the fleet site carries it, and the box's agent writes it on the
+box at its next run where no pause stands or the one that stands was resumed. The check says whether
+the box holds it yet: an agent deployed before `fleet edition pause` came does not read it, and still
+takes its line's editions until `fleet deploy-agent` replaces it while the hub reaches the box. `fleet
+edition resume` lifts the hub's pause first, by its ID, whether or not the box holds it yet; one lifted
+on the box alone (`fleet-agent resume`) is written again at the agent's next run, until the hub resumes
+it. A box
 that runs an edition newer than its line's head (it follows the long line from a newer current one)
 is still moved to its own edition's newest patch, and the check says when it lacks it. After a failed
 move, and after a resume, the hub reads the box again, so the pause a person resumes is the one the
