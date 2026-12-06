@@ -43,3 +43,15 @@
     mode: "0644"
   become: true
   notify: Reload systemd and clear the wait-online failed state
+
+# Recorded as IIAB's roles record themselves: a move to an edition runs a role on the boxes whose state file
+# names it, so a fix to hardening reaches every box that ran this role since it wrote the line (fleet check
+# names a box that applied it before, which runs it once by hand).
+- name: "Add 'hardening_installed: True' to {{ iiab_state_file }}"
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: '^hardening_installed'
+    line: 'hardening_installed: True'
+    create: true
+    mode: "0644"
+  become: true

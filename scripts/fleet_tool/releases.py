@@ -30,6 +30,8 @@ def read_manifest(rid: str) -> dict[str, str]:
 
 
 def manifest_apps(m: dict[str, str]) -> dict[str, str]:
+    if m.get("kind") == "edition":            # an edition of the distribution pins no bench app (fleet_tool/editions.py)
+        return {}
     return {k: v for k, v in m.items() if k not in ("release", "captured", "notes") and re.fullmatch(r"[0-9a-f]{40}", v or "")}
 
 
@@ -56,6 +58,8 @@ def heads_of(box: dict) -> dict[str, str]:
 
 def cmd_manifest(a, inv):
     RELEASES.mkdir(parents=True, exist_ok=True)
+    if a.action in ("capture", "set-current") and re.fullmatch(r"iiab-\d{4}\.\d{2}", a.id or ""):
+        sys.exit(f"fleet: {a.id} is an edition's name: editions are cut and published with fleet edition, not fleet manifest")
     if a.action == "capture":
         if a.from_box:
             box = select_boxes(inv, [a.from_box], False)[0]
@@ -93,6 +97,9 @@ def cmd_manifest(a, inv):
         cur = inv.get("current_release") or ""
         for p in sorted(RELEASES.glob("*.manifest")):
             m = read_manifest(p.stem)
+            if m.get("kind") == "edition":
+                print(f"{p.stem:<18} {m.get('captured', '?'):<22} an edition of the distribution (fleet edition list)")
+                continue
             print(f"{p.stem:<18} {m.get('captured', '?'):<22} {len(manifest_apps(m))} apps{'  (current)' if p.stem == cur else ''}")
     elif a.action == "show":
         for k, v in read_manifest(a.id).items():

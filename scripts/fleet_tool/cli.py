@@ -3,7 +3,7 @@
 The inventory (/etc/iiab/fleet.yml) is the source of truth: one record per box with its
 role, owner, plan, status, canary rank, maintenance window, connectivity class and the
 catalog services it carries (scripts/fleet-catalog.yml). Nothing here edits it except
-`onboard`, `rename`, `suspend`, `resume`, `offboard` and `manifest set-current`.
+`onboard`, `rename`, `suspend`, `resume`, `offboard`, `manifest set-current` and `edition publish|promote|follow|resume`.
 Identity: every box has an id (box-NNN, given once at onboarding, never reused), an alias
 (short slug the people use; may change) and a host (the customer's domain). Commands
 accept id, alias or host; output shows "id alias".
@@ -14,7 +14,16 @@ accept id, alias or host; output shows "id alias".
                                           /var/lib/fleet/checks/<id>/ and the digest
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
+  fleet edition cut ID --from BOX [--until DATE] [--run ROLE..] [--reinstall ROLE..] [--leave ROLE..] | list | show ID
+               | resume BOX (lift the pause a way back left: its editions move again)
+               | patch ID --kind security --commit SHA [--run|--reinstall|--leave ROLE..] --note T | patch ID --kind content --from BOX --note T
+               | rehearse ID --on BOX [--for long] [--now] | publish ID | promote ID | follow BOX current|long
+                                          the distribution's dated editions for the boxes without a bench (D-035):
+                                          cut from a box, rehearsed over the edition before on a box of our own,
+                                          published to its line; a box follows the current or the long line
   fleet upgrade [ID...|--all] [--release ID] [--preflight] [--now] [--allow-discard ERE]
+                                          a box without a bench is moved to its line's edition (or the edition
+                                          --release names); a bench release leaves it where it is
   fleet suspend ID [--reason TEXT] | resume ID | export ID | offboard ID
   fleet dunning [--apply]                 boxes with overdue invoices in the fleet site; --apply
                                           suspends those past their grace (nightly when the
@@ -25,7 +34,8 @@ accept id, alias or host; output shows "id alias".
                                           from the pre-upgrade backup. --dry-run prints the
                                           plan and its stamp; a restore is carried out only
                                           with --confirm and that stamp. It refuses when unsure.
-                                          --release goes to a manifest with the code alone
+                                          --release goes to a manifest with the code alone; a box without a bench
+                                          returns its checkout to where its last move started (or to an edition)
   fleet push                              mirror inventory, catalog, checks, releases
   fleet agent-token ID                    the stanza for /etc/iiab/fleet-agent.conf on an
                                           offline (push-mode) box
@@ -68,6 +78,7 @@ import argparse
 from .checks import cmd_check, cmd_digest, cmd_list, cmd_status, cmd_tailnet
 from .config import MUTATING, acquire_lock, load_inventory
 from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_hostname, cmd_vars
+from .editions import cmd_edition
 from .identity import cmd_onboard, cmd_rename
 from .lifecycle import cmd_dunning, cmd_export, cmd_offboard, cmd_resume, cmd_suspend
 from .apps import cmd_apps
@@ -86,7 +97,8 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "agent-token": cmd_agent_token, "deploy-agent": cmd_deploy_agent,
             "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
-            "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys, "apps": cmd_apps}
+            "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys, "apps": cmd_apps,
+            "edition": cmd_edition}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -133,9 +145,33 @@ def build_parser() -> argparse.ArgumentParser:
     c = ps.add_parser("daycode", help="the emergency code of a box for one day, to read over the phone (on the box: fleet-agent lease --unlock CODE)"); c.add_argument("id")
     c.add_argument("--date", help="the day the code is for (default: today in the box's time zone)")
     c = ps.add_parser("deploy", help="install the agent, the public key, the box's day-code secret and the daily lease timer on a reachable box"); c.add_argument("id")
+    p = sub.add_parser("edition", help="the distribution's dated editions for the boxes without a bench: cut, rehearse, publish, patch, promote, follow")
+    ps = p.add_subparsers(dest="action", required=True, metavar="ACTION")
+    c = ps.add_parser("cut", help="record what a box without a bench runs as the edition of this month"); c.add_argument("id", help="iiab-YYYY.MM, this month")
+    c.add_argument("--from", dest="from_box", required=True, help="the box to read: a box without a bench the hub reaches")
+    c.add_argument("--until", help="the day it stops being patched (default: six months; a long edition is a current one promoted)")
+    c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="roles a box installs again when it moves to this edition (default: none)")
+    c.add_argument("--run", nargs="*", metavar="ROLE", help="roles run on every move to it, on the boxes that installed them (a stage never: a stage that changed is left) (default: none)")
+    c.add_argument("--leave", nargs="*", metavar="ROLE", help="roles that changed since the line's head and need no run on its boxes")
+    c.add_argument("--notes"); c.add_argument("--force", action="store_true", help="cut again an edition that is not published yet")
+    ps.add_parser("list", help="every edition, the heads of the two lines marked")
+    c = ps.add_parser("show", help="an edition's manifest"); c.add_argument("id")
+    c = ps.add_parser("patch", help="a security or content patch inside an edition, without renaming it"); c.add_argument("id")
+    c.add_argument("--kind", required=True, choices=["security", "content"]); c.add_argument("--commit", help="security: the fix's full commit on the edition's branch")
+    c.add_argument("--from", dest="from_box", help="content: the box whose content set is read again"); c.add_argument("--note", required=True)
+    c.add_argument("--run", nargs="*", metavar="ROLE", help="security: roles the patch changes, run on the move on the boxes that installed them")
+    c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="security: roles the patch changes, installed again on the move")
+    c.add_argument("--leave", nargs="*", metavar="ROLE", help="security: roles the patch changes that need no run")
+    c = ps.add_parser("rehearse", help="the edition installed over the one before on a box of our own: up, back, up again, checked"); c.add_argument("id")
+    c.add_argument("--on", required=True, help="a box without a bench, owner self, at the head of the line rehearsed for"); c.add_argument("--now", action="store_true")
+    c.add_argument("--for", dest="for_line", choices=["current", "long"], help="the line whose head it installs over (default: its own; long before a promotion)")
+    c = ps.add_parser("publish", help="make a rehearsed edition the head of its line, and write its notes"); c.add_argument("id")
+    c = ps.add_parser("promote", help="a current edition that has run a quarter becomes the long one, patched eighteen months"); c.add_argument("id")
+    c = ps.add_parser("follow", help="which line a box without a bench follows"); c.add_argument("id"); c.add_argument("line", choices=["current", "long"])
+    c = ps.add_parser("resume", help="lift the pause a rollback left on a box without a bench"); c.add_argument("id")
     p = sub.add_parser("upgrade", help="upgrade boxes in canary order, each followed and checked; stops at the first failure")
     p.add_argument("ids", nargs="*"); p.add_argument("--all", action="store_true")
-    p.add_argument("--release", help="a manifest to pin every app to (default: the current release)")
+    p.add_argument("--release", help="a manifest to pin every app to (default: the current release); an edition (iiab-YYYY.MM) for the boxes without a bench")
     p.add_argument("--preflight", action="store_true", help="only the checks bench-upgrade.sh runs before touching anything")
     p.add_argument("--now", action="store_true", help="outside the maintenance window, or a suspended box")
     p.add_argument("--allow-discard", metavar="ERE", help="apps whose local modifications may be discarded")

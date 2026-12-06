@@ -107,6 +107,8 @@ def cmd_apps(a, inv):
         values = dict(row["switches"])
     else:
         values = {k: False for k in row["switches"] if k.endswith("_enabled")} or {k: False for k in row["switches"]}
+    from .upgrade import refuse_while_moving
+    refuse_while_moving(box)                      # before any setting is written: a move between editions takes none
     rc, out = set_local_vars(box, values)
     if rc != 0:
         print(out)

@@ -6,7 +6,7 @@ import re
 import shlex
 import sys
 
-from .config import ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, data_of, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
+from .config import EDITION_REACH, EDITION_SCRIPT, ID_RE, PUSH_CONF, SCRIPTS, STATE, UPGRADE_SCRIPT, VARS_DIR, data_of, in_window, is_frappe, label, load_catalog, log_action, monitored_units, read_conf, require_targets, select_boxes, write_private
 from .site import agent_token_for, push, push_token_for
 from .transport import run_on, scp_to
 
@@ -33,7 +33,9 @@ def agent_conf_text(box: dict) -> str:
             f"KUMA_PUSH_URL={kuma}\nPLATFORM={box.get('platform', 'frappe')}\nSITE={box['site']}\nBENCH={box['bench']}\n"
             f"UNITS={' '.join(monitored_units(box, catalog))}\nDATA={' '.join(data)}\nDBS={' '.join(dbs)}\n"
             f"MAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
-            f"FREEZE_WINDOWS={freeze_windows_text(box)}\n")
+            f"FREEZE_WINDOWS={freeze_windows_text(box)}\n"
+            # a box without a bench the hub cannot reach takes its editions by its agent; one the hub reaches is moved by the hub only
+            f"EDITION_BY_AGENT={'1' if box['mode'] == 'push' and not is_frappe(box) else ''}\n")
 
 
 def cmd_agent_token(a, inv):
@@ -49,15 +51,22 @@ def cmd_deploy_agent(a, inv):
     write_private(tmp, agent_conf_text(box))
     scp_to(box, SCRIPTS / "fleet-agent", "/usr/local/sbin/fleet-agent")
     scp_to(box, SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")
-    if is_frappe(box):
-        scp_to(box, UPGRADE_SCRIPT, "/root/bench-upgrade.sh")
+    # the box's own way to its release: the bench's upgrade, or the distribution's edition (D-035)
+    # a box without a bench: the scripts under a new name, renamed in place below, so a run that is
+    # reading /root/edition-run.sh keeps its own copy (bash reads a script as it goes)
+    scp_to(box, UPGRADE_SCRIPT if is_frappe(box) else EDITION_SCRIPT, "/root/bench-upgrade.sh" if is_frappe(box) else "/root/edition-run.sh.new")
+    if not is_frappe(box):
+        scp_to(box, EDITION_REACH, "/root/edition-reach.py.new")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if is_frappe(box)
-                                                           else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))
+    # every box has the upgrade timer: a shop takes its release by its agent; a box without a bench asks the fleet
+    # site each night, which answers that the hub moves it while the hub reaches it, and its next step once offline
+    wanted = ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") + \
+        (() if is_frappe(box) else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))
     for u in wanted:
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if is_frappe(box) else " fleet-agent-backup.timer")
-    rc, out = run_on(box, f"systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
+    timers = "fleet-agent.timer fleet-agent-upgrade.timer" + ("" if is_frappe(box) else " fleet-agent-backup.timer")
+    swap = "" if is_frappe(box) else "mv -f /root/edition-run.sh.new /root/edition-run.sh && mv -f /root/edition-reach.py.new /root/edition-reach.py && "
+    rc, out = run_on(box, f"{swap}systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
     log_action(f"deploy-agent {box['id']} rc={rc}")
