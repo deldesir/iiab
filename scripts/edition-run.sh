@@ -75,7 +75,8 @@ installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_S
 # A role that writes no installed line in its own files (hardening: applied whole, safe to run again) cannot
 # be told carried or not from the state file. The hub names such a role only on purpose (fleet edition cut
 # and patch --every), and it runs on every box a move reaches.
-records_itself() { git grep -q -e "iiab_state_file" "$1" -- "roles/$2/" 2>/dev/null; }   # IIAB's roles write their line there
+# IIAB's roles write their line to the state file, by its variable (iiab_state_file) or its path (iiab_state.yml)
+records_itself() { git grep -q -e "iiab_state_file" -e "iiab_state\.yml" "$1" -- "roles/$2/" 2>/dev/null; }
 carried() { installed "$1" && return 0; git cat-file -e "$TARGET:roles/$1/tasks" 2>/dev/null && ! records_itself "$TARGET" "$1"; }
 # every role of the checkout this box never installed, held back for a stage's run: a stage includes each
 # role whose X_install its settings say True, and installs those not installed. X_enabled goes with it:
@@ -227,7 +228,7 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     rr=$RUNROLE copy=""
     if [ -n "$extra" ] && ! grep -q RUNROLE_EXTRA_VARS "$RUNROLE" 2>/dev/null </dev/null; then
       # a commit from before runrole read RUNROLE_EXTRA_VARS (a way back to one, mostly): its runrole, given the line
-      copy=$(runrole_copy); [ -n "$copy" ] && rr=$copy
+      copy=$(runrole_copy); [ -n "$copy" ] && rr="bash $copy"   # read by bash: a temporary directory may be mounted noexec
       # and when no copy can be made, the stage fails rather than install what the box never had
       if [ -z "$copy" ] && [ -n "$(would_install "$r" "$extra")" ]; then
         echo "-- stage $r would install $(would_install "$r" "$extra"), which this box never installed, and this commit's runrole cannot hold that back: not run"

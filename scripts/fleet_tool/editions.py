@@ -221,8 +221,9 @@ def writes_no_installed_line(role: str, commit: str) -> bool:
         return False
     if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{role}/tasks"])[0] != 0:
         return False
-    # IIAB's roles write their installed line to the state file, {{ iiab_state_file }}: a role that never names it records nothing
-    return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "iiab_state_file", commit, "--", f"roles/{role}/"])[0] == 1
+    # IIAB's roles write their installed line to the state file, by its variable (iiab_state_file) or its path (iiab_state.yml):
+    # a role that names neither records nothing
+    return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "iiab_state_file", "-e", r"iiab_state\.yml", commit, "--", f"roles/{role}/"])[0] == 1
 
 
 def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str,
@@ -243,7 +244,14 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
 
 
 def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) -> None:
-    """Stop when a role named now writes no installed line and is not named so on purpose (--every)."""
+    """Stop when a role named now writes no installed line and is not named so on purpose (--every). The roles are
+    read at `until` in the hub's checkout, fetched first; a commit it still does not hold stops the command."""
+    if not [r for r in named if r not in every | left]:
+        return
+    run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
+               "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
+    if not re.fullmatch(r"[0-9a-f]{40}", until or "") or run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}^{{commit}}"])[0] != 0:
+        sys.exit(f"fleet: {(until or '?')[:10]} cannot be read in the hub's checkout ({IIAB_CHECKOUT}), so the roles named cannot be judged: fetch it, then try again")
     blind = [r for r in named if r not in every | left and writes_no_installed_line(r, until)]
     if blind:
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if len(blind) == 1 else ''} no installed line, so a box cannot tell whether it carries "

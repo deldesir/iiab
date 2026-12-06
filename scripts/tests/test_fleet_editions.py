@@ -1263,3 +1263,16 @@ def test_the_lines_first_edition_names_a_role_that_never_writes_to_the_state_fil
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
     assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--every", "hardening"]) == 0
     assert releases.read_manifest(THIS)["run"] == "hardening"
+
+
+def test_a_cut_whose_commit_the_hub_cannot_read_after_fetching_stops_before_judging_its_roles(scratch, fake, bench_less, monkeypatch):
+    _catalog_with_rows(scratch)
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    seen = []
+    def run_local(argv):
+        seen.append(argv[3] if len(argv) > 3 else "")
+        return (128, "", "") if argv[3:5] == ["cat-file", "-e"] and argv[-1].endswith("^{commit}") else (0, "", "")
+    monkeypatch.setattr(fake, "run_local", run_local)
+    with pytest.raises(SystemExit, match="cannot be read in the hub's checkout"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
+    assert "fetch" in seen                                                       # fetched first

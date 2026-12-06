@@ -509,7 +509,7 @@ file moved between two roles reaches both, and a file name git would quote is re
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
 or left on purpose (`--leave`); a stage is run, never installed again. A role that never writes to the
 state file in its own files (`hardening`: applied whole, safe to run again; IIAB's roles record
-themselves through `iiab_state_file`) cannot be told carried or not
+themselves in it, by `iiab_state_file` or by its path, `iiab_state.yml`) cannot be told carried or not
 from a box's state file, so a box runs it wherever a move reaches it: `cut` and `patch` name such a
 role only with `--every` (one every box of the line carries) or leave it. A change outside the roles (a
 script, a playbook) is printed for the record; the edition names the stage role that applies it, or
@@ -544,7 +544,8 @@ every role whose `X_install` the box's settings say True and installs those not 
 writes its own number as the install's `STAGE` in `/etc/iiab/iiab.env`: it runs with every role the
 box never installed held back (`X_install: False` with `X_enabled: False`, which 0-init's check
 requires, handed to `runrole` in `RUNROLE_EXTRA_VARS`; at a commit whose `runrole` does not read it
-yet, a copy of that `runrole` given the one line runs the stage, and a stage that would install a role
+yet, a copy of that `runrole` given the one line runs the stage (read by `bash`, so a temporary
+directory mounted noexec does not stop it), and a stage that would install a role
 of its own fails when no copy can be made), and
 `STAGE` is put back as it was when the move started (a named role this move does not
 reach, or the box never installed, is said and not run, so a move installs nothing new and installs

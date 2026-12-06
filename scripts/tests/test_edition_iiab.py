@@ -82,9 +82,26 @@ def test_a_stage_holding_back_a_role_its_settings_enable_passes_iiabs_own_checks
     assert lab.run("rollback")[1].startswith("EDITION-ROLLBACK-OK")
 
 
-def test_an_older_commits_runrole_is_given_the_line_that_holds_roles_back(lab):
+def _noexec_dir():
+    """A directory on a filesystem mounted noexec, as a box's /tmp may be (here /run), or None."""
+    import os
+    import subprocess
+    opts = subprocess.run(["findmnt", "-no", "OPTIONS", "/run"], capture_output=True, text=True).stdout
+    if "noexec" not in opts.split(",") or not os.access("/run", os.W_OK):
+        return None
+    d = Path("/run") / f"edition-test-{os.getpid()}"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+@pytest.mark.parametrize("noexec", [False, True], ids=["tmp", "noexec-tmp"])
+def test_an_older_commits_runrole_is_given_the_line_that_holds_roles_back(lab, noexec):
     """A way back to a commit whose runrole does not read RUNROLE_EXTRA_VARS: the stage runs through a copy of that
-    runrole given the line, with bluetooth (never installed here) held back. The stage's own when: decides the rest."""
+    runrole given the line, with bluetooth (never installed here) held back; the copy is read by bash, so a temporary
+    directory mounted noexec does not stop it. The stage's own when: decides the rest."""
+    tmp = _noexec_dir() if noexec else None
+    if noexec and tmp is None:
+        pytest.skip("no writable noexec filesystem here")
     stage4 = ("- name: BLUETOOTH\n  include_role:\n    name: bluetooth\n  when: bluetooth_install and rpi_model != \"none\"\n"
               "- name: USB_LIB\n  include_role:\n    name: usb_lib\n  when: usb_lib_install\n")
     old_rr = ('#!/bin/bash\nARGS="--extra-vars {\\"skip_role_on_error\\":False,"\n'
@@ -110,7 +127,9 @@ def test_an_older_commits_runrole_is_given_the_line_that_holds_roles_back(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="4-server-options"), RUNROLE="./runrole")
     assert rc == 0 and verdict.startswith("EDITION-OK"), log
     lab.ran()
-    rc, verdict, log = lab.run("rollback", RUNROLE="./runrole")
+    rc, verdict, log = lab.run("rollback", RUNROLE="./runrole", **({"TMPDIR": str(tmp)} if tmp else {}))
+    if tmp:
+        shutil.rmtree(tmp, ignore_errors=True)
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK"), log
     stage_run = next(c for c in lab.ran() if c.startswith("4-server-options"))
     assert stage_run.split()[1] == ca[:7] and '"bluetooth_install":False,"bluetooth_enabled":False,' in stage_run, stage_run
@@ -149,3 +168,16 @@ def test_a_promotion_whose_stamp_cannot_be_written_is_not_called_done(lab):
     Path(str(lab.stamp) + ".new").mkdir()                                       # as a full disk refuses the file
     rc, verdict, log = lab.run("upgrade", lab.manifest(line="long", until="2028-06-30"))
     assert rc == 1 and "could not be recorded" in verdict and lab.stamped()["LINE"] == "current", log
+
+
+def test_a_role_that_writes_to_the_state_file_by_its_path_is_run_only_where_installed(lab):
+    """social-code writes its installed line to /etc/iiab/iiab_state.yml by path, not by iiab_state_file: it records
+    itself all the same, so a box that never installed it does not run it (runrole would install it)."""
+    text = "- name: Record\n  lineinfile:\n    path: /etc/iiab/iiab_state.yml\n    line: 'social_code_installed: True'\n"
+    ca = lab.commit({"roles/social-code/tasks/install.yml": text}, "social-code")
+    cb = lab.commit({"roles/social-code/tasks/install.yml": text + "# bumped\n"}, "the edition changes social-code")
+    _git(lab.box, "fetch", "-q", "origin")
+    _git(lab.box, "reset", "-q", "--hard", ca)
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="social-code kiwix kolibri nginx"))
+    assert rc == 0 and verdict.startswith("EDITION-OK") and not any(c.startswith("social-code") for c in lab.ran()), log
+    assert "role social-code, named by iiab-2026.12, is not installed here: not run" in log
