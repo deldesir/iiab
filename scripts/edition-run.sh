@@ -89,6 +89,28 @@ held_back() {
   done
   printf '%s' "$out"
 }
+# the roles a stage includes (include_role or import_role, by name), read from its tasks at the checkout's commit
+stage_includes() {
+  find "roles/$1/tasks" -name '*.yml' -exec cat {} + 2>/dev/null </dev/null | awk '
+    /(include_role|import_role):[[:space:]]*$/ { want = 1; next }
+    /(include_role|import_role):[[:space:]]*name=/ { sub(/.*name=/, ""); sub(/[[:space:]].*/, ""); print; next }
+    want && /^[[:space:]]+name:[[:space:]]*[a-z0-9_-]+[[:space:]]*$/ { sub(/^[[:space:]]+name:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; want = 0; next }
+    /^[[:space:]]*-[[:space:]]/ { want = 0 }'
+}
+# would_install <stage> <held back>: of the roles the stage includes, those held back that it would install (X_install
+# True in the box's settings, read as runrole reads them: local_vars.yml, then the checkout's default_vars.yml)
+would_install() {
+  local n v out=""
+  for n in $(stage_includes "$1"); do
+    v=$(role_var "$n")
+    [[ "$2" == *"\"${v}_install\":False,"* ]] || continue
+    if grep -q "^${v}_install:[[:space:]]*[Tt]rue\b" "$LOCAL_VARS" 2>/dev/null </dev/null \
+       || { grep -q "^${v}_install:[[:space:]]*[Tt]rue\b" vars/default_vars.yml 2>/dev/null </dev/null && ! grep -q "^${v}_install:[[:space:]]*[Ff]alse\b" "$LOCAL_VARS" 2>/dev/null </dev/null; }; then
+      out+="$n "
+    fi
+  done
+  printf '%s' "${out% }"
+}
 # the install's STAGE (iiab.env): a stage's run writes its own number there, which would send the next
 # install back to the stages after it; put back as it was when the move started
 keep_stage() {
@@ -192,6 +214,13 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
   for r in "$@"; do
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
     extra=""; case "$r" in [0-9]-*) extra=$(held_back) ;; esac   # a stage installs nothing this box never installed
+    # a commit from before runrole took RUNROLE_EXTRA_VARS (a way back to one, mostly) cannot hold them back: the
+    # stage fails rather than install what the box never had
+    if [ -n "$extra" ] && ! grep -q RUNROLE_EXTRA_VARS "$RUNROLE" 2>/dev/null </dev/null && [ -n "$(would_install "$r" "$extra")" ]; then
+      echo "-- stage $r would install $(would_install "$r" "$extra"), which this box never installed, and this commit's runrole cannot hold that back: not run"
+      keep_services || true
+      FAILED_ROLE="stage $r (it would install $(would_install "$r" "$extra"))"; return 1
+    fi
     # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
     # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)
     [ -n "$flag" ] && ! has_state "$r" && flag="" && echo "   ($r has no line in the state file: a plain run installs it again)"

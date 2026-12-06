@@ -886,3 +886,15 @@ def test_a_move_whose_record_cannot_be_written_ends_as_one_stopped_half_way(lab)
     assert not lab.stamped()                                                            # the stamp still says where it stood: nowhere
     rc, verdict, log = lab.run("rollback", HISTORY=history)
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
+
+
+def test_a_stage_whose_runrole_cannot_hold_a_role_back_fails_rather_than_install_it(lab):
+    """A commit from before runrole read RUNROLE_EXTRA_VARS: the stage would install nginx, which the box's
+    settings ask for and it never installed. It is not run; the move fails and returns, as for a failed role."""
+    (lab.etc / "local_vars.yml").write_text("nginx_install: True\nkiwix_install: True\nbluetooth_install: True\n")
+    stage = lab.commit({"roles/3-base-server/tasks/main.yml": "- name: NGINX\n  include_role:\n    name: nginx\n- name: KIWIX\n  include_role:\n"
+                                                             "    name: kiwix\n  when: kiwix_install\n",
+                        "roles/bluetooth/tasks/install.yml": "- lineinfile: bluetooth_installed: True\n"}, "the stage changed")   # another stage's role
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
+    assert rc == 1 and "stage 3-base-server (it would install nginx) failed" in verdict and "back at" in verdict, log
+    assert lab.head() == (lab.c0, "master") and not any(c.startswith("3-base-server") for c in lab.ran()), log
