@@ -831,22 +831,45 @@ def _start_practice_box(box: dict, power: dict) -> None:
     sys.exit(f"fleet: {label(box)} did not answer over ssh within 3 minutes of its VM starting: stopped again, nothing moved")
 
 
+def _say(line: str) -> None:
+    """A line of the cleanup, which must run whatever became of the terminal (a session that hung up)."""
+    try:
+        print(line, flush=True)
+    except OSError:
+        pass
+
+
 def _stop_practice_box(box: dict, power: dict) -> None:
-    from .vm import vm_of, vm_power, where
+    from .vm import OFF_STATES, vm_of, vm_power, vm_state, where
     stop = f"multipass stop {vm_of(box)} {where(box)}"
+    why = ""
     if RUN_IN_FLIGHT.get(box["id"]):
-        print(f"-- {label(box)} left running: an edition run ({RUN_IN_FLIGHT[box['id']]}) may still be going on it; {stop} once it ends")
+        why = f"an edition run ({RUN_IN_FLIGHT[box['id']]}) may still be going on it; {stop} once it ends"
+    elif power.get("keep_on"):
+        why = f"{power['keep_on']}; {stop} after that"
+    elif power.get("on_new") and not power.get("done"):
+        why = f"the rehearsal stopped with the box on the new edition, not where it found it; fleet rollback {box['id']} (or a new rehearsal), then {stop}"
+    if why:
+        state = vm_state(box)
+        _say(f"-- {label(box)}: its VM is {state.lower()} already ({why.split(';')[0]})" if state in OFF_STATES
+             else f"-- {label(box)} left running: {why}")
         return
-    if power.get("keep_on"):
-        print(f"-- {label(box)} left running: {power['keep_on']}; {stop} after that")
-        return
-    if power.get("on_new") and not power.get("done"):
-        print(f"-- {label(box)} left running: the rehearsal stopped with the box on the new edition, not where it found it;"
-              f" fleet rollback {box['id']} (or a new rehearsal), then {stop}")
-        return
-    print(f"-- stopping {label(box)} again, as the rehearsal found it")
-    if not vm_power(box, False):
-        print(f"   its VM {vm_of(box)} would not stop: {stop}")
+    stopped = vm_power(box, False)                # first: a terminal that hung up must not keep the VM on
+    _say(f"-- {label(box)}'s VM stopped again, as it was before the rehearsal" if stopped
+         else f"-- {label(box)}'s VM would not stop: {stop}")
+
+
+def _half_way(box: dict, inv: dict, catalog: dict) -> str:
+    """After an upgrade that failed: why the box must stay on (a move stopped half way on it, or it cannot be read), or ""."""
+    from .checks import check_box
+    from .state import write_check
+    r = check_box(box, inv, catalog)
+    write_check(r)
+    if r.get("unreachable"):
+        return "the box could not be read after its move failed"
+    if r.get("edition_moving"):
+        return f"a move between editions stopped half way on it, and fleet rollback {box['id']} needs it on"
+    return ""
 
 
 def _blocking(box: dict, r: dict) -> list[str]:
@@ -858,7 +881,7 @@ def _blocking(box: dict, r: dict) -> list[str]:
         return []
     if box.get("vm"):
         return [x["message"] for x in r.get("findings") or [] if x.get("level") == "CRIT"
-                and not (x.get("code") == "lease" and x.get("message", "").startswith("lease expired"))]
+                and not (x.get("code") == "lease" and re.match(r"lease (?:expired|past its grace)", x.get("message", "")))]
     return list(r.get("problems") or []) or ["CRIT"]
 
 
@@ -913,7 +936,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
     def checked(step: str) -> str | None:
         r = check_box(box, inv, catalog)
         write_check(r)
-        print(f"   check after {step}: {r['status']}" + (f" ({'; '.join(r['problems'])})" if r["problems"] else ""))
+        print(f"   check after {step}: " + ("the box does not answer" if r.get("unreachable") else r["status"])
+              + (f" ({'; '.join(r['problems'])})" if r["problems"] and not r.get("unreachable") else ""))
         return f"CRIT after {step}" if _blocking(box, r) else None
 
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
@@ -929,6 +953,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
                 power["on_new"] = True
         else:
             why = "upgrade failed"
+            if power is not None and box.get("vm") and (half := _half_way(box, inv, catalog)):
+                power["keep_on"] = half
     why = why or checked("the upgrade")
     if not why:
         after = _data_listing(box, catalog)
@@ -957,6 +983,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             why = checked("the second upgrade")
         else:
             why = "the second upgrade failed"
+            if power is not None and box.get("vm") and (half := _half_way(box, inv, catalog)):
+                power["keep_on"] = half
     back = True
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")

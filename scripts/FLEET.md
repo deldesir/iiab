@@ -634,8 +634,10 @@ minutes for the box to answer over ssh and up to two more for it to stop reading
 renews its lease when the fleet renews leases by itself, and stops the VM again when it ends,
 rehearsal passed, failed, refused, interrupted or terminated (a hang-up that `nohup` ignores stays
 ignored); it leaves the VM running when an edition run may still be going on the box (a start whose
-answer was lost counts as one), when the box is not back where the rehearsal found it, or when the
-rehearsal stopped with the box on the new edition, and says so. A box that stops answering during the
+answer was lost counts as one), when the box is not back where the rehearsal found it, when an
+upgrade failed and the box then reads a move stopped half way (or cannot be read), or when the
+rehearsal stopped with the box on the new edition, and says so; the VM is stopped first and said
+after, so a terminal that hung up does not keep it on. A box that stops answering during the
 rehearsal fails it, whatever its VM reads. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
 host that cannot be asked, is refused with the advice to start the VM there first. A practice box holds
 a rehearsal's data, so no backup is owed (the check says so instead of judging a backup's age), and an
@@ -643,8 +645,10 @@ expired lease never holds its rehearsal back: leases, their renewal (`fleet leas
 night's) and the digest pass over it unless it is named, and its rehearsal renews it while it is on. While the
 VM is off, the check says so instead of calling the box unreachable; when its host cannot be asked
 either, the check warns that whether it runs is not known (a VM that runs and does not answer is
-unreachable as any box). The monitors leave it out (the seed prunes what it had), `fleet reboot --all`
-passes over it, and a rollout skips it: only a rehearsal moves it. `fleet onboard --vm` refuses a
+unreachable as any box). The monitors leave it out but for its nightly check's own (which reads OK while
+it is off; the seed prunes the rest), `fleet reboot --all` passes over it, and a rollout skips it unless
+it is named (`fleet upgrade ID` moves it while it is on, onto its line's newest patch before its next
+rehearsal, which starts from there). `fleet onboard --vm` refuses a
 record that is not a box of our own without a bench before writing anything. It carries every
 role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
 named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it

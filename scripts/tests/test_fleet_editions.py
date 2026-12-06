@@ -1801,8 +1801,8 @@ def test_a_practice_box_off_between_rehearsals_is_said_by_the_check_and_left_by_
     assert planned_monitors(box, config.load_catalog(), inv) == []
     _edition(scratch, published=True)
     _head(scratch, current=THIS)
-    assert cli.main(["upgrade", "box-004", "--now"]) == 0
-    assert "skipped (a practice box: fleet edition rehearse moves it)" in capsys.readouterr().out
+    assert cli.main(["upgrade", "box-004", "--now"]) == 1                                  # named: tried, and it does not answer
+    assert "unreachable" in capsys.readouterr().out
     assert not [c for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]]
 
 
@@ -1820,7 +1820,7 @@ def test_a_rehearsal_starts_a_practice_box_that_is_off_and_stops_it_again(scratc
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
     assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 0
     out = capsys.readouterr().out
-    assert "REHEARSAL-OK" in out and "-- starting box-004 school" in out and "-- stopping box-004 school again" in out
+    assert "REHEARSAL-OK" in out and "-- starting box-004 school" in out and "box-004 school's VM stopped again" in out
     assert [a[1] for a in seen if a[0] == "multipass" and a[1] in ("start", "stop")] == ["start", "stop"] and now["state"] == "Stopped"
     seen.clear()
     run["targets="] = _probe_with(iiab_commit=C1)                                          # at the edition already: refused after the start

@@ -334,6 +334,9 @@ def cmd_lease(a, inv):
             sys.exit("fleet: name the box(es), or --all for every lease inside its notice or beyond")
         lines = ([renew(b, inv, a.days, a.anyway)[0] for b in select_boxes(inv, a.ids, False)] if a.ids
                  else renew_due(inv, None, a.days, a.anyway) or ["nothing due: every lease is valid (fleet lease status)"])
+        practice = [b["id"] for b in inv["boxes"] if b.get("vm")] if not a.ids else []
+        if practice:                              # said, so a passed-over lease is never read as a valid one
+            lines.append(f"passed over: {', '.join(practice)} (a practice box: its rehearsal renews it while it is on, or name it)")
         print("\n".join(lines))
         return 1 if any("NOT renewed" in line for line in lines) else 0
     box = select_boxes(inv, [a.id], False)[0]
