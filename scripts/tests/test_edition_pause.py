@@ -139,3 +139,45 @@ def test_resuming_the_hubs_pause_keeps_the_word_for_the_boxs_own(scratch, fake, 
     agent.upgrade(AGENT_C)
     assert len(ran) == 1, (f"every pause was resumed, yet the box took nothing: the site's word is now {site_row['edition_resume']},"
                            " the word for 111111111111 was replaced")
+
+
+def test_a_hub_pause_over_a_hand_pause_holds_after_the_hand_pause_is_lifted(scratch, tmp_path, monkeypatch, capsys):
+    rng = random.Random(7)                        # noqa: S311 (a test's fixed sequence, not a secret)
+    fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch)
+    b = fleet.boxes[0]
+    fleet.publish(rng, "kiwix")
+    _hub("check", "--all", "--no-push")
+    assert _hub("upgrade", b.id, "--now") == 0 and (b.stamped() or {}).get("EDITION")
+    fleet.publish(rng, "kolibri")
+    hold = Path(str(b.stamp) + ".hold")
+    hold.write_text("ID=0123456789ab\nSINCE=2026-12-06T00:00:00Z\nWHY=paused by hand\n")      # fleet-agent pause, on site
+    capsys.readouterr()
+    assert _hub("edition", "pause", b.id) == 0                                                 # the hub's operator holds the box
+    said = capsys.readouterr().out
+    kept = _box(b.id).get("edition_pause")
+    hold.unlink()                                                                              # fleet-agent resume, on site
+    at = fleet.position(b)
+    _hub("upgrade", b.id, "--now")
+    assert fleet.position(b) == at, (f"fleet edition pause said {said.strip()!r} (rc 0), kept edition_pause={kept!r}; after a resume on the box,"
+                                     f" fleet upgrade moved {b.id} from {at[1]} to {fleet.position(b)[1]}")
+
+
+# P1, the way-back form: a way back's pause stands; the hub's operator pauses (rc 0, "paused already"); another
+#     person resumes the way back's pause once its fault is mended; fleet upgrade moves the box.
+def test_a_hub_pause_over_a_way_back_pause_holds_after_the_way_backs_resume(scratch, tmp_path, monkeypatch, capsys):
+    rng = random.Random(7)                        # noqa: S311 (a test's fixed sequence, not a secret)
+    fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch)
+    b = fleet.boxes[0]
+    fleet.publish(rng, "kiwix")
+    _hub("check", "--all", "--no-push")
+    assert _hub("upgrade", b.id, "--now") == 0
+    fleet.publish(rng, "kolibri")
+    assert _hub("upgrade", b.id, "--now") == 0
+    assert _hub("rollback", b.id, "--now") == 0 and b.pause()                                 # a way back: its own pause
+    assert _hub("edition", "pause", b.id) == 0                                                 # a person holds the box
+    kept = _box(b.id).get("edition_pause")
+    assert _hub("edition", "resume", b.id) == 0                                                # another resumes the way back's
+    at = fleet.position(b)
+    _hub("upgrade", b.id, "--now")
+    assert fleet.position(b) == at, (f"edition_pause={kept!r} after fleet edition pause; one resume (of the way back's pause) and fleet upgrade"
+                                     f" moved {b.id} from {at[1]} to {fleet.position(b)[1]}")

@@ -530,9 +530,14 @@ UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._:-]*\.(service|socket|timer)")   
 def units_off(a) -> list[str]:
     """--off: the units an edition's (or a patch's) roles turn off, which a move that ends leaves off."""
     off = list(dict.fromkeys(getattr(a, "off", None) or []))
-    bad = [u for u in off if not UNIT_RE.fullmatch(u)]
+    bad = [u for u in off if not UNIT_RE.fullmatch(u) and not re.fullmatch(r"[a-z0-9_]+_enabled", u)]
     if bad:
-        sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer), not {', '.join(bad)}")
+        sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer) and the iiab.ini switches that go with them"
+                 f" (X_enabled), not {', '.join(bad)}")
+    units = [u for u in off if UNIT_RE.fullmatch(u)]
+    if units and not [u for u in off if u.endswith("_enabled")]:
+        print("   note for the edition: a role that turns its unit off usually writes its X_enabled switch False in iiab.ini;"
+              " name that switch with the unit, or a move puts it back True")
     return off
 
 
@@ -1060,8 +1065,14 @@ def pause(a, inv):
         if "locked=yes" in (out or ""):
             sys.exit(f"fleet: a move or an upgrade is running on {label(box)}: nothing was changed; pause it once it ends")
         found = re.search(r"already=(\S*)", out or "")
-        if rc == 0 and found:
-            print(f"{label(box)} is paused already (pause {found.group(1) or 'without an ID'}): fleet edition resume {box['id']} lifts it")
+        if rc == 0 and found:                     # a pause of the box's own stands: the hub's is kept on the hub, and holds once that one is lifted
+            box["edition_pause"] = pid
+            save_inventory(inv)
+            log_action(f"edition pause {box['id']} pause={pid} (behind the box's own {found.group(1) or 'pause without an ID'})")
+            from .site import push
+            push(inv, quiet=True)
+            print(f"{label(box)} holds a pause of its own ({found.group(1) or 'without an ID'}); the hub's pause ({pid}) is kept on the hub and"
+                  f" holds the box once that one is lifted, until fleet edition resume {box['id']} lifts it too")
             return 0
         if rc != 0 or "written=yes" not in (out or ""):
             sys.exit(f"fleet: {label(box)}'s pause could not be written (rc={rc}): {(out or '')[-200:]}")

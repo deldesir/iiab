@@ -882,4 +882,4 @@ def test_the_long_lines_jump_leaves_off_the_units_of_its_own_list(lab):
 
 def test_an_off_list_naming_something_that_is_not_a_unit_is_refused(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest(extra="off=--now\n"))
-    assert rc == 1 and "not a unit's name" in verdict and lab.head()[0] == lab.c0, log
+    assert rc == 1 and "neither a unit's name" in verdict and lab.head()[0] == lab.c0, log
