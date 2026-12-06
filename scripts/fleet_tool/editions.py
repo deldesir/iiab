@@ -1020,8 +1020,14 @@ def pause(a, inv):
         if "locked=yes" in (out or ""):
             sys.exit(f"fleet: a move or an upgrade is running on {label(box)}: nothing was changed; pause it once it ends")
         found = re.search(r"already=(\S*)", out or "")
-        if rc == 0 and found:
-            print(f"{label(box)} is paused already (pause {found.group(1) or 'without an ID'}): fleet edition resume {box['id']} lifts it")
+        if rc == 0 and found:                     # a pause of the box's own stands: the hub's is kept on the hub, and holds once that one is lifted
+            box["edition_pause"] = pid
+            save_inventory(inv)
+            log_action(f"edition pause {box['id']} pause={pid} (behind the box's own {found.group(1) or 'pause without an ID'})")
+            from .site import push
+            push(inv, quiet=True)
+            print(f"{label(box)} holds a pause of its own ({found.group(1) or 'without an ID'}); the hub's pause ({pid}) is kept on the hub and"
+                  f" holds the box once that one is lifted, until fleet edition resume {box['id']} lifts it too")
             return 0
         if rc != 0 or "written=yes" not in (out or ""):
             sys.exit(f"fleet: {label(box)}'s pause could not be written (rc={rc}): {(out or '')[-200:]}")
