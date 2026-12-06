@@ -1337,28 +1337,26 @@ def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatc
     assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes
 
 
-def test_a_patch_after_which_a_role_marked_plus_records_itself_runs_it_plainly(scratch, fake, bench_less, monkeypatch, capsys):
-    """hardening was marked + at the cut; the patch makes it write its installed line: marked, it would be installed on
-    every box, so from the patch's commit on it runs where installed, and the patch says so."""
+def test_a_fix_to_a_role_marked_plus_keeps_it_marked_though_it_records_itself_now(scratch, fake, bench_less, monkeypatch):
+    """hardening was marked + at the cut (every box carries it); the security patch fixes it and makes it write its
+    installed line, which no box has yet. Named --run, it stays marked: plain, the fix would run nowhere."""
     _edition(scratch, extra="run=+hardening kiwix\n")
-    _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening now records itself
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--run", "hardening"]) == 0
+    _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening records itself now
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening"]) == 0
     run = releases.read_manifest(THIS)["run"].split()
-    assert "hardening" in run and "+hardening" not in run, run
+    assert "+hardening" in run and "hardening" not in run, run
+    _edition(scratch, extra="run=+hardening kiwix\n")                                  # --every is allowed for it too
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--every", "hardening"]) == 0
 
 
-def test_a_role_marked_plus_left_by_a_newer_edition_is_settled_at_the_commit_a_box_moves_to(scratch, fake, bench_less, monkeypatch):
-    """An older edition marks banner +; the newest leaves it, and at its commit banner records itself: the copy a box
-    further back is sent runs banner plainly. A role marked + the commit no longer carries is dropped."""
-    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra=f"published={TODAY} current\nprevious=none\nrun=+banner +gone kiwix\n")
+def test_the_copy_for_a_box_further_back_keeps_an_older_mark_as_the_steps_would(scratch, fake, bench_less, monkeypatch):
+    """2026.06 marks banner +; the newest edition leaves it, and banner records itself at its commit: moved step by step,
+    a box runs banner at 2026.06's step, so the copy for the whole path keeps banner marked."""
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra=f"published={TODAY} current\nprevious=none\nrun=+banner kiwix\n")
     _edition(scratch, commit=C2, extra=f"published={TODAY} current\nprevious=iiab-2026.06\nrun=kolibri\nleft=banner\n")
-    def run_local(argv):
-        if argv[3:5] == ["cat-file", "-e"] and argv[-1].endswith(":roles/gone/tasks"):
-            return 128, "", ""
-        return 0, "", ""                                                             # banner names the state file now
-    monkeypatch.setattr(fake, "run_local", run_local)
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))                  # banner names the state file now
     _, run, again, left = editions.path_lists(THIS, "")
-    assert "banner" in run and "+banner" not in run and not [r for r in run if "gone" in r], run
+    assert "+banner" in run and "banner" not in run, run
 
 
 def test_promote_writes_the_long_jump_its_rehearsal_proved(scratch, fake, bench_less, monkeypatch):

@@ -279,7 +279,8 @@ def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) 
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if one else ''} no installed line, so no box records {'it' if one else 'them'} and a plain"
                  f" --run would run {'it' if one else 'them'} nowhere: --every ROLE runs such a role on every box the edition moves (one every box"
                  " of the line carries, as hardening), --leave ROLE leaves it")
-    recording = [r for r in marked if not writes_no_installed_line(r, until)]
+    before = marked_before()
+    recording = [r for r in marked if r not in before and not writes_no_installed_line(r, until)]
     if recording:
         sys.exit(f"fleet: {', '.join(recording)} record{'s' if len(recording) == 1 else ''} itself in the state file: --run ROLE runs it on the"
                  " boxes that installed it; --every would install it on every box the edition moves")
@@ -304,32 +305,15 @@ def merged(lists: list[tuple[list[str], list[str]]]) -> tuple[list[str], list[st
     return [f"+{b}" if every[b] else b for b in order_run], [b for b in order_again if not every[b]]
 
 
-_FETCHED: set = set()
-
-
-def settle(run: list[str], commit: str, say: bool = False) -> list[str]:
-    """run= as a box at `commit` must read it: a role marked + that records itself in the state file there runs plainly
-    (marked, it would be installed on every box the move reaches), and one that commit does not carry is dropped. Read
-    in the hub's checkout, fetched first; a commit it cannot read stops the command."""
-    if not any(n.startswith("+") for n in run):
-        return run
-    if IIAB_CHECKOUT not in _FETCHED:
-        run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
-                   "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
-        _FETCHED.add(IIAB_CHECKOUT)
-    if not re.fullmatch(r"[0-9a-f]{40}", commit or "") or run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}^{{commit}}"])[0] != 0:
-        sys.exit(f"fleet: {(commit or '?')[:10]} cannot be read in the hub's checkout ({IIAB_CHECKOUT}), so the roles marked + cannot be settled: fetch it")
-    out = []
-    for n in run:
-        r = n[1:] if n.startswith("+") else n
-        if n.startswith("+") and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{r}/tasks"])[0] != 0:
-            say and print(f"  {r}, marked +, is not in {commit[:10]}: dropped")
-            continue
-        if n.startswith("+") and not writes_no_installed_line(r, commit):
-            say and print(f"  {r} records itself at {commit[:10]}: run where installed from here on, no longer on every box")
-            n = r
-        if n not in out:
-            out.append(n)
+def marked_before() -> set[str]:
+    """The roles some edition marks + (in run= or run.long): every box of the line carries them. Such a role stays
+    marked when a later cut or patch names it, though it may record itself by then: plain, it would run only where
+    its installed line already stands, which no box has yet."""
+    out: set[str] = set()
+    for f in RELEASES.glob("iiab-*.manifest"):
+        m = maybe_edition(f.stem)
+        for key in ("run", "run.long"):
+            out |= {r[1:] for r in (m.get(key) or "").split() if r.startswith("+")}
     return out
 
 
@@ -354,7 +338,7 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], li
     if cur != (have or "none"):
         return None
     run, again = merged(lists)
-    return path, settle(run, edition_target(maybe_edition(eid))), again, list(dict.fromkeys(left))
+    return path, run, again, list(dict.fromkeys(left))
 
 
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
@@ -366,7 +350,7 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
             lists.append(((e.get("run") or "").split(), (e.get("reinstall") or "").split()))
             left += (e.get("left") or "").split()
     run, again = merged(lists)
-    return [], settle(run, edition_target(maybe_edition(eid))), again, list(dict.fromkeys(left))
+    return [], run, again, list(dict.fromkeys(left))
 
 
 def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
@@ -415,7 +399,6 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     path, run, again, left = found
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
         run, again = merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)])
-        run = settle(run, edition_target(m))
         left = list(dict.fromkeys((hm.get("left") or "").split() + left))
     if not have:
         if not commit:
@@ -554,6 +537,8 @@ def cut(a, inv):
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
     every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles that write no installed line, run on every box it moves
+    kept = marked_before()                                               # marked + before: every box carries it, it stays marked
+    every += [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r in kept and r not in every]
     plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
     run_also = plain_run + [f"+{r}" for r in every]                       # in run=, marked +
     left = set(getattr(a, "leave", None) or [])
@@ -664,6 +649,8 @@ def patch(a, inv):
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
         every = list(dict.fromkeys(getattr(a, "every", None) or []))
+        kept = marked_before()                                           # marked + before: every box carries it, it stays marked
+        every += [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r in kept and r not in every]
         plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
         add_run = plain_run + [f"+{r}" for r in every]
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
@@ -679,14 +666,13 @@ def patch(a, inv):
                             fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
         new_run, new_again = merged([((m.get("run") or "").split(), (m.get("reinstall") or "").split()), (add_run, add_again)])
-        new_run = settle(new_run, a.commit, say=True)     # a role marked + that records itself at the patch's commit: run plainly
         if new_run != (m.get("run") or "").split() or new_again != (m.get("reinstall") or "").split():
             values["run"], values["reinstall"] = " ".join(new_run), " ".join(new_again)
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
             long_run, long_again = merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()), (add_run, add_again)])
-            values["run.long"], values["reinstall.long"] = " ".join(settle(long_run, a.commit)), " ".join(long_again)
+            values["run.long"], values["reinstall.long"] = " ".join(long_run), " ".join(long_again)
             if left:
                 values["left.long"] = " ".join(sorted(set((m.get("left.long") or "").split()) | left))
         if values:
