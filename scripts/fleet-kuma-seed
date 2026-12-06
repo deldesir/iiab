@@ -320,6 +320,8 @@ def main() -> int:
     for b in sorted(inv["boxes"], key=lambda b: (b.get("canary_rank", 99), b["id"])):
         if wanted and b["id"] not in wanted:
             continue
+        if b.get("vm"):                          # a practice box is off between rehearsals: no monitor to page anyone
+            continue
         alias = b.get("alias") or b["id"]
         # what this box is owed, from the services it carries and the catalog's monitor marks
         # (offline boxes are never polled; their push monitor below carries them)

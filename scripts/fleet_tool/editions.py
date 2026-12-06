@@ -749,8 +749,6 @@ def rehearse(a, inv):
     checked, its data in place, back, checked, and up again. A failure puts the box back where the
     rehearsal found it. The result, with the commits it started from and proved, goes into the
     manifest, and publish and promote read it."""
-    from .checks import check_box
-    from .state import write_check
     m = read_edition(a.id)
     box = select_boxes(inv, [a.on], False)[0]
     if is_frappe(box) or box["mode"] == "push":
@@ -759,6 +757,48 @@ def rehearse(a, inv):
         sys.exit(f"fleet: a rehearsal moves a box up, back and up again: on a box of the fleet's own (owner: self), never on {label(box)}")
     if not (a.now or in_window(box)):
         sys.exit(f"fleet: {label(box)} is outside its maintenance window {box.get('maintenance_window')} ({box.get('timezone')}); use --now")
+    started = _start_practice_box(box)
+    try:
+        return _rehearse(a, inv, m, box)
+    finally:
+        if started:
+            _stop_practice_box(box)
+
+
+def _start_practice_box(box: dict) -> bool:
+    """A practice box kept in a VM on the hub, started for its rehearsal when it is off: True when this run started it."""
+    if not box.get("vm"):
+        return False
+    from .vm import OFF_STATES, vm_host, vm_of, vm_power, vm_state, where
+    state = vm_state(box)
+    if state == "Running":
+        return False
+    if not state and vm_host(box):
+        sys.exit(f"fleet: {label(box)}'s VM host {vm_host(box)} could not be asked over ssh: start {vm_of(box)} on its host first, then rehearse")
+    if state not in OFF_STATES:
+        sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} is {state or 'in a state the hub cannot read'}: nothing was started")
+    print(f"-- starting {label(box)} (its VM {vm_of(box)} {where(box)})")
+    if not vm_power(box, True):
+        sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} would not start: nothing moved")
+    for _ in range(36):                           # up to 3 minutes for it to answer over ssh
+        rc, _ = run_on(box, "true", timeout=20)
+        if rc == 0:
+            return True
+        time.sleep(5)
+    vm_power(box, False)
+    sys.exit(f"fleet: {label(box)} did not answer over ssh within 3 minutes of its VM starting: stopped again, nothing moved")
+
+
+def _stop_practice_box(box: dict) -> None:
+    from .vm import vm_of, vm_power, where
+    print(f"-- stopping {label(box)} again, as the rehearsal found it")
+    if not vm_power(box, False):
+        print(f"   its VM {vm_of(box)} would not stop: multipass stop {vm_of(box)} {where(box)}")
+
+
+def _rehearse(a, inv, m: dict, box: dict) -> int:
+    from .checks import check_box
+    from .state import write_check
     line = a.for_line or m.get("line", "current")
     if line not in LINES:
         sys.exit(f"fleet: --for is one of {', '.join(LINES)}")

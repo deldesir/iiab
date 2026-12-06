@@ -620,6 +620,22 @@ offline box rolls back on site: `MODE=rollback bash /root/edition-run.sh`. The p
 where it is: an edition installs over the one before, not under it, and the agent's nightly copy is
 the way back for the data.
 
+The box that rehearses is the fleet's practice box: a box of its own without a bench, kept as a
+multipass VM and stopped between rehearsals (`fleet onboard … --owner self --platform iiab --vm NAME`;
+`vm: NAME` in its record for a VM on the hub). The VM can live on another machine the hub reaches
+over ssh (`--vm-host [user@]HOST`; `vm: {name: NAME, host: HOST}`): a Windows host with nothing of
+the distribution on it does, given the OpenSSH server with the hub's key, multipass, and the VM itself
+on the tailnet (multipass hides it behind the host's NAT otherwise). The hub runs the same multipass
+commands there. `rehearse` starts the VM when it is off, waits for the box to answer over ssh, and
+stops it again when it ends, rehearsal passed, failed or refused; when the VM's host cannot be asked,
+it refuses and says to start the VM on its host first. While the VM is off, the check says so instead
+of calling the box unreachable; when its host cannot be asked either, the check warns that whether it
+runs is not known (a VM that runs and does not answer is unreachable as any box). The monitors leave
+it out, and a rollout skips it: only a rehearsal moves it. It carries every
+role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
+named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
+is on (`multipass start NAME`, then `fleet deploy-agent`, `fleet runrole`).
+
 `fleet edition rehearse` is the compatibility rule proved rather than asserted: on a box of the
 fleet's own (`owner: self`) at the head of the line rehearsed for as its boxes run it, its newest
 patch included, its checkout where its stamp says (one moved by hand since is refused) (or, for the

@@ -111,6 +111,9 @@ def collect_pull(box: dict, catalog: dict) -> dict:
     if "uptime_s=" not in out:
         raw["unreachable"] = True
         raw["unreachable_why"] = ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:160]
+        if box.get("vm"):
+            from .vm import vm_state
+            raw["vm_state"] = vm_state(box)
         return raw
     raw.update(parse_probe(out, units))
     if is_frappe(box):
@@ -177,8 +180,16 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     mine = owner_keys_held(box, raw, inv)
     if mine is not None:
         res["owner_keys"] = mine                     # names only, for the console
-    if raw.get("unreachable"):
-        f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh"))
+    from .vm import vm_host, vm_of, where
+    if raw.get("unreachable") and box.get("vm") and raw.get("vm_state") in ("Stopped", "Suspended"):
+        f("INFO", "practice", f"a practice box, off between rehearsals (its VM {vm_of(box)} is {raw['vm_state'].lower()} {where(box)}):"
+                              " fleet edition rehearse starts it")
+    elif raw.get("unreachable") and box.get("vm") and vm_host(box) and not raw.get("vm_state"):
+        f("WARN", "practice", f"a practice box that does not answer, and its VM's host {vm_host(box)} could not be asked either (asleep, off,"
+                              " or out of reach): whether its VM runs is not known; start it on its host before a rehearsal")
+    elif raw.get("unreachable"):
+        f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh")
+          + (f" (its VM {vm_of(box)} {where(box)} is {raw.get('vm_state') or 'in a state the hub cannot read'})" if box.get("vm") else ""))
     if raw.get("bench_unreadable"):
         f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
     if box["mode"] == "push" and raw.get("checked_at") and not raw.get("platform") and not is_frappe(box):

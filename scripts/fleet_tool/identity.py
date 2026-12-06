@@ -68,6 +68,8 @@ def cmd_onboard(a, inv):
         box["timezone"] = a.timezone
     if a.window:
         box["maintenance_window"] = a.window
+    if getattr(a, "vm", None):
+        box["vm"] = {"name": a.vm, "host": a.vm_host} if getattr(a, "vm_host", None) else a.vm
     inv["boxes"].append(box)
     save_inventory(inv)
     inv = load_inventory()

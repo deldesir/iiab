@@ -106,6 +106,9 @@ def cmd_upgrade(a, inv):
             if a.release and not named_edition:
                 print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")
                 continue
+            if b.get("vm"):
+                print(f"== {b['id']}: skipped (a practice box: fleet edition rehearse moves it); the rollout goes on without it")
+                continue
             eid = a.release if named_edition else edition_for(b, inv)
             from .editions import own_patch, pause_named, paused
             from .state import latest_check

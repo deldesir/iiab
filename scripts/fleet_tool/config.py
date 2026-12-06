@@ -140,6 +140,12 @@ def load_inventory() -> dict:
         reach.setdefault("http", f"https://{b['host']}" if b["connectivity"] == "public" else f"http://{reach['ssh']}")
         b["reach"] = reach
         b["mode"] = "push" if b["connectivity"] == "offline" else "pull"
+        if b.get("vm"):                         # a practice box in a VM (on the hub, or a host it reaches), stopped between rehearsals
+            from .vm import valid
+            if (why := valid(b["vm"])):
+                sys.exit(f"fleet: {b['id']}: {why}")
+            if b["platform"] == "frappe" or b.get("owner") != "self" or b["mode"] == "push":
+                sys.exit(f"fleet: {b['id']}: only a box of our own without a bench, reached by the hub, is kept in a VM (vm:)")
     return inv
 
 
