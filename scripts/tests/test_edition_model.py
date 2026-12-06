@@ -15,8 +15,9 @@ rules a fleet must keep:
       is moved
   R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
       person resumed it on the box
-  R9  a move that ends runs every role the box carries that changed on the way (one that writes no
-      installed line, as hardening, and the stage, included), at the commit it moved to
+  R9  a move that ends runs every role the box carries that changed on the way (hardening, which writes
+      no installed line and which the editions mark to run on every box, included), at the commit it
+      moved to; a stage is never run
   R10 a run never installs a role the box never installed, and never changes the install's STAGE
   R11 after a rollout, every box the hub moves that had no fault planted and stood before any box in
       trouble is on its target: its line's head, or its own edition's newest patch when its line has
@@ -76,15 +77,13 @@ FLEET_OPS = Path(os.environ["FLEET_OPS_CHECKOUT"]) if os.environ.get("FLEET_OPS_
 SEEDS = [int(s) for s in os.environ.get("EDITION_MODEL_SEEDS", "1,2").split(",") if s.strip()]
 MARKERS = tuple(editions.MARKERS.split("|"))
 HEX12 = re.compile(r"[0-9a-f]{12}")
-# The box's runrole is its checkout's own, as on a real box (RUNROLE=./runrole): committed with the fork, the
-# install's commit carries one that does not read RUNROLE_EXTRA_VARS yet, the editions one that does (@PASS@).
+# The box's runrole is its checkout's own, as on a real box (RUNROLE=./runrole), committed with the fork.
 # What it does, as IIAB's does: 0-init's check before every role (no X_install False with X_enabled True,
 # the settings then the extra vars); a stage records its number as the install's STAGE and includes every
 # role its list names whose X_install is True, installing those not installed.
 RUNROLE = r"""#!/bin/bash
 flag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }
 ARGS="--extra-vars {\"skip_role_on_error\":False,"
-@PASS@
 echo "$flag$1 $(git rev-parse --short HEAD)" >> "$SIM_CALLS"
 for v in $(sed -n 's/^\([a-z0-9_]*\)_enabled: True$/\1/p' "$LOCAL_VARS"); do
   inst=False; grep -q "^${v}_install: True" "$LOCAL_VARS" && inst=True
@@ -110,12 +109,18 @@ case "$1" in [0-9]-*)
   done ;;
 esac
 """
-PASS_LINE = next(ln for ln in (Path(__file__).resolve().parents[2] / "runrole").read_text().splitlines() if "RUNROLE_EXTRA_VARS" in ln and ln.startswith("[["))
 SIM_OFF = OFF_LINES.replace("@UNITS@", "$SIM_UNITS").replace("@ETC@", "$SIM_ETC")
 
 
-def runrole_text(reads_extra: bool) -> str:
-    return RUNROLE.replace("@PASS@", PASS_LINE if reads_extra else "") + SIM_OFF + "exit 0\n"
+def runrole_text() -> str:
+    return RUNROLE + SIM_OFF + "exit 0\n"
+
+
+def edition_lists(changed: list[str]) -> tuple[list[str], list[str]]:
+    """The editor's word on the roles that changed: hardening marked to run on every box (it writes no installed
+    line, and every box carries it), a stage left (a move never runs one), the others run where installed."""
+    run = [f"+{r}" if r == "hardening" else r for r in changed if not re.match(r"\d-", r)]
+    return run, [r for r in changed if re.match(r"\d-", r)]
 
 
 RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
@@ -218,7 +223,7 @@ class SimBox:
     def carries(self) -> set[str]:
         """What the box truly carries: the roles it installed, hardening (on every box, writing no installed
         line), and the install's stages."""
-        return self.installed_roles() | {"hardening", STAGE}
+        return self.installed_roles() | {"hardening"}
 
     def probe(self) -> str:
         s, h = self.stamped() or {}, self.pause()
@@ -367,7 +372,7 @@ class Fleet:
         subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
         _git(self.seed, "remote", "add", "origin", str(self.origin))
-        self.c0 = commit_files(self.seed, {"runrole": runrole_text(False), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", "social-code", STAGE)},
+        self.c0 = commit_files(self.seed, {"runrole": runrole_text(), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", "social-code", STAGE)},
                                       "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
         # the content set the editions carry: one file no box holds any version of, larger than any disk
         # (not part of a box's library: never weighed), and a newer version of one every box holds
@@ -549,7 +554,7 @@ class Fleet:
                                     "social-code", "social-code kiwix"])
         files = {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}
         if self.tick == 1:
-            files["runrole"] = runrole_text(True)
+            files["runrole"] = runrole_text() + "# the fork's runrole moves on\n"
         return commit_files(self.seed, files, f"c{self.tick}")
 
     def head(self) -> str:
@@ -561,10 +566,10 @@ class Fleet:
         commit = self._new_commit(rng, roles)
         self.month += 1
         eid = f"iiab-2027.{self.month:02d}" if self.month <= 12 else f"iiab-2028.{self.month - 12:02d}"
-        run = editions.changed_roles(since, commit) or []
+        run, left = edition_lists(editions.changed_roles(since, commit) or [])
         (config.RELEASES / f"{eid}.manifest").write_text(
             f"release={eid}\nkind=edition\nline=current\ncaptured={dt.date.today()}T00:00:00Z\ncut_from=box-101\ncommit={commit}\nbase=8.3\n"
-            f"os=ubuntu-2404\nuntil={dt.date.today() + dt.timedelta(days=200)}\nreinstall=\nrun={' '.join(run)}\nleft=\n"
+            f"os=ubuntu-2404\nuntil={dt.date.today() + dt.timedelta(days=200)}\nreinstall=\nrun={' '.join(run)}\nleft={' '.join(left)}\n"
             f"previous={prev or 'none'}\npublished={dt.date.today()} current\n{self.content}")
         inv = config.load_inventory()
         inv.setdefault("editions", {})["current"] = eid
@@ -583,8 +588,11 @@ class Fleet:
         n = len(editions.patches(m)) + 1
         p = config.RELEASES / f"{eid}.manifest"
         text = p.read_text()
-        run = list(dict.fromkeys((m.get("run") or "").split() + reached))
-        text = re.sub(r"^run=.*$", f"run={' '.join(run)}", text, flags=re.M) + f"patch.{n}={commit} {dt.date.today()} security a fix\n"
+        add_run, add_left = edition_lists(reached)
+        run = list(dict.fromkeys((m.get("run") or "").split() + add_run))
+        left = list(dict.fromkeys((m.get("left") or "").split() + add_left))
+        text = re.sub(r"^run=.*$", f"run={' '.join(run)}", text, flags=re.M)
+        text = re.sub(r"^left=.*$", f"left={' '.join(left)}", text, flags=re.M) + f"patch.{n}={commit} {dt.date.today()} security a fix\n"
         p.write_text(text)
         self.allowed.add(commit)
         return f"patch {eid} #{n} at {commit[:7]} reached={reached}"
