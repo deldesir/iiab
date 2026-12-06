@@ -28,7 +28,7 @@ def _box(bid):
 #    pause over it, and the resume of that pause, leave the box held until the hub's pause is lifted.
 # ---------------------------------------------------------------------------------------------------
 def test_a_hub_pause_holds_through_a_way_back_and_its_resume(scratch, tmp_path, monkeypatch, capsys):
-    rng = random.Random(7)
+    rng = random.Random(7)                        # noqa: S311 (a test's fixed sequence, not a secret)
     fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch)
     b = fleet.boxes[0]
     fleet.publish(rng, "kiwix")
@@ -55,7 +55,7 @@ def test_a_hub_pause_holds_through_a_way_back_and_its_resume(scratch, tmp_path, 
 # ---------------------------------------------------------------------------------------------------
 @pytest.mark.skipif(FLEET_OPS is None, reason="needs FLEET_OPS_CHECKOUT (the fleet site app)")
 def test_a_hub_pause_lifted_on_an_offline_box_is_written_again(scratch, tmp_path, monkeypatch, capsys):
-    rng = random.Random(3)
+    rng = random.Random(3)                        # noqa: S311 (a test's fixed sequence, not a secret)
     fleet = Fleet(tmp_path / "fleet", scratch, monkeypatch, offline=True)
     b = fleet.offline
     fleet.publish(rng, "kiwix")
