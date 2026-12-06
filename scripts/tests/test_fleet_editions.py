@@ -419,7 +419,7 @@ def test_a_role_that_writes_no_installed_line_is_named_only_on_purpose(scratch, 
     with pytest.raises(SystemExit, match="hardening writes no installed line"):
         cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening", "kiwix"])
     assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "kiwix", "--every", "hardening"]) == 0
-    assert set(releases.read_manifest(THIS)["run"].split()) >= {"kiwix", "hardening"}
+    assert set(releases.read_manifest(THIS)["run"].split()) >= {"kiwix", "+hardening"}               # marked: run on every box
 
 
 def test_a_patch_lands_inside_the_edition(scratch, fake, bench_less, capsys, monkeypatch):
@@ -672,11 +672,12 @@ def test_the_hub_reads_a_change_with_the_boxs_own_reading(scratch, fake, bench_l
     assert editions.changed_roles(C1, C2) is None
 
 
-def test_a_stage_is_never_installed_again(scratch, fake, bench_less, monkeypatch):
+def test_a_stage_is_never_named_to_run(scratch, fake, bench_less, monkeypatch):
     _catalog_with_rows(scratch)
     fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
-    with pytest.raises(SystemExit, match="a stage is run, never installed again"):
-        cli.main(["edition", "cut", THIS, "--from", "box-004", "--reinstall", "2-common"])
+    for how in ("--reinstall", "--run", "--every"):
+        with pytest.raises(SystemExit, match="a move never runs a stage"):
+            cli.main(["edition", "cut", THIS, "--from", "box-004", how, "2-common"])
 
 
 def test_the_long_lines_jump_is_recorded_with_its_lists_at_the_promotion(scratch, fake, bench_less):
@@ -1262,7 +1263,7 @@ def test_the_lines_first_edition_names_a_role_that_never_writes_to_the_state_fil
     with pytest.raises(SystemExit, match="hardening writes no installed line"):
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
     assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--every", "hardening"]) == 0
-    assert releases.read_manifest(THIS)["run"] == "hardening"
+    assert releases.read_manifest(THIS)["run"] == "+hardening"
 
 
 def test_a_cut_whose_commit_the_hub_cannot_read_after_fetching_stops_before_judging_its_roles(scratch, fake, bench_less, monkeypatch):
@@ -1276,3 +1277,35 @@ def test_a_cut_whose_commit_the_hub_cannot_read_after_fetching_stops_before_judg
     with pytest.raises(SystemExit, match="cannot be read in the hub's checkout"):
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
     assert "fetch" in seen                                                       # fetched first
+
+
+def _records_nothing(fake, monkeypatch, roles, reach="", contains=False):
+    """The hub's checkout answers: the named `roles` write no installed line; edition-reach.py answers `reach`."""
+    def run_local(argv):
+        if "--contains" in argv:
+            return 0, "  origin/edition/x\n", ""
+        if "edition-reach.py" in " ".join(argv):
+            return 0, reach, ""
+        if argv[3:5] == ["grep", "-q"]:
+            return (1, "", "") if argv[-1].strip("/").split("/")[-1] in roles else (0, "", "")
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", run_local)
+
+
+def test_a_patch_after_which_a_role_named_plainly_records_nothing_is_refused(scratch, fake, bench_less, monkeypatch):
+    """social-code was named plainly at the cut; the patch moves its record out of its own files: run plainly it would
+    run nowhere, so the patch stops until it is marked --every or left."""
+    _edition(scratch, extra="run=social-code\n")
+    _records_nothing(fake, monkeypatch, {"social-code"}, reach="social-code\n")
+    with pytest.raises(SystemExit, match="social-code writes no installed line"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "a fix"])
+
+
+def test_a_cut_naming_plainly_a_role_that_records_nothing_is_refused_though_it_did_not_change(scratch, fake, bench_less, monkeypatch):
+    _catalog_with_rows(scratch)
+    _edition(scratch, eid="iiab-2026.09", commit=C2, extra=f"published={TODAY} current\n")
+    _head(scratch, current="iiab-2026.09")
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    _records_nothing(fake, monkeypatch, {"uv"}, reach="kiwix\n")
+    with pytest.raises(SystemExit, match="uv writes no installed line"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "kiwix", "uv"])

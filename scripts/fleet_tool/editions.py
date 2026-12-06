@@ -226,37 +226,52 @@ def writes_no_installed_line(role: str, commit: str) -> bool:
     return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "iiab_state_file", "-e", r"iiab_state\.yml", commit, "--", f"roles/{role}/"])[0] == 1
 
 
+def bare(names) -> set[str]:
+    """Role names as a box reads them: the + that marks a role run on every box taken off."""
+    return {n[1:] if n.startswith("+") else n for n in names}
+
+
 def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str,
                         fresh: set[str] = frozenset(), every: set[str] = frozenset(), until: str = "") -> None:
-    """A role that changed reaches a box only when the edition names it (run= or reinstall=): each one
-    is named, or left on purpose (--leave: a role no box of the line carries, a change that needs no
-    run), or the command stops. A role named now (`fresh`) that writes no installed line runs on every box a
-    move reaches, whatever it carries: it is named so only on purpose (--every), or the command stops."""
+    """A role that changed reaches a box only when the edition names it: in run= (run where the box installed
+    it), marked + in run= (--every: run on every box the move reaches, for a role that writes no installed line,
+    as hardening) or in reinstall=. Each one is named, or left on purpose (--leave), or the command stops. A move
+    never runs a stage: one that changed is left, and said. A role named plainly that writes no installed line
+    would run nowhere: named now (`fresh`), or named before and changed here, it stops the command until it is
+    marked --every or left."""
     if changed is None:
         sys.exit(f"fleet: the roles that changed {what} cannot be read in the hub's checkout ({IIAB_CHECKOUT}): fetch it, then try again")
-    loose = [r for r in changed if r not in named | left]
+    stages = [r for r in changed if re.match(r"\d-", r)]
+    roles = [r for r in changed if r not in stages]
+    loose = [r for r in roles if r not in bare(named) | left]
     if loose:
-        sys.exit(f"fleet: the roles {', '.join(loose)} changed {what} and the edition names none of them: --run ROLE (run by name), --reinstall ROLE"
-                 " (installed again), or --leave ROLE (it needs no run on a box of this line); a role nobody names never reaches a box")
-    refuse_blind([r for r in changed if r in fresh], every, left, until)
-    if changed:
-        print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
+        sys.exit(f"fleet: the roles {', '.join(loose)} changed {what} and the edition names none of them: --run ROLE (run where installed),"
+                 " --every ROLE (run on every box, for a role that writes no installed line), --reinstall ROLE (installed again), or --leave ROLE"
+                 " (it needs no run on a box of this line); a role nobody names never reaches a box")
+    plain = {n for n in named if not n.startswith("+")}
+    refuse_blind(sorted((set(roles) & plain) | (set(fresh) - set(every))), every, left, until)
+    if roles:
+        print(f"  roles changed {what}: {', '.join(roles)}" + (f" (left on purpose: {', '.join(sorted(left & set(roles)))})" if left & set(roles) else ""))
+    if stages:
+        print(f"  stages changed {what}: {', '.join(stages)} (a move never runs a stage: left; the roles in it are named when they change)")
 
 
 def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) -> None:
-    """Stop when a role named now writes no installed line and is not named so on purpose (--every). The roles are
-    read at `until` in the hub's checkout, fetched first; a commit it still does not hold stops the command."""
-    if not [r for r in named if r not in every | left]:
+    """Stop when a role named plainly writes no installed line: no box records it, so it would run nowhere. The
+    roles are read at `until` in the hub's checkout, fetched first; a commit it still does not hold stops the command."""
+    named = [r for r in named if r not in every | left and not re.match(r"\d-", r)]
+    if not named:
         return
     run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
                "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
     if not re.fullmatch(r"[0-9a-f]{40}", until or "") or run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}^{{commit}}"])[0] != 0:
         sys.exit(f"fleet: {(until or '?')[:10]} cannot be read in the hub's checkout ({IIAB_CHECKOUT}), so the roles named cannot be judged: fetch it, then try again")
-    blind = [r for r in named if r not in every | left and writes_no_installed_line(r, until)]
+    blind = [r for r in named if writes_no_installed_line(r, until)]
     if blind:
-        sys.exit(f"fleet: {', '.join(blind)} write{'s' if len(blind) == 1 else ''} no installed line, so a box cannot tell whether it carries "
-                 f"{'it' if len(blind) == 1 else 'them'}, and runs {'it' if len(blind) == 1 else 'them'} wherever a move reaches: --every ROLE"
-                 " names such a role on purpose (one every box of the line carries, as hardening), --leave ROLE leaves it")
+        one = len(blind) == 1
+        sys.exit(f"fleet: {', '.join(blind)} write{'s' if one else ''} no installed line, so no box records {'it' if one else 'them'} and a plain"
+                 f" --run would run {'it' if one else 'them'} nowhere: --every ROLE runs such a role on every box the edition moves (one every box"
+                 " of the line carries, as hardening), --leave ROLE leaves it")
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
@@ -347,7 +362,8 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         if not commit:
             return None, f"on no edition and its checkout's commit is not known yet (fleet check {box['id']})"
         changed = changed_roles(commit, edition_target(m))
-        loose = [r for r in (changed or []) if r not in set(run) | set(again) | set(left)] if changed is not None else ["(unreadable)"]
+        loose = ([r for r in changed if not re.match(r"\d-", r) and r not in bare(run) | set(again) | set(left)]
+                 if changed is not None else ["(unreadable)"])
         if loose:
             return None, f"its jump from {commit[:10]} reaches roles no edition on its path names ({', '.join(loose)}): it is installed again at the edition's tag"
     return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
@@ -479,12 +495,13 @@ def cut(a, inv):
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
     every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles that write no installed line, run on every box it moves
-    run_also = list(dict.fromkeys((getattr(a, "run", None) or []) + every))   # as given: the order the stages run in
+    plain_run = list(dict.fromkeys(getattr(a, "run", None) or []))
+    run_also = plain_run + [f"+{r}" for r in every if r not in plain_run]     # in run=, marked +
     left = set(getattr(a, "leave", None) or [])
-    if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*run_also, *left]):
+    if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *left]):
         sys.exit("fleet: --run, --every and --leave take role names")
-    if [r for r in reinstall if re.match(r"\d-", r)]:
-        sys.exit("fleet: a stage is run, never installed again: name it in --run")
+    if [r for r in reinstall + plain_run + every if re.match(r"\d-", r)]:
+        sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
     known = {row["role"] for row in rows.values()}
     if set(reinstall) - known:
         sys.exit(f"fleet: --reinstall names a role {label(box)} does not carry from the catalog: {', '.join(sorted(set(reinstall) - known))}")
@@ -502,9 +519,9 @@ def cut(a, inv):
     head = heads(inv).get(line) or ""
     if head:
         roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}",
-                            fresh=set(run_also) | set(reinstall), every=set(every), until=kv["commit"])
+                            fresh=set(plain_run) | set(reinstall), every=set(every), until=kv["commit"])
     else:                                         # the line's first edition: no change to read; the roles it names are judged all the same
-        refuse_blind(list(dict.fromkeys(run_also + reinstall)), set(every), left, kv["commit"])
+        refuse_blind(list(dict.fromkeys(plain_run + reinstall)), set(every), left, kv["commit"])
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"# fleet edition {eid} — cut {stamp} from {box['id']}",
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
@@ -586,16 +603,17 @@ def patch(a, inv):
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
         every = list(dict.fromkeys(getattr(a, "every", None) or []))
-        add_run = list(dict.fromkeys((getattr(a, "run", None) or []) + every))
+        plain_run = list(dict.fromkeys(getattr(a, "run", None) or []))
+        add_run = plain_run + [f"+{r}" for r in every if r not in plain_run]
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
-        if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*add_run, *add_again, *left]):
+        if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *add_again, *left]):
             sys.exit("fleet: --run, --every, --reinstall and --leave take role names")
-        if [r for r in add_again if re.match(r"\d-", r)]:
-            sys.exit("fleet: a stage is run, never installed again: name it in --run")
+        if [r for r in add_again + plain_run + every if re.match(r"\d-", r)]:
+            sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
         roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch",
-                            fresh=set(add_run) | set(add_again), every=set(every), until=a.commit)
+                            fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
         if add_run:
             values["run"] = " ".join(dict.fromkeys((m.get("run") or "").split() + add_run))

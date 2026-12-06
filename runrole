@@ -12,9 +12,6 @@ REINSTALL=false
 CWD=`pwd`
 #ARGS="--extra-vars {"
 ARGS="--extra-vars {\"skip_role_on_error\":False,"    # bash forces {...} to '{...}' for Ansible, SEE BOTTOM (IFS-like issue)
-# fork: a caller's own settings, as "key":value, pairs with no space (scripts/edition-run.sh holds a stage
-# back from installing the roles a box never installed: "nextcloud_install":False,)
-[[ "${RUNROLE_EXTRA_VARS:-}" =~ ^(\"[a-z0-9_]+\":(True|False),)*$ ]] && ARGS="$ARGS${RUNROLE_EXTRA_VARS:-}"
 INVENTORY=ansible_hosts
 PLAYBOOK=run-one-role.yml
 

@@ -325,17 +325,18 @@ def test_a_manifest_value_is_data_never_a_command(lab):
     assert rc == 1 and "not a role's name" in verdict and lab.head() == (lab.c1, "fleet-edition")
 
 
-def test_the_edition_names_the_roles_a_move_runs_the_stages_first(lab):
+def test_the_edition_names_the_roles_a_move_runs_and_a_stage_is_never_run(lab):
     c3 = lab.commit({"roles/2-common/tasks/packages.yml": "packages: 2\n"}, "c3")
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix 2-common nginx"))
     assert rc == 1 and "reaches kolibri, which iiab-2026.12 does not name" in verdict      # c2's default reaches kolibri: a list short of the move stops it
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix 2-common nginx kolibri"))
     assert rc == 0, log
-    assert lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"]   # nginx is not on this box: named, and not installed by the move
+    assert lab.ran() == [f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"]                        # nginx is not on this box; a stage is never run
+    assert "stage 2-common, named by iiab-2026.12: a move never runs a stage, not run" in log
     assert "role nginx, named by iiab-2026.12, is not installed here: not run" in log
     assert "reached kiwix kolibri nginx stage 2-common" in log
     rc, verdict, log = lab.run("rollback")
-    assert rc == 0 and lab.ran() == [f"2-common {lab.c0[:7]}", f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"], log
+    assert rc == 0 and lab.ran() == [f"kiwix {lab.c0[:7]}", f"kolibri {lab.c0[:7]}"], log
 
 
 def test_a_move_cut_short_at_its_last_lines_is_put_right_by_the_rollback(lab):
@@ -451,10 +452,6 @@ def test_the_way_back_returns_to_where_the_box_stood(lab):
     assert lab.head() == (lab.c2, "master") and lab.stamped()["COMMIT"] == lab.c1     # where it stood, with the stamp it had
 
 
-def test_a_stage_named_to_be_installed_again_is_run(lab):
-    c3 = lab.commit({"roles/2-common/tasks/main.yml": "x: 1\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix kolibri", reinstall="2-common"))
-    assert rc == 0 and lab.ran() == [f"2-common {c3[:7]}", f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"], log
 
 
 REACH = Path(__file__).resolve().parent.parent / "edition-reach.py"
@@ -519,12 +516,6 @@ def test_a_changed_stage_left_on_purpose_is_left(lab):
     assert rc == 0 and lab.ran() == [f"kiwix {c3[:7]}", f"kolibri {c3[:7]}"], log
 
 
-def test_a_named_stage_runs_only_when_its_move_reaches_it(lab):
-    assert lab.run("upgrade", lab.manifest(run="kiwix 2-common"))[0] == 0     # c0 -> c1: no stage changed, nothing outside the roles
-    assert lab.ran() == [f"kiwix {lab.c1[:7]}"]
-    c3 = lab.commit({"scripts/iiab-network": "#!/bin/sh\n"}, "c3")           # a script the stage installs
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=c3, run="kiwix kolibri 2-common", extra=f"patch.1={c3} 2026-12-20 security x\n"))
-    assert rc == 0 and lab.ran()[0] == f"2-common {c3[:7]}", log
 
 
 def test_a_mention_of_a_roles_name_is_not_an_include(lab):
@@ -605,24 +596,8 @@ def test_a_move_stopped_half_way_is_finished_with_the_services_it_found(lab):
 
 
 
-def test_a_named_stage_whose_own_directory_changed_runs_with_nothing_outside_the_roles(lab):
-    assert lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri"))[0] == 0
-    lab.ran()
-    c3 = lab.commit({"roles/3-base-server/tasks/main.yml": "stage: 2\n", "roles/4-server-options/tasks/main.yml": "stage: 1\n"}, "c3")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri 3-base-server 4-server-options",
-                                                       extra=f"patch.1={c3} 2026-12-20 security x\n", from_=None))
-    assert rc == 0 and lab.ran() == [f"3-base-server {c3[:7]}", f"4-server-options {c3[:7]}"], log      # both stages, nothing outside
 
 
-def test_a_change_confined_to_0_init_is_named_and_run(lab):
-    assert lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri"))[0] == 0
-    lab.ran()
-    c3 = lab.commit({"roles/0-init/tasks/main.yml": "init: 2\n"}, "c3")
-    patch = f"patch.1={c3} 2026-12-20 security x\n"
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri", extra=patch, from_=None))
-    assert rc == 1 and "reaches 0-init" in verdict                                           # not named: refused
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=lab.c2, run="kiwix kolibri 0-init", extra=patch, from_=None))
-    assert rc == 0 and lab.ran() == [f"0-init {c3[:7]}"], log
 
 
 def test_a_file_moved_between_roles_or_named_outside_ascii_reaches_its_roles(lab):
@@ -816,36 +791,14 @@ def _hardening_patch(lab):
     return fix
 
 
-def test_a_role_that_writes_no_installed_line_runs_wherever_a_move_reaches_it(lab):
+def test_a_role_marked_to_run_on_every_box_runs_where_its_state_file_says_nothing(lab):
     fix = _hardening_patch(lab)
-    m = lab.manifest(commit=lab.c0, run="hardening", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
+    m = lab.manifest(commit=lab.c0, run="+hardening", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
     rc, verdict, log = lab.run("upgrade", m)
     assert rc == 0 and verdict.startswith("EDITION-OK") and lab.stamped()["COMMIT"] == fix, log
     assert lab.ran() == [f"hardening {fix[:7]}"], log
 
 
-def test_a_role_that_writes_no_installed_line_reached_and_not_named_stops_the_move(lab):
-    fix = _hardening_patch(lab)
-    m = lab.manifest(commit=lab.c0, run="kiwix", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
-    rc, verdict, log = lab.run("upgrade", m)
-    assert rc == 1 and "reaches hardening" in verdict and "nothing was touched" in verdict, log
-    assert lab.head()[0] == lab.c0 and lab.ran() == []
-
-
-def test_a_stage_installs_nothing_the_box_never_installed_and_keeps_the_installs_stage(lab):
-    """A stage includes every role its settings ask for and installs those not installed, and writes its own
-    number as the install's STAGE: run with the roles this box never installed held back, STAGE put back."""
-    (lab.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\nSTAGE=9\n")
-    rr = lab.tmp / "runrole"
-    rr.write_text(rr.read_text().replace("exit 0\n", "") + 'echo "$1 extra=${RUNROLE_EXTRA_VARS:-}" >> "@EXTRA@"\n'
-                  'case "$1" in [0-9]-*) sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "@ENV@" ;; esac\nexit 0\n'
-                  .replace("@EXTRA@", str(lab.tmp / "extra")).replace("@ENV@", str(lab.etc / "iiab.env")))
-    stage = lab.commit({"roles/3-base-server/tasks/main.yml": "stage: 2\n"}, "the stage changed")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
-    assert rc == 0 and verdict.startswith("EDITION-OK"), log
-    said = dict(ln.split(" extra=") for ln in (lab.tmp / "extra").read_text().splitlines())
-    assert said["3-base-server"] == '"nginx_install":False,"nginx_enabled":False,' and said["kiwix"] == "" and said["kolibri"] == "", said   # nginx: never installed here
-    assert "STAGE=9\n" in (lab.etc / "iiab.env").read_text() and "STAGE in iiab.env, 9 when the move started, was set to 3" in log, log
 
 
 def test_a_rollback_keeps_on_a_unit_enabled_before_the_move_and_started_since(lab):
@@ -888,13 +841,10 @@ def test_a_move_whose_record_cannot_be_written_ends_as_one_stopped_half_way(lab)
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
 
 
-def test_a_stage_whose_runrole_cannot_hold_a_role_back_fails_rather_than_install_it(lab):
-    """A commit from before runrole read RUNROLE_EXTRA_VARS: the stage would install nginx, which the box's
-    settings ask for and it never installed. It is not run; the move fails and returns, as for a failed role."""
-    (lab.etc / "local_vars.yml").write_text("nginx_install: True\nkiwix_install: True\nbluetooth_install: True\n")
-    stage = lab.commit({"roles/3-base-server/tasks/main.yml": "- name: NGINX\n  include_role:\n    name: nginx\n- name: KIWIX\n  include_role:\n"
-                                                             "    name: kiwix\n  when: kiwix_install\n",
-                        "roles/bluetooth/tasks/install.yml": "- lineinfile:\n    path: '{{ iiab_state_file }}'\n    line: 'bluetooth_installed: True'\n"}, "the stage changed")   # another stage's role
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
-    assert rc == 1 and "stage 3-base-server (it would install nginx) failed" in verdict and "back at" in verdict, log
-    assert lab.head() == (lab.c0, "master") and not any(c.startswith("3-base-server") for c in lab.ran()), log
+def test_a_role_that_records_nothing_is_not_run_unless_marked(lab):
+    """hardening, named plainly (the hub never names it so): no state line says the box carries it, so it is not run."""
+    fix = _hardening_patch(lab)
+    m = lab.manifest(commit=lab.c0, run="hardening kiwix", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
+    rc, verdict, log = lab.run("upgrade", m)
+    assert rc == 0 and verdict.startswith("EDITION-OK") and lab.ran() == [], log
+    assert "role hardening, named by iiab-2026.12, is not installed here: not run" in log

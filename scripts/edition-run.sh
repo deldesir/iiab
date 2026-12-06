@@ -7,10 +7,9 @@
 #   MODE=preflight   every check that can refuse the move; nothing is changed
 #   MODE=upgrade     the box's checkout moved forward to the edition's commit (its newest patch,
 #                    when it has one), fast-forward only, and the roles the edition names run
-#                    (run=, and reinstall= installed again), of the roles this box carries (those it
-#                    installed, and those that write no installed line, as hardening); a stage runs
-#                    with the roles the box never installed held back, and the install's STAGE kept;
-#                    a role that fails returns the box to the commit it started from and runs them again
+#                    (run=, and reinstall= installed again), of the roles this box installed, and a
+#                    role marked + wherever the move reaches it; never a stage; a role that fails
+#                    returns the box to the commit it started from and runs them again
 #   MODE=rollback    the box returned through the moves it made, one at a time: the checkout back
 #                    to where the last move started and the roles that move ran run again (those it
 #                    installed again, installed again); the apps' data is not restored
@@ -72,70 +71,17 @@ target_of() {
 # runrole's own name for a role's lines in the state file (runrole: calibre-web -> calibreweb, the rest - -> _)
 role_var() { case "$1" in calibre-web) echo calibreweb ;; *) echo "${1//-/_}" ;; esac; }
 installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_STATE" 2>/dev/null; }
-# A role that writes no installed line in its own files (hardening: applied whole, safe to run again) cannot
-# be told carried or not from the state file. The hub names such a role only on purpose (fleet edition cut
-# and patch --every), and it runs on every box a move reaches.
-# IIAB's roles write their line to the state file, by its variable (iiab_state_file) or its path (iiab_state.yml)
-records_itself() { git grep -q -e "iiab_state_file" -e "iiab_state\.yml" "$1" -- "roles/$2/" 2>/dev/null; }
-carried() { installed "$1" && return 0; git cat-file -e "$TARGET:roles/$1/tasks" 2>/dev/null && ! records_itself "$TARGET" "$1"; }
-# every role of the checkout this box never installed, held back for a stage's run: a stage includes each
-# role whose X_install its settings say True, and installs those not installed. X_enabled goes with it:
-# 0-init, which runs before every role, refuses X_install False with X_enabled True
-held_back() {
-  local d v out=""
-  for d in $(git ls-tree --name-only HEAD roles/ 2>/dev/null </dev/null | sed 's#^roles/##'); do
-    [[ "$d" =~ ^[a-z][a-z0-9_-]*$ ]] || continue          # the stages (a digit first) and odd names left out
-    installed "$d" && continue
-    records_itself HEAD "$d" || continue                  # one that writes no installed line is no stage's to install
-    v=$(role_var "$d"); out+="\"${v}_install\":False,\"${v}_enabled\":False,"
-  done
-  printf '%s' "$out"
-}
-# at a commit whose runrole does not read RUNROLE_EXTRA_VARS yet: a copy of it given the one line that does, run
-# from the checkout as the original is (its path printed; nothing when no copy can be made, its lines unknown)
-runrole_copy() {
-  local t; t=$(mktemp "${TMPDIR:-/tmp}/runrole.XXXXXX") || return 0
-  printf '%s\n' '[[ "${RUNROLE_EXTRA_VARS:-}" =~ ^(\"[a-z0-9_]+\":(True|False),)*$ ]] && ARGS="$ARGS${RUNROLE_EXTRA_VARS:-}"' > "$t.line" \
-    && sed "/^ARGS=\"--extra-vars {/r $t.line" "$RUNROLE" > "$t" 2>/dev/null </dev/null && chmod 700 "$t" \
-    && grep -q RUNROLE_EXTRA_VARS "$t" && { rm -f "$t.line"; printf '%s' "$t"; return 0; }
-  rm -f "$t" "$t.line"
-}
-# the roles a stage includes (include_role or import_role, by name), read from its tasks at the checkout's commit
-stage_includes() {
-  find "roles/$1/tasks" -name '*.yml' -exec cat {} + 2>/dev/null </dev/null | awk '
-    /(include_role|import_role):[[:space:]]*$/ { want = 1; next }
-    /(include_role|import_role):[[:space:]]*name=/ { sub(/.*name=/, ""); sub(/[[:space:]].*/, ""); print; next }
-    want && /^[[:space:]]+name:[[:space:]]*[a-z0-9_-]+[[:space:]]*$/ { sub(/^[[:space:]]+name:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; want = 0; next }
-    /^[[:space:]]*-[[:space:]]/ { want = 0 }'
-}
-# would_install <stage> <held back>: of the roles the stage includes, those held back that it would install (X_install
-# True in the box's settings, read as runrole reads them: local_vars.yml, then the checkout's default_vars.yml)
-would_install() {
-  local n v out=""
-  for n in $(stage_includes "$1"); do
-    v=$(role_var "$n")
-    [[ "$2" == *"\"${v}_install\":False,"* ]] || continue
-    if grep -q "^${v}_install:[[:space:]]*[Tt]rue\b" "$LOCAL_VARS" 2>/dev/null </dev/null \
-       || { grep -q "^${v}_install:[[:space:]]*[Tt]rue\b" vars/default_vars.yml 2>/dev/null </dev/null && ! grep -q "^${v}_install:[[:space:]]*[Ff]alse\b" "$LOCAL_VARS" 2>/dev/null </dev/null; }; then
-      out+="$n "
-    fi
-  done
-  printf '%s' "${out% }"
-}
-# the install's STAGE (iiab.env): a stage's run writes its own number there, which would send the next
-# install back to the stages after it; put back as it was when the move started
-keep_stage() {
-  local now
-  [[ "${STAGE_ON:-}" =~ ^[0-9]+$ ]] || return 0
-  now=$(sval STAGE "$IIAB_ENV")
-  [ "$now" = "$STAGE_ON" ] && return 0
-  sed -i "s/^STAGE=.*/STAGE=$STAGE_ON/" "$IIAB_ENV" && echo "-- STAGE in $(basename "$IIAB_ENV"), $STAGE_ON when the move started, was set to ${now:-nothing} by a stage's run: put back"
-}
+# The edition names how a role runs: a plain name runs where the box installed it (its X_installed line), so a
+# move installs nothing new; a name marked + (fleet edition cut and patch --every: hardening, which writes no
+# installed line and is on every box of the line) runs wherever the move reaches it. A move never runs a stage
+# (N-name): a stage includes roles by conditions no box can all foresee and writes the install's STAGE; the
+# roles in it are named one by one when they change.
+every() { [[ " ${EVERY:-} " == *" $1 "* ]]; }
 has_state() { grep -q "^$(role_var "$1")_" "$IIAB_STATE" 2>/dev/null; }
 # write a key=value file whole (never sed over it: a value from a manifest is data, not a command)
 write_file() { local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
 newest() { ls "$HISTORY" 2>/dev/null | grep -E '^[0-9]{4}$' | sort | tail -1; }
-role_names() { local r; for r in "$@"; do [[ "$r" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1; done; }
+role_names() { local r; for r in "$@"; do [[ "$r" =~ ^\+?[a-z0-9][a-z0-9_-]*$ ]] || return 1; done; }
 
 case "$MODE" in preflight|upgrade|rollback) ;; *) fail "MODE must be preflight, upgrade or rollback (got $MODE)" ;; esac
 echo "== $(date -Is) edition-run $MODE${MANIFEST:+ $MANIFEST}"
@@ -179,6 +125,12 @@ else
   fi
   read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
+  [[ " ${NAMED_REINSTALL[*]:-} " == *" +"* ]] && fail "the manifest marks a role to install again as run on every box (+): a move installs nothing new"
+  EVERY="" runs=()
+  for r in "${NAMED_RUN[@]}"; do
+    case "$r" in +[0-9]-*) fail "the manifest marks a stage to run on every box (+$r): a move never runs a stage" ;; +*) EVERY+=" ${r#+}"; runs+=("${r#+}") ;; *) runs+=("$r") ;; esac
+  done
+  NAMED_RUN=(${runs[@]+"${runs[@]}"})
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
 fi
@@ -220,22 +172,10 @@ root_floor() {
   [ "${free:-0}" -ge "$ROOT_FLOOR_GB" ] || fail "/ has ${free:-?} GB free; a role run needs $ROOT_FLOOR_GB GB: nothing was touched"
 }
 run_roles() {   # run_roles <reinstall list> role…: every role in turn; the first that fails stops the list
-  local again=" $1 " r flag extra rr copy; shift
+  local again=" $1 " r flag; shift
   RAN=()
   for r in "$@"; do
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
-    extra=""; case "$r" in [0-9]-*) extra=$(held_back) ;; esac   # a stage installs nothing this box never installed
-    rr=$RUNROLE copy=""
-    if [ -n "$extra" ] && ! grep -q RUNROLE_EXTRA_VARS "$RUNROLE" 2>/dev/null </dev/null; then
-      # a commit from before runrole read RUNROLE_EXTRA_VARS (a way back to one, mostly): its runrole, given the line
-      copy=$(runrole_copy); [ -n "$copy" ] && rr="bash $copy"   # read by bash: a temporary directory may be mounted noexec
-      # and when no copy can be made, the stage fails rather than install what the box never had
-      if [ -z "$copy" ] && [ -n "$(would_install "$r" "$extra")" ]; then
-        echo "-- stage $r would install $(would_install "$r" "$extra"), which this box never installed, and this commit's runrole cannot hold that back: not run"
-        keep_services || true
-        FAILED_ROLE="stage $r (it would install $(would_install "$r" "$extra"))"; return 1
-      fi
-    fi
     # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
     # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)
     [ -n "$flag" ] && ! has_state "$r" && flag="" && echo "   ($r has no line in the state file: a plain run installs it again)"
@@ -243,12 +183,10 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
-    if ! RUNROLE_EXTRA_VARS=$extra setsid -w $rr $flag "$r" "$LOG.ansible" </dev/null; then
-      [ -n "$copy" ] && rm -f "$copy"
+    if ! setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
       keep_services || true                   # what the roles that ran turned off, on again before anything else
       FAILED_ROLE="role $r"; return 1
     fi
-    [ -n "$copy" ] && rm -f "$copy"
   done
   keep_services
 }
@@ -294,7 +232,6 @@ keep_services() {   # every unit on when the move started, on again (and every e
     $SYSTEMCTL enable -- "$u" >/dev/null 2>&1 </dev/null || bad+=("$u")
   done
   keep_ini
-  keep_stage
   [ ${#bad[@]} -eq 0 ] && return 0
   if [ ${#bad[@]} -eq 1 ]; then FAILED_ROLE="service ${bad[0]} (on when the move started, it would not start again)"
   else FAILED_ROLE="services ${bad[*]} (on when the move started, they would not start again)"; fi
@@ -330,7 +267,6 @@ if [ "$MODE" = rollback ]; then
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
     SERVICES_ON=$(sval SERVICES "$STAMP.moving")    # those on when the move it finishes started
     ENABLED_ON=$(sval ENABLED "$STAMP.moving")
-    STAGE_ON=$(sval STAGE "$STAMP.moving")
   elif [ -n "$(newest)" ]; then
     POP=$(newest)
     BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
@@ -354,7 +290,6 @@ if [ "$MODE" = rollback ]; then
     fail "this box records no move to return from ($HISTORY is empty)"
   fi
   role_names "${ROLES[@]}" $AGAIN || fail "the record of the move names a role that is not a role's name"
-  [[ "${STAGE_ON:-}" =~ ^[0-9]+$ ]] || STAGE_ON=$(sval STAGE "$IIAB_ENV")   # a record an older script wrote: the STAGE now
   INI_ON=$(ini_on)
   if [ -z "$(sval DIRECTION "$STAMP.moving" 2>/dev/null)" ] && [ -n "${POP:-}" ] && grep -q '^INI=' "$HISTORY/$POP" 2>/dev/null; then
     before=" $(sval INI "$HISTORY/$POP") "; kept=""   # True now and True before the move it undoes
@@ -363,7 +298,7 @@ if [ "$MODE" = rollback ]; then
   fi
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
   root_floor
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON" \
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" \
     || fail "the record of the way back could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"
   echo "back from $(git rev-parse --short HEAD) to $(git rev-parse --short "$BACK"): roles ${ROLES[*]:-none}"
   checkout_to "$BACK" "$BACK_BRANCH" || fail "git checkout of $BACK failed"
@@ -394,10 +329,10 @@ ROLES=() AGAIN=""
 if [ "$HEAD_NOW" = "$TARGET" ]; then
   echo "the checkout is at $EDITION's commit already"
 elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
-  # What this move reaches, read from where the box stands: every reached role this box installed, and
-  # every stage whose own directory changed, must be named by the edition (run=, reinstall=) or left on
-  # purpose (left=); a list short of the box's own move stops it here. What runs: the stages named,
-  # first, then the named roles this move reaches, of those the box installed.
+  # What this move reaches, read from where the box stands: every reached role this box runs (installed,
+  # or marked +) must be named by the edition (run=, reinstall=) or left on purpose (left=); a list short
+  # of the box's own move stops it here. What runs: the named roles this move reaches, of those the box
+  # installed and those marked +. A stage is said, never run.
   PY=""
   for p in $REACH_PYTHONS; do
     command -v "$p" >/dev/null 2>&1 && "$p" -c 'import yaml' 2>/dev/null && { PY=$p; break; }
@@ -408,29 +343,26 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   HERE=() LOOSE=() STAGED=" "
   while read -r a b; do
     [ -n "$a" ] || continue
-    if [ "$a" = stage ]; then STAGED+="$b "; [[ "$NAMED" == *" $b "* || "$LEFT" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
-    carried "$a" || continue
+    if [ "$a" = stage ]; then STAGED+="$b "; continue; fi
+    installed "$a" || every "$a" || continue
     HERE+=("$a")
     [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
   done <<< "$reached"
   [ ${#LOOSE[@]} -eq 0 ] || fail "the move from $(git rev-parse --short HEAD) reaches ${LOOSE[*]}, which $EDITION does not name (run=, reinstall= or left=): the hub sends a box further back the roles of its whole path; nothing was touched"
   outside=$(git diff --name-only "$HEAD_NOW" "$TARGET" -- . ':(exclude)roles/' | wc -l)
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
-    case "$r" in [0-9]-*) ;; *) continue ;; esac
-    [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
-    if [[ "$STAGED" == *" $r "* ]] || [ "$outside" -gt 0 ]; then ROLES+=("$r")
-    else echo "stage $r, named by $EDITION, is not reached by this move: not run"; fi
+    case "$r" in [0-9]-*) echo "stage $r, named by $EDITION: a move never runs a stage, not run" ;; esac
   done
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
     if [[ " ${HERE[*]:-} " == *" $r "* ]]; then ROLES+=("$r")
-    elif carried "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
+    elif installed "$r" || every "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
     else echo "role $r, named by $EDITION, is not installed here: not run"; fi
   done
   for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
   AGAIN=${AGAIN# }
-  echo "since $(git rev-parse --short HEAD): reached $(echo $reached | tr '\n' ' '); installed here and reached: ${HERE[*]:-none}; $outside file(s) changed outside the roles"
+  echo "since $(git rev-parse --short HEAD): reached $(echo $reached | tr '\n' ' '); to run here: ${HERE[*]:-none}; stages changed (a move runs none): $(s=$(echo $STAGED); echo "${s:-none}"); $outside file(s) changed outside the roles"
 else
   if git merge-base --is-ancestor "$TARGET" "$HEAD_NOW"; then
     echo "EDITION-AHEAD: the checkout ($(git rev-parse --short HEAD)) is past $EDITION: nothing to do (a box on master past an edition is installed again at its tag to take it)"
@@ -503,8 +435,8 @@ SLOT=$(printf '%04d' $(( ${last:+10#$last} + 1 )))
 # the record first: a move that stops anywhere after this line is finished by fleet rollback, which
 # puts the stamp back from the slot when the move got as far as filling it, and turns back on the
 # services that were on when it started
-SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on); STAGE_ON=$(sval STAGE "$IIAB_ENV")
-write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON" \
+SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on)
+write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" \
   || { rm -f "$STAMP.moving.new"; fail "the record of the move could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"; }
 git checkout -q -B "$BRANCH" "$TARGET" || { rm -f "$STAMP.moving"; fail "git checkout of $TARGET failed: the checkout is where it was"; }
 if ! run_roles "$AGAIN" "${ROLES[@]}"; then
@@ -512,7 +444,7 @@ if ! run_roles "$AGAIN" "${ROLES[@]}"; then
   echo "$broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
   checkout_to "$HEAD_NOW" "$HEAD_BRANCH"
   # from here the record is a way back: if it stops, fleet rollback runs these roles again
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
   if run_roles "$AGAIN" "${again[@]}"; then
     # back where it started, and paused: the same move is not tried again, night after night, before a
     # person has looked (fleet edition resume, or fleet-agent resume, once the fault is mended)
