@@ -123,9 +123,11 @@ else
   fi
   read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
-  read -r -a NAMED_OFF <<< "$(mval "off$LISTS")"   # units the edition's roles turn off: a move that ends leaves them off
+  # units the edition's roles turn off, and the iiab.ini switches (X_enabled) that say so: a move that ends leaves them off
+  read -r -a NAMED_OFF <<< "$(mval "off$LISTS")"
   for u in "${NAMED_OFF[@]}"; do
-    [[ "$u" =~ $UNIT_RE ]] || fail "the manifest's off= names '$u', which is not a unit's name (a .service, .socket or .timer)"
+    [[ "$u" =~ $UNIT_RE || "$u" =~ ^[a-z0-9_]+_enabled$ ]] \
+      || fail "the manifest's off= names '$u', which is neither a unit's name (a .service, .socket or .timer) nor an iiab.ini switch (X_enabled)"
   done
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
@@ -203,14 +205,14 @@ services_enabled() { LC_ALL=C comm -23 <(units_enabled) <(units_running) | tr '\
 # the X_enabled lines of iiab.ini that say True now
 ini_on() { grep -E '^[a-z0-9_]+_enabled = True$' "$IIAB_INI" 2>/dev/null </dev/null | sed 's/ = True$//' | tr '\n' ' '; }
 keep_ini() {   # an X_enabled line the roles turned from True to False, put back: the record says what the move kept on
-  # (a move to an edition that turns units off, off=, leaves iiab.ini as its roles wrote it, and records the lines it left)
+  # (one the edition names in off= is left False by a move forward that ends, and recorded with the units it left off)
   local o
   for o in ${INI_ON:-}; do
     [[ "$o" =~ ^[a-z0-9_]+_enabled$ ]] || continue
     grep -qx "$o = False" "$IIAB_INI" 2>/dev/null </dev/null || continue
-    if [[ "${KEEP_OFF:-}" =~ [^[:space:]] ]]; then
+    if [[ "${KEEP_OFF:-}" == *" $o "* ]]; then
       [[ " ${LEFT_OFF[*]:-} " == *" $o "* ]] && continue
-      echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles; $EDITION turns units off (off=): left so"
+      echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles, as $EDITION names (off=): left so"
       LEFT_OFF+=("$o"); continue
     fi
     sed -i "s/^$o = False\$/$o = True/" "$IIAB_INI" && echo "-- $o in $(basename "$IIAB_INI"), True when the move started, was turned to False by its roles: put back"
@@ -276,6 +278,7 @@ if [ "$MODE" = rollback ]; then
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
     SERVICES_ON=$(sval SERVICES "$STAMP.moving")    # those on when the move it finishes started
     ENABLED_ON=$(sval ENABLED "$STAMP.moving")
+    MOVING_INI=$(grep -q '^INI=' "$STAMP.moving" && echo yes); MOVING_INI_ON=$(sval INI "$STAMP.moving")
   elif [ -n "$(newest)" ]; then
     POP=$(newest)
     BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
@@ -301,6 +304,7 @@ if [ "$MODE" = rollback ]; then
   fi
   role_names "${ROLES[@]}" $AGAIN || fail "the record of the move names a role that is not a role's name"
   INI_ON=$(ini_on)
+  [ -n "${MOVING_INI:-}" ] && INI_ON=$MOVING_INI_ON   # those True when the move it finishes started (an older record names none)
   if [ -z "$(sval DIRECTION "$STAMP.moving" 2>/dev/null)" ] && [ -n "${POP:-}" ] && grep -q '^INI=' "$HISTORY/$POP" 2>/dev/null; then
     before=" $(sval INI "$HISTORY/$POP") "; kept=""   # True now and True before the move it undoes
     for o in $INI_ON; do [[ "$before" == *" $o "* ]] && kept+="$o "; done
@@ -309,7 +313,7 @@ if [ "$MODE" = rollback ]; then
   fi
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
   root_floor
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" \
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON" \
     || fail "the record of the way back could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"
   echo "back from $(git rev-parse --short HEAD) to $(git rev-parse --short "$BACK"): roles ${ROLES[*]:-none}"
   checkout_to "$BACK" "$BACK_BRANCH" || fail "git checkout of $BACK failed"
@@ -449,7 +453,7 @@ SLOT=$(printf '%04d' $(( ${last:+10#$last} + 1 )))
 # puts the stamp back from the slot when the move got as far as filling it, and turns back on the
 # services that were on when it started
 SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on)
-write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" \
+write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON" \
   || { rm -f "$STAMP.moving.new"; fail "the record of the move could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"; }
 git checkout -q -B "$BRANCH" "$TARGET" || { rm -f "$STAMP.moving"; fail "git checkout of $TARGET failed: the checkout is where it was"; }
 KEEP_OFF=" ${NAMED_OFF[*]:-} "; LEFT_OFF=()
@@ -459,7 +463,7 @@ if ! run_roles "$AGAIN" "${ROLES[@]}"; then
   echo "$broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
   checkout_to "$HEAD_NOW" "$HEAD_BRANCH"
   # from here the record is a way back: if it stops, fleet rollback runs these roles again
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON"
   if run_roles "$AGAIN" "${again[@]}"; then
     # back where it started, and paused: the same move is not tried again, night after night, before a
     # person has looked (fleet edition resume, or fleet-agent resume, once the fault is mended)

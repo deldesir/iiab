@@ -530,9 +530,14 @@ UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._:-]*\.(service|socket|timer)")   
 def units_off(a) -> list[str]:
     """--off: the units an edition's (or a patch's) roles turn off, which a move that ends leaves off."""
     off = list(dict.fromkeys(getattr(a, "off", None) or []))
-    bad = [u for u in off if not UNIT_RE.fullmatch(u)]
+    bad = [u for u in off if not UNIT_RE.fullmatch(u) and not re.fullmatch(r"[a-z0-9_]+_enabled", u)]
     if bad:
-        sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer), not {', '.join(bad)}")
+        sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer) and the iiab.ini switches that go with them"
+                 f" (X_enabled), not {', '.join(bad)}")
+    units = [u for u in off if UNIT_RE.fullmatch(u)]
+    if units and not [u for u in off if u.endswith("_enabled")]:
+        print("   note for the edition: a role that turns its unit off usually writes its X_enabled switch False in iiab.ini;"
+              " name that switch with the unit, or a move puts it back True")
     return off
 
 

@@ -102,11 +102,11 @@ def test_preflight_with_and_without_off(lab):
 
 
 def test_iiab_ini_is_left_as_the_roles_wrote_it_and_put_back_by_rollback(lab):
-    """iiab.ini says what the move kept on: a move to an edition that names units in off= leaves the
-    X_enabled lines as its roles wrote them, and a rollback puts them back with their units."""
+    """iiab.ini says what the move kept on: an edition names the X_enabled switch with its unit in off=, a
+    move leaves both off, and a rollback puts them back."""
     (lab.etc / "iiab.ini").write_text("[mysql]\nmysql_enabled = True\n")
     _units(lab, **{"mariadb.service": "enabled running"})
-    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="off=mariadb.service\n"),
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="off=mariadb.service mysql_enabled\n"),
                                OFF_ROLES="kiwix:mariadb.service", INI_OFF="kiwix:mysql_enabled")
     assert rc == 0, log
     assert _unit(lab, "mariadb.service") == "disabled stopped"
