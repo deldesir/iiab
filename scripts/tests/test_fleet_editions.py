@@ -1337,25 +1337,31 @@ def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatc
     assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes
 
 
-def test_a_patch_keeps_or_leaves_a_role_its_edition_marks_and_never_names_it_plainly(scratch, fake, bench_less, monkeypatch):
-    """hardening is marked + in the edition (every box carries it); the security patch fixes it and makes it write its
-    installed line, which no box has yet. Named plainly or to install again it would run nowhere: refused. --every keeps
-    the mark (allowed though it records itself now); --leave leaves the role, and the mark stands."""
+def _every_box(*roles):
+    inv = config.load_inventory()
+    inv["every_box_roles"] = list(roles)
+    config.save_inventory(inv)
+
+
+def test_a_role_every_box_carries_is_marked_wherever_named_and_never_installed_again(scratch, fake, bench_less, monkeypatch, capsys):
+    """hardening is among the inventory's every_box_roles. The security patch fixes it and makes it write its installed
+    line: named --run, or not named at all though it changed, it is marked + (run on every box, as the fleet says);
+    named to install again, refused."""
+    _every_box("hardening")
     _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening records itself now
-    for how in (["--run", "hardening"], ["--reinstall", "hardening"]):
-        _edition(scratch, extra="run=+hardening kiwix\n")
-        with pytest.raises(SystemExit, match="hardening is marked \\+ in iiab-2026.12"):
-            cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", *how])
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--every", "hardening"]) == 0
-    assert "+hardening" in releases.read_manifest(THIS)["run"].split()
-    _edition(scratch, extra="run=+hardening kiwix\n")
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--leave", "hardening"]) == 0
+    _edition(scratch, extra="run=kiwix\n")
+    with pytest.raises(SystemExit, match="a role every box carries"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--reinstall", "hardening"])
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening"]) == 0
+    assert "+hardening" in releases.read_manifest(THIS)["run"].split() and "role every box carries" in capsys.readouterr().out
+    _edition(scratch, extra="run=kiwix\n")
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix"]) == 0
     assert "+hardening" in releases.read_manifest(THIS)["run"].split()
 
 
-def test_a_mark_counts_only_where_it_stands_never_from_another_manifest(scratch, fake, bench_less, monkeypatch, capsys):
-    """An abandoned cut marks uv +; a new cut on the line names uv plainly (it records itself): uv stays plain. A role the
-    line's head marks, named plainly by the cut, is said."""
+def test_only_the_inventory_says_which_roles_every_box_carries(scratch, fake, bench_less, monkeypatch):
+    """Marks in manifests (an abandoned cut's, the line's head's) count for nothing: the inventory's list alone does.
+    --every adds to it, for a role that writes no installed line."""
     _catalog_with_rows(scratch)
     _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=+uv\n")              # never published
     _edition(scratch, eid="iiab-2026.09", commit=C2, extra=f"published={TODAY} current\nrun=+hardening\n")
@@ -1364,7 +1370,9 @@ def test_a_mark_counts_only_where_it_stands_never_from_another_manifest(scratch,
     _records_nothing(fake, monkeypatch, set(), reach="uv\nhardening\n")                   # both record themselves here
     assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "uv", "hardening"]) == 0
     assert releases.read_manifest(THIS)["run"].split() == ["uv", "hardening"]
-    assert "hardening is marked + on the current line (iiab-2026.09); named plainly here" in capsys.readouterr().out
+    _every_box("hardening")
+    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--force", "--run", "uv", "hardening"]) == 0
+    assert releases.read_manifest(THIS)["run"].split() == ["uv", "+hardening"]
 
 
 def test_the_copy_for_a_box_further_back_keeps_an_older_mark_as_the_steps_would(scratch, fake, bench_less, monkeypatch):

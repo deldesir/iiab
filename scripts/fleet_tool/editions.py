@@ -232,8 +232,7 @@ def bare(names) -> set[str]:
 
 
 def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str,
-                        fresh: set[str] = frozenset(), every: set[str] = frozenset(), until: str = "",
-                        marked_here: set[str] = frozenset()) -> None:
+                        fresh: set[str] = frozenset(), every: set[str] = frozenset(), until: str = "") -> None:
     """A role that changed reaches a box only when the edition names it: in run= (run where the box installed
     it), marked + in run= (--every: run on every box the move reaches, for a role that writes no installed line,
     as hardening) or in reinstall=. Each one is named, or left on purpose (--leave), or the command stops. A move
@@ -250,14 +249,14 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
                  " --every ROLE (run on every box, for a role that writes no installed line), --reinstall ROLE (installed again), or --leave ROLE"
                  " (it needs no run on a box of this line); a role nobody names never reaches a box")
     plain = {n for n in named if not n.startswith("+")}
-    refuse_blind(sorted((set(roles) & plain) | (set(fresh) - set(every))), every, left, until, marked_here)
+    refuse_blind(sorted((set(roles) & plain) | (set(fresh) - set(every))), every, left, until)
     if roles:
         print(f"  roles changed {what}: {', '.join(roles)}" + (f" (left on purpose: {', '.join(sorted(left & set(roles)))})" if left & set(roles) else ""))
     if stages:
         print(f"  stages changed {what}: {', '.join(stages)} (a move never runs a stage: left; the roles in it are named when they change)")
 
 
-def refuse_blind(named: list[str], every: set[str], left: set[str], until: str, marked_here: set[str] = frozenset()) -> None:
+def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) -> None:
     """Stop when a role named plainly writes no installed line (no box records it: it would run nowhere), or when a
     role marked --every records itself (it would be installed wherever a move reaches it), or is also named to
     install again. The roles are read at `until` in the hub's checkout, fetched first; a commit it still does not
@@ -280,10 +279,10 @@ def refuse_blind(named: list[str], every: set[str], left: set[str], until: str, 
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if one else ''} no installed line, so no box records {'it' if one else 'them'} and a plain"
                  f" --run would run {'it' if one else 'them'} nowhere: --every ROLE runs such a role on every box the edition moves (one every box"
                  " of the line carries, as hardening), --leave ROLE leaves it")
-    recording = [r for r in marked if r not in marked_here and not writes_no_installed_line(r, until)]
+    recording = [r for r in marked if not writes_no_installed_line(r, until)]
     if recording:
         sys.exit(f"fleet: {', '.join(recording)} record{'s' if len(recording) == 1 else ''} itself in the state file: --run ROLE runs it on the"
-                 " boxes that installed it; --every would install it on every box the edition moves")
+                 " boxes that installed it; --every (a role every box carries) is for a role that writes no installed line")
 
 
 def merged(lists: list[tuple[list[str], list[str]]]) -> tuple[list[str], list[str]]:
@@ -305,9 +304,24 @@ def merged(lists: list[tuple[list[str], list[str]]]) -> tuple[list[str], list[st
     return [f"+{b}" if every[b] else b for b in order_run], [b for b in order_again if not every[b]]
 
 
-def marks_of(m: dict) -> set[str]:
-    """The roles an edition marks + (run=, and run.long once promoted): every box of the line carries them."""
-    return {r[1:] for key in ("run", "run.long") for r in (m.get(key) or "").split() if r.startswith("+")}
+def every_box(inv: dict | None = None) -> set[str]:
+    """The roles every box of the fleet carries that write no installed line (hardening): the inventory's every_box_roles."""
+    if inv is None:
+        from .config import load_inventory
+        inv = load_inventory()
+    return {r for r in (inv.get("every_box_roles") or []) if isinstance(r, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r)}
+
+
+def every_box_form(run: list[str], again: list[str], listed: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """The lists as the hub writes or sends them: a role every box carries is marked + wherever named, and never installed again."""
+    listed = every_box() if listed is None else listed
+    out = []
+    for n in run:
+        b = n[1:] if n.startswith("+") else n
+        n = f"+{b}" if b in listed else n
+        if n not in out and not (n.startswith("+") and b in out) and not (not n.startswith("+") and f"+{b}" in out):
+            out.append(n)
+    return out, [r for r in again if r not in listed]
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
@@ -330,7 +344,7 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], li
             return None                           # an edition never published records no edition before it
     if cur != (have or "none"):
         return None
-    run, again = merged(lists)
+    run, again = every_box_form(*merged(lists))
     return path, run, again, list(dict.fromkeys(left))
 
 
@@ -342,7 +356,7 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
         if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
             lists.append(((e.get("run") or "").split(), (e.get("reinstall") or "").split()))
             left += (e.get("left") or "").split()
-    run, again = merged(lists)
+    run, again = every_box_form(*merged(lists))
     return [], run, again, list(dict.fromkeys(left))
 
 
@@ -391,7 +405,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         return None, f"no recorded path from {have or 'no edition'} to {eid}: it is installed again at the edition's tag"
     path, run, again, left = found
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
-        run, again = merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)])
+        run, again = every_box_form(*merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)]))
         left = list(dict.fromkeys((hm.get("left") or "").split() + left))
     if not have:
         if not commit:
@@ -529,16 +543,19 @@ def cut(a, inv):
     rows = {sid: catalog["services"][sid] for sid in box["services"] if (catalog["services"].get(sid) or {}).get("role")}
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
-    every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles that write no installed line, run on every box it moves
-    plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
-    run_also = plain_run + [f"+{r}" for r in every]                       # in run=, marked +
+    every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles to add to the fleet's every_box_roles
+    listed = every_box(inv) | set(every)                                 # every box carries them: marked + wherever named
+    asked = list(dict.fromkeys(getattr(a, "run", None) or []))
+    plain_run = [r for r in asked if r not in listed]
+    run_also = plain_run + [f"+{r}" for r in dict.fromkeys([r for r in asked if r in listed] + every)]
     left = set(getattr(a, "leave", None) or [])
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *left]):
         sys.exit("fleet: --run, --every and --leave take role names")
     if [r for r in reinstall + plain_run + every if re.match(r"\d-", r)]:
         sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
-    if set(every) & set(reinstall):
-        sys.exit(f"fleet: {', '.join(sorted(set(every) & set(reinstall)))}: a role marked --every runs on every box and is never installed again (--reinstall)")
+    if listed & set(reinstall):
+        sys.exit(f"fleet: {', '.join(sorted(listed & set(reinstall)))}: a role every box carries (every_box_roles) runs whole on every box and is never"
+                 " installed again (--reinstall)")
     known = {row["role"] for row in rows.values()}
     if set(reinstall) - known:
         sys.exit(f"fleet: --reinstall names a role {label(box)} does not carry from the catalog: {', '.join(sorted(set(reinstall) - known))}")
@@ -554,15 +571,17 @@ def cut(a, inv):
     if not kv.get("os") or not kv.get("base"):
         sys.exit(f"fleet: {label(box)} records no release or operating system in /etc/iiab/iiab.env")
     head = heads(inv).get(line) or ""
-    head_marks = marks_of(maybe_edition(head)) if head else set()        # the line as its boxes run it
-    for r in [r for r in plain_run + reinstall if r in head_marks]:
-        print(f"  {r} is marked + on the {line} line ({head}); named plainly here, it runs only on the boxes whose state file records it"
-              f" (--every {r} keeps it on every box)")
+    for r in [r for r in asked if r in listed and r not in every]:
+        print(f"  {r} is a role every box carries (every_box_roles): run on every box")
     if head:
-        roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}",
-                            fresh=set(plain_run) | set(reinstall), every=set(every), until=kv["commit"], marked_here=head_marks)
+        changed = changed_roles(edition_target(maybe_edition(head)), kv["commit"])
+        for r in [r for r in (changed or []) if r in listed and r not in bare(run_also) and r not in left]:
+            print(f"  {r} changed, a role every box carries: run on every box")    # named by the fleet's word
+            run_also.append(f"+{r}")
+        roles_named_or_left(changed, set(run_also) | set(reinstall), left, f"since {head}",
+                            fresh=set(plain_run) | set(reinstall), every=set(every), until=kv["commit"])
     else:                                         # the line's first edition: no change to read; the roles it names are judged all the same
-        refuse_blind(list(dict.fromkeys(plain_run + reinstall)), set(every), left, kv["commit"], head_marks)
+        refuse_blind(list(dict.fromkeys(plain_run + reinstall)), set(every), left, kv["commit"])
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"# fleet edition {eid} — cut {stamp} from {box['id']}",
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
@@ -583,6 +602,10 @@ def cut(a, inv):
     print(f"  content: {len(files)} library file(s) or pack(s), {gb:.1f} GB; {len(kv['_apt'])} package(s) recorded")
     for r in kv["_capped"]:
         print(f"  note: {r} holds more than {CONTENT_CAP} library files or packs; the first {CONTENT_CAP} are listed, its total covers the rest")
+    if every:                                     # the fleet's word, from now on: every box carries these roles
+        inv["every_box_roles"] = sorted(every_box(inv) | set(every))
+        save_inventory(inv)
+        print(f"  {', '.join(every)}: now among the roles every box carries (every_box_roles in the inventory)")
     log_action(f"edition cut {eid} from={box['id']} commit={kv['commit'][:12]} line={line} until={until}")
     print(f"Next: fleet edition rehearse {eid} --on <a box of our own at {heads(inv).get(line) or 'no edition'}>, then fleet edition publish {eid}")
     return 0
@@ -643,34 +666,39 @@ def patch(a, inv):
             if rc != 0:
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
-        every = list(dict.fromkeys(getattr(a, "every", None) or []))
-        plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
-        here = marks_of(m)                                               # the edition's own marks: every box of the line carries them
-        unmarked = [r for r in plain_run + list(getattr(a, "reinstall", None) or []) if r in here]
-        if unmarked:
-            sys.exit(f"fleet: {', '.join(unmarked)} {'is' if len(unmarked) == 1 else 'are'} marked + in {a.id} (on every box of the line):"
-                     " a patch keeps the mark (--every ROLE, allowed though the role writes its installed line now) or leaves the role"
-                     " (--leave ROLE); named plainly or to install again, it would run only where its installed line already stands")
-        add_run = plain_run + [f"+{r}" for r in every]
+        every = list(dict.fromkeys(getattr(a, "every", None) or []))     # roles to add to the fleet's every_box_roles
+        listed = every_box(inv) | set(every)                             # every box carries them: marked + wherever named
+        asked = list(dict.fromkeys(getattr(a, "run", None) or []))
+        plain_run = [r for r in asked if r not in listed]
+        add_run = plain_run + [f"+{r}" for r in dict.fromkeys([r for r in asked if r in listed] + every)]
+        for r in [r for r in asked if r in listed and r not in every]:
+            print(f"  {r} is a role every box carries (every_box_roles): run on every box")
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *add_again, *left]):
             sys.exit("fleet: --run, --every, --reinstall and --leave take role names")
         if [r for r in add_again + plain_run + every if re.match(r"\d-", r)]:
             sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
-        if set(every) & set(add_again):
-            sys.exit(f"fleet: {', '.join(sorted(set(every) & set(add_again)))}: a role marked --every runs on every box and is never installed again (--reinstall)")
+        if listed & set(add_again):
+            sys.exit(f"fleet: {', '.join(sorted(listed & set(add_again)))}: a role every box carries (every_box_roles) runs whole on every box and is"
+                     " never installed again (--reinstall)")
+        changed = changed_roles(cur, a.commit)
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
-        roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch",
-                            fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit, marked_here=here)
+        for r in [r for r in (changed or []) if r in listed and r not in bare(add_run) and r not in left]:
+            print(f"  {r} changed, a role every box carries: run on every box")    # named by the fleet's word
+            add_run.append(f"+{r}")
+            named.add(f"+{r}")
+        roles_named_or_left(changed, named, left, "in this patch",
+                            fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
-        new_run, new_again = merged([((m.get("run") or "").split(), (m.get("reinstall") or "").split()), (add_run, add_again)])
+        new_run, new_again = every_box_form(*merged([((m.get("run") or "").split(), (m.get("reinstall") or "").split()), (add_run, add_again)]), listed)
         if new_run != (m.get("run") or "").split() or new_again != (m.get("reinstall") or "").split():
             values["run"], values["reinstall"] = " ".join(new_run), " ".join(new_again)
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
-            long_run, long_again = merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()), (add_run, add_again)])
+            long_run, long_again = every_box_form(*merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()),
+                                                           (add_run, add_again)]), listed)
             values["run.long"], values["reinstall.long"] = " ".join(long_run), " ".join(long_again)
             if left:
                 values["left.long"] = " ".join(sorted(set((m.get("left.long") or "").split()) | left))
@@ -693,6 +721,11 @@ def patch(a, inv):
         print(f"  content set re-read from {box['id']}: {sum(1 for c in kv['_content'] if c.startswith('content.'))} file(s)")
     n = (patches(m)[-1][0] if patches(m) else 0) + 1
     _append(a.id, f"patch.{n}={commit} {_today()} {a.kind} {note}")
+    every = locals().get("every") or []
+    if every:                                     # the fleet's word, from now on: every box carries these roles
+        inv["every_box_roles"] = sorted(every_box(inv) | set(every))
+        save_inventory(inv)
+        print(f"  {', '.join(every)}: now among the roles every box carries (every_box_roles in the inventory)")
     log_action(f"edition patch {a.id} n={n} kind={a.kind} commit={commit[:12]}")
     print(f"patch {n} of {a.id}: {a.kind}{' ' + commit[:10] if commit != '-' else ''} — {note}")
     print(f"Next: the boxes on {a.id} take it at their next upgrade (fleet upgrade --all; offline boxes after fleet push)")

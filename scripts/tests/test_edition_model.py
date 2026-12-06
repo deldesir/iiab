@@ -405,7 +405,7 @@ class Fleet:
 """ + ("    edition_line: long\n" if b is self.boxes[2] else "") for i, b in enumerate(self.boxes))
         self.long = self.boxes[2]
         self.gone = False                         # the last box has gone offline
-        (scratch / "fleet.yml").write_text(head + "boxes:\n" + boxes)
+        (scratch / "fleet.yml").write_text(head + f"every_box_roles: [{', '.join(EVERY_BOX)}]\nboxes:\n" + boxes)
         (scratch / "catalog.yml").write_text(CATALOG + BENCH_LESS_SERVICE)
         self.t = SimTransport(self.boxes, self.seed)
         monkeypatch.setattr(transport, "backend", self.t)
