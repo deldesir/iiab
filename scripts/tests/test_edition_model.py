@@ -15,10 +15,22 @@ rules a fleet must keep:
       is moved
   R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
       person resumed it on the box
+  R9  a move that ends runs every role the box carries that changed on the way (one that writes no
+      installed line, as hardening, and the stage, included), at the commit it moved to
+  R10 a run never installs a role the box never installed, and never changes the install's STAGE
+  R11 after a rollout, every box the hub moves that had no fault planted and stood before any box in
+      trouble is on its target: its line's head, or its own edition's newest patch when its line has
+      none (the long line before its first promotion)
+  R12 an agent never moves a box the hub reaches; once the box is offline, an agent run moves it on
+      whenever it stands short of its target and nothing holds it
 
-With FLEET_OPS_CHECKOUT pointing at a checkout of the fleet site app, the last box is offline: its
-real agent asks the real fleet site (on the pretend site) for its next step, and the hub's push, check
-and resume reach the site the same way.
+The boxes differ: every one carries hardening (a role that writes no installed line); box-102's
+settings ask for a role it never installed (nextcloud_install: True), which the stage would install;
+box-103 follows the long line, where nothing is published; the editions carry a content set that no box
+holds. With FLEET_OPS_CHECKOUT pointing at a checkout of the fleet site app, the last box starts
+reachable, with the agent configuration a deploy writes for a reachable box, and goes offline on the
+way: its real agent asks the real fleet site (on the pretend site) for its next step, and the hub's
+push, check and resume reach the site the same way.
 
 EDITION_MODEL_STEPS and EDITION_MODEL_SEEDS (comma separated) run it longer: the default is short
 enough for the suite."""
@@ -41,7 +53,27 @@ SEEDS = [int(s) for s in os.environ.get("EDITION_MODEL_SEEDS", "1,2").split(",")
 MARKERS = tuple(editions.MARKERS.split("|"))
 HEX12 = re.compile(r"[0-9a-f]{12}")
 RUNROLE = ('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "@CALLS@"\n'
-           'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\n')
+           'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\n'
+           # a stage as IIAB runs one: it records its number as the install's STAGE, and includes every role
+           # its list names whose X_install is True, installing those not installed (extra settings win)
+           'case "$1" in [0-9]-*)\n'
+           '  sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "@ETC@/iiab.env"\n'
+           '  for r in $(awk \'/include_role:[[:space:]]*$/ { w = 1; next } w && /^[[:space:]]+name:/ { print $2; w = 0 }\' "roles/$1/tasks/main.yml"); do\n'
+           '    v=${r//-/_}\n'
+           '    grep -q "^${v}_install: True" "@ETC@/local_vars.yml" || continue\n'
+           '    [[ "${RUNROLE_EXTRA_VARS:-}" == *"\\"${v}_install\\":False"* ]] && continue\n'
+           '    grep -q "^${v}_installed: True" "@ETC@/iiab_state.yml" && continue\n'
+           '    echo "${v}_installed: True" >> "@ETC@/iiab_state.yml"; echo "$r(installed-by-the-stage) $(git rev-parse --short HEAD)" >> "@CALLS@"\n'
+           '  done ;;\nesac\n')
+RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
+STAGE = "3-base-server"
+
+
+def role_text(role: str, tick: int) -> str:
+    """A role's file at one commit: a stage lists the roles it includes; an IIAB role writes its installed line."""
+    if role == STAGE:
+        return "".join(f"- name: {r.upper()}\n  include_role:\n    name: {r}\n  when: {r}_install\n" for r in ("kiwix", "kolibri", "nextcloud")) + f"# {tick}\n"
+    return f"{role}: {tick}\n" + (f"- lineinfile: {role}_installed: True\n" if role in RECORDING else "")
 
 
 class SimBox:
@@ -55,16 +87,18 @@ class SimBox:
             d.mkdir(parents=True)
         subprocess.run([*GIT, "clone", "-q", str(origin), str(self.co)], check=True)
         _git(self.co, "reset", "-q", "--hard", c0)
-        (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\n")
+        (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\nSTAGE=9\n")
         (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\n")
+        # box-102's settings ask for nextcloud, which it never installed (its install failed, or was never run)
+        (self.etc / "local_vars.yml").write_text("kiwix_install: True\nkolibri_install: True\n" + ("nextcloud_install: True\n" if n == 2 else ""))
         (self.etc / "iiab.ini").write_text("[mysql]\nmysql_enabled = True\n[kiwix]\nkiwix_enabled = True\n")
         for u in ("mariadb.service", "kiwix-serve.service", "backup.timer"):
             (self.units / u).write_text("enabled running\n")
         sc = self.dir / "systemctl"
         sc.write_text(SYSTEMCTL_FAKE.replace("@UNITS@", str(self.units)))
         rr = self.dir / "runrole"
-        rr.write_text(RUNROLE.replace("@CALLS@", str(self.dir / "calls")) + OFF_LINES.replace("@UNITS@", str(self.units)).replace("@ETC@", str(self.etc))
-                      + "exit 0\n")
+        rr.write_text(RUNROLE.replace("@CALLS@", str(self.dir / "calls")).replace("@ETC@", str(self.etc))
+                      + OFF_LINES.replace("@UNITS@", str(self.units)).replace("@ETC@", str(self.etc)) + "exit 0\n")
         for p in (sc, rr):
             p.chmod(0o755)
         self.stamp, self.log = self.etc / "fleet-edition", self.dir / "edition-run.log"
@@ -73,6 +107,7 @@ class SimBox:
         self.reachable = True
         self.ran_roles = 0
         self.installed = c0                       # the commit it was installed at: where it stands on no edition
+        self.rest_stage = self.stage()            # the install's STAGE, which no move changes
 
     # what is true on the box
     def head(self) -> str:
@@ -107,6 +142,21 @@ class SimBox:
     def loglines(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def installed_roles(self) -> set[str]:
+        return {ln.split("_installed:")[0] for ln in (self.etc / "iiab_state.yml").read_text().splitlines() if re.match(r"\w+_installed:\s*True", ln)}
+
+    def stage(self) -> str:
+        return next((ln[6:] for ln in (self.etc / "iiab.env").read_text().splitlines() if ln.startswith("STAGE=")), "")
+
+    def calls(self) -> list[str]:
+        p = self.dir / "calls"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def carries(self) -> set[str]:
+        """What the box truly carries: the roles it installed, hardening (on every box, writing no installed
+        line), and the install's stages."""
+        return self.installed_roles() | {"hardening", STAGE}
+
     def probe(self) -> str:
         s, h = self.stamped() or {}, self.pause()
         kv = {"iiab_edition": s.get("EDITION", ""), "edition_line": s.get("LINE", ""), "edition_until": s.get("UNTIL", ""),
@@ -134,7 +184,8 @@ class SimBox:
             env["MANIFEST"] = str(manifest)
         if resume:
             env["RESUME"] = resume
-        before = dict(head=self.head(), stamp=self.stamped(), hold=self.hold(), pause=self.pause(), moving=self.moving(), on=self.on())
+        before = dict(head=self.head(), stamp=self.stamped(), hold=self.hold(), pause=self.pause(), moving=self.moving(), on=self.on(),
+                      installed=self.installed_roles(), stage=self.stage(), carries=self.carries())
         n = len(self.loglines())
         subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
         lines = self.loglines()[n:]
@@ -143,12 +194,27 @@ class SimBox:
             self.ran_roles += 1
         marked = [ln for ln in lines if ln.startswith(MARKERS)]
         verdict = marked[-1] if marked else ""
-        after = dict(head=self.head(), stamp=self.stamped(), pause=self.pause(), moving=self.moving(), on=self.on())
+        after = dict(head=self.head(), stamp=self.stamped(), pause=self.pause(), moving=self.moving(), on=self.on(),
+                     installed=self.installed_roles(), stage=self.stage(), calls=self.calls()[ran_before:])
         self.rules_of_a_run(mode, resume, before, after, verdict)
         return verdict
 
     def rules_of_a_run(self, mode, resume, before, after, verdict):
         tag = f"{self.id} {mode} (resume {resume or '-'}): {verdict!r}"
+        assert after["installed"] <= before["installed"], f"R10 installed what the box never had: {sorted(after['installed'] - before['installed'])}; {tag}"
+        if not after["moving"] and verdict:     # at rest, the install's own STAGE (a cut move may have left another; its way back puts it back)
+            assert after["stage"] == self.rest_stage, f"R10 the install's STAGE is {after['stage']} at rest, not {self.rest_stage}; {tag}"
+        if mode == "upgrade" and verdict.startswith("EDITION-OK") and after["head"] != before["head"]:
+            out = subprocess.run([*GIT, "-C", str(self.co), "diff", "--name-only", before["head"], after["head"], "--", "roles/"],
+                                 capture_output=True, text=True, check=True).stdout.split()
+            changed = {p.split("/")[1] for p in out}
+            ran = set()
+            for ln in after["calls"]:
+                t = ln.split()
+                if t and t[-1] == after["head"][:7]:
+                    ran.add(t[1] if t[0] == "--reinstall" else t[0])
+            missed = sorted((changed & before["carries"]) - ran)
+            assert not missed, f"R9 the move changed {missed}, which the box carries, and never ran them at {after['head'][:7]}; {tag}"
         if mode in ("preflight", "upgrade") and before["hold"] is not None and not (before["pause"] != "held" and resume == before["pause"]):
             assert verdict.startswith("EDITION-FAILED") and "nothing was touched" in verdict, f"R1 {tag}"   # refused before anything moved
             assert (after["head"], after["stamp"]) == (before["head"], before["stamp"]), f"R1 moved while paused: {tag}"
@@ -228,15 +294,21 @@ class SimTransport(Fake):
 class Fleet:
     """The fleet as the hub and the boxes see it, with the model the rules compare against."""
 
-    def __init__(self, root: Path, scratch: Path, monkeypatch, n: int = 3, offline: bool = False):
+    def __init__(self, root: Path, scratch: Path, monkeypatch, n: int = 4, offline: bool = False):
         self.root, self.scratch = root, scratch
         self.origin, self.seed = root / "origin.git", root / "seed"
         subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
         _git(self.seed, "remote", "add", "origin", str(self.origin))
-        self.c0 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 0\n", "roles/kolibri/tasks/main.yml": "kolibri: 0\n",
-                                      "roles/nginx/tasks/main.yml": "nginx: 0\n", "roles/3-base-server/tasks/main.yml": "stage: 0\n",
+        self.c0 = _commit(self.seed, {**{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", STAGE)},
                                       "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
+        # the content set the editions carry: one file no box holds any version of, larger than any disk
+        # (not part of a box's library: never weighed), and a newer version of one every box holds
+        self.library = root / "library"
+        (self.library / "ted").mkdir(parents=True)
+        (self.library / "ted" / "ted_en_global_2025-01.zim").write_text("old\n")
+        self.content = (f"content.{self.library}/wikipedia/wikipedia_en_all_maxi_2026-10.zim=2026-10-01 {10 ** 15}\n"
+                        f"content.{self.library}/ted/ted_en_global_2026-10.zim=2026-10-01 1000\n")
         self.boxes = [SimBox(root, self.origin, self.c0, i + 1) for i in range(n)]
         for b in self.boxes:
             b.commits = lambda: set(self.allowed)
@@ -251,10 +323,12 @@ class Fleet:
     role: customer
     owner: customer
     platform: iiab
-    connectivity: {"offline" if (offline and b is self.boxes[-1]) else "public"}
+    connectivity: public
     canary_rank: {b.rank}
     services: [library]
-""" for i, b in enumerate(self.boxes))
+""" + ("    edition_line: long\n" if b is self.boxes[2] else "") for i, b in enumerate(self.boxes))
+        self.long = self.boxes[2]
+        self.gone = False                         # the last box has gone offline
         (scratch / "fleet.yml").write_text(head + "boxes:\n" + boxes)
         (scratch / "catalog.yml").write_text(CATALOG + BENCH_LESS_SERVICE)
         self.t = SimTransport(self.boxes, self.seed)
@@ -281,7 +355,8 @@ class Fleet:
         pretend = importlib.import_module("fleet_ops.tests.pretend_site")
         b = self.offline
         self.site = pretend.Site([{"box_id": b.id, "alias": "offline", "role": "Customer", "owner_type": "Customer", "status": "Active",
-                                   "platform": "IIAB", "edition_line": "Current", "agent_token_hash": hashlib.sha256(b"tok").hexdigest()}],
+                                   "platform": "IIAB", "edition_line": "Current", "connectivity": "Public",
+                                   "agent_token_hash": hashlib.sha256(b"tok").hexdigest()}],
                                  dt.datetime(2026, 12, 6, 12, 0))
         pretend.install(self.site)
         u = sys.modules["frappe.utils"]
@@ -297,11 +372,14 @@ class Fleet:
             row = self.site.tables["Managed Box"][b.id]
             mine = next(x for x in inv["boxes"] if x["id"] == b.id)
             row["edition_resume"], row["edition_line"] = mine.get("edition_resume") or "", "Current"
+            row["connectivity"] = (mine.get("connectivity") or "public").capitalize()
             return 0
         self.push = push
         monkeypatch.setattr(site, "push", push)
+        # an offline box's report is its agent's, sent to the site; the hub reaches the others itself
         report = lambda box: ({"checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),   # noqa: E731
-                               "raw": checks.parse_probe(self.by_id(box["id"]).probe(), [])} if self.by_id(box["id"]).reachable else {"error": "unreachable"})
+                               "raw": checks.parse_probe(self.by_id(box["id"]).probe(), [])}
+                              if self.by_id(box["id"]).reachable or (self.gone and box["id"] == b.id) else {"error": "unreachable"})
         monkeypatch.setattr(site, "latest_report", report)
         monkeypatch.setattr(checks, "latest_report", report)
         a = self.agent = _agent()
@@ -325,7 +403,8 @@ class Fleet:
                 return subprocess.CompletedProcess(argv, 0, "", "")
             return real_run(argv, *args, **kw)
         monkeypatch.setattr(a.subprocess, "run", run)
-        self.conf = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "1", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": b.id,
+        # the configuration a deploy writes for this box while the hub reaches it, kept on the box when it goes offline
+        self.conf = {"PLATFORM": "iiab", "EDITION_BY_AGENT": "", "FLEET_HUB_URL": "https://hub.example.test", "FLEET_BOX_ID": b.id,
                      "FLEET_AGENT_TOKEN": "tok", "MAINTENANCE_WINDOW": ""}
 
     def by_id(self, bid: str) -> SimBox:
@@ -337,6 +416,9 @@ class Fleet:
         self.push(config.load_inventory())
         word = self.site.tables["Managed Box"][b.id].get("edition_resume") or ""
         before = b.pause()
+        pos, target = self.position(b), self.target(b)
+        free = (not b.moving() and not self.faulty(b) and bool((b.stamped() or {}).get("EDITION"))
+                and (not before or (before != "held" and word == before)))
         import contextlib
         import io
         said = io.StringIO()
@@ -347,13 +429,56 @@ class Fleet:
             assert word == before, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
         if before == "held":
             assert after == "held", f"R8 {b.id}: its agent lifted a pause without an ID"
-        return f"agent tick rc={rc} pause {before or '-'} -> {after or '-'}: " + " / ".join(said.getvalue().strip().splitlines()[-2:])[:200]
+        told = " / ".join(said.getvalue().strip().splitlines()[-2:])[:200]
+        if not self.gone:
+            assert self.position(b) == pos, f"R12 {b.id}: its agent moved a box the hub reaches ({told})"
+        elif free and target and pos[0] != target:
+            assert self.position(b) != pos, f"R12 {b.id}: offline, short of {target[:7]} at {pos[0][:7]} {pos[1]}, and its agent did not move it ({told})"
+        return f"agent tick rc={rc} pause {before or '-'} -> {after or '-'}: {told}"
+
+    def faulty(self, b: SimBox) -> bool:
+        return any(k in b.inject for k in ("FAIL_FORWARD_FROM", "FAIL_ROLES", "KILL_AT"))
+
+    def stale(self, b: SimBox) -> bool:
+        """The hub's last check of the box no longer says where it stands, its pause, or a move under way."""
+        from fleet_tool.state import latest_check
+        c = latest_check(b.id) or {}
+        s = b.stamped() or {}
+        return (str(c.get("iiab_commit") or "") != b.head() or str(c.get("iiab_edition") or "") != s.get("EDITION", "")
+                or bool(c.get("edition_moving")) != b.moving() or str(c.get("edition_hold") or "") != b.pause())
+
+    def target(self, b: SimBox) -> str | None:
+        """Where the box should stand once moved: its line's head, or its own edition's newest patch when
+        its line has none yet; None for a box on no edition whose line has nothing."""
+        inv = config.load_inventory()
+        box = next(x for x in inv["boxes"] if x["id"] == b.id)
+        head = (inv.get("editions") or {}).get(box.get("edition_line") or "current") or ""
+        have = (b.stamped() or {}).get("EDITION", "")
+        if head and (not have or have <= head):
+            return editions.edition_target(editions.maybe_edition(head))
+        return editions.edition_target(editions.maybe_edition(have)) if have else None
+
+    def go_offline(self, rng: random.Random) -> str:
+        """The last box leaves the hub's reach for good: marked offline in the inventory, pushed to the site;
+        its agent keeps the configuration it was deployed with."""
+        b = self.offline
+        p = self.scratch / "fleet.yml"
+        text = p.read_text()
+        i = text.index(f"id: {b.id}")
+        p.write_text(text[:i] + text[i:].replace("connectivity: public", "connectivity: offline", 1))
+        if b.moving():                            # it leaves clean, as a person sends it: a move cut short finished, its pause lifted
+            b.run("rollback")
+        Path(str(b.stamp) + ".hold").unlink(missing_ok=True)
+        b.inject = {}                             # and with no fault waiting for its next run
+        b.reachable, self.gone = False, True
+        self.push(config.load_inventory())
+        return f"{b.id} goes offline for good; {self.patch(rng, 'kiwix')} (its agent must bring it there)"
 
     # the hub's side of an edition: a commit on the fork, a manifest naming what it reaches
-    def _new_commit(self, rng: random.Random) -> str:
+    def _new_commit(self, rng: random.Random, roles: str = "") -> str:
         self.tick += 1
-        role = rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri"])
-        return _commit(self.seed, {f"roles/{r}/tasks/main.yml": f"{r}: {self.tick}\n" for r in role.split()}, f"c{self.tick}")
+        role = roles or rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri", "hardening", "hardening kolibri", STAGE, f"{STAGE} kiwix", "nextcloud"])
+        return _commit(self.seed, {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}, f"c{self.tick}")
 
     def head(self) -> str:
         return (config.load_inventory().get("editions") or {}).get("current") or ""
@@ -368,20 +493,20 @@ class Fleet:
         (config.RELEASES / f"{eid}.manifest").write_text(
             f"release={eid}\nkind=edition\nline=current\ncaptured={dt.date.today()}T00:00:00Z\ncut_from=box-101\ncommit={commit}\nbase=8.3\n"
             f"os=ubuntu-2404\nuntil={dt.date.today() + dt.timedelta(days=200)}\nreinstall=\nrun={' '.join(run)}\nleft=\n"
-            f"previous={prev or 'none'}\npublished={dt.date.today()} current\n")
+            f"previous={prev or 'none'}\npublished={dt.date.today()} current\n{self.content}")
         inv = config.load_inventory()
         inv.setdefault("editions", {})["current"] = eid
         config.save_inventory(inv)
         self.allowed.add(commit)
         return f"publish {eid} at {commit[:7]} run={run}"
 
-    def patch(self, rng):
+    def patch(self, rng, roles: str = ""):
         eid = self.head()
         if not eid:
             return "patch: no head"
         m = editions.maybe_edition(eid)
         cur = editions.edition_target(m)
-        commit = self._new_commit(rng)
+        commit = self._new_commit(rng, roles)
         reached = editions.changed_roles(cur, commit) or []
         n = len(editions.patches(m)) + 1
         p = config.RELEASES / f"{eid}.manifest"
@@ -468,25 +593,32 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
             return e.code
 
     log.append(f"  - {fleet.publish(rng)}")
-    if offline:                                   # an offline box takes editions by its agent once installed at an edition's tag
-        b = fleet.offline
-        tag = editions.edition_target(editions.maybe_edition(fleet.head()))
-        _git(b.co, "fetch", "-q", "origin")
-        _git(b.co, "checkout", "-q", "--detach", tag)
-        b.installed = tag
+    hub("check", "--all", "--no-push")
+    first = fleet.head()                          # the long-line box is put on the first edition by name; its line has none
+    rc = hub("upgrade", fleet.long.id, "--release", first, "--now")
+    assert rc == 0 and (fleet.long.stamped() or {}).get("EDITION") == first, f"{fleet.long.id} was not put on {first}: rc={rc}"
+    log.append(f"  - {fleet.long.id} put on {first}")
+    if offline:                                   # the box that goes offline stands on an edition first, as a fleet's boxes do
+        rc = hub("upgrade", fleet.offline.id, "--release", first, "--now")
+        assert rc == 0 and (fleet.offline.stamped() or {}).get("EDITION") == first, f"{fleet.offline.id} was not put on {first}: rc={rc}"
+    # its edition patched at once, in hardening and the stage: the patch must reach the long-line box though its line has
+    # nothing, run hardening on every box it moves, and install nothing on box-102 through the stage
+    log.append(f"  - {fleet.patch(rng, f'hardening {STAGE}')}")
     hub("check", "--all", "--no-push")
     steps = [("publish", 5), ("patch", 8), ("upgrade", 18), ("check", 6), ("hub-rollback", 4), ("site-rollback", 3), ("hub-resume", 12),
              ("site-resume", 3), ("site-pause", 2), ("fail-forward", 5), ("fail-both", 2), ("power-cut", 2), ("unit-off", 4), ("unreachable", 2)]
     if offline:
         steps += [("agent", 14)]
+    offline_at = rng.randint(2, max(3, STEPS // 3)) if offline else -1   # the last box leaves the hub's reach for good, early on
     away: dict = {}                               # a box out of reach for a few steps
     names, weights = zip(*steps)
     for i in range(STEPS):
         for bid in [k for k, v in away.items() if v <= 1]:
-            next(x for x in fleet.boxes if x.id == bid).reachable = True
+            x = next(x for x in fleet.boxes if x.id == bid)
+            x.reachable = not (fleet.gone and x is fleet.offline)
             away.pop(bid)
         away.update({k: v - 1 for k, v in away.items()})
-        op = rng.choices(names, weights)[0]
+        op = "go-offline" if i == offline_at else rng.choices(names, weights)[0]
         b = rng.choice(fleet.boxes)
         for x in seen.values():
             x.clear()
@@ -497,22 +629,37 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
             what = fleet.patch(rng)
         elif op == "upgrade":
             trouble = _trouble_before(fleet)
+            # the hub plans from its last check: a box changed on site since (rolled back, resumed, cut) may be sent
+            # a move it refuses; that one is not held to its target, and the hub's check after it puts its view right
+            fault = {x.id: fleet.faulty(x) or not x.reachable or fleet.stale(x) for x in fleet.boxes}
             fleet.t.runs.clear()
+            ncalls = len(fleet.t.calls)
             rc = hub("upgrade", "--all", "--now")
-            order = sorted(fleet.boxes, key=lambda x: x.rank)
+            tried = {c[1] for c in fleet.t.calls[ncalls:] if c[0] == "run_on"}
+            what = f"upgrade rc={rc} runs={[(r[0], r[1], r[3][:60]) for r in fleet.t.runs]}"
+            order = sorted([x for x in fleet.boxes if not (fleet.gone and x is fleet.offline)], key=lambda x: x.rank)
             stopped = None
-            for x in order:                                          # R7
+            for x in order:                                          # R7, R11
                 ups = [r for r in fleet.t.runs if r[0] == x.id and r[1] == "upgrade"]
                 if stopped:
                     assert not ups, f"R7 {x.id} moved after {stopped} stopped the rollout (step {i}, seed {seed})"
                     continue
-                if trouble[x.id] or any(r[3].startswith("EDITION-FAILED") for r in ups):
+                if not trouble[x.id] and not fault[x.id]:
+                    want = fleet.target(x)
+                    if want:
+                        log.append(f"{i:3d} {op:14s} {what}")
+                        assert x.head() == want, (f"R11 {x.id} at {x.head()[:7]} ({(x.stamped() or {}).get('EDITION', 'no edition')}), its target {want[:7]};"
+                                                  f" its runs: {[r[3][:120] for r in ups]} (step {i}, seed {seed};\n" + "\n".join(log[-12:]) + ")")
+                        log.pop()
+                # the rollout stops at a box in trouble, at a move that failed, and at a box out of reach it tried
+                if trouble[x.id] or any(not r[3].startswith(("EDITION-OK", "EDITION-AHEAD")) for r in ups) or (not x.reachable and x.id in tried):
                     stopped = x.id
-            what = f"upgrade rc={rc} runs={[(r[0], r[1], r[3][:40]) for r in fleet.t.runs]}"
         elif op == "check":
             what = f"check rc={hub('check', '--all', '--no-push')}"
         elif op == "agent":
             what = fleet.agent_tick()
+        elif op == "go-offline":
+            what = "already offline" if fleet.gone else fleet.go_offline(rng)
         elif op == "hub-rollback":
             what = f"rollback {b.id} rc={hub('rollback', b.id, '--now')}"
         elif op == "site-rollback":

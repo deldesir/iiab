@@ -507,7 +507,10 @@ The retired roles under `0-DEPRECATED-ROLES` run nowhere and are never reached; 
 before every role, counts as a stage (a change confined to it is named or left like any stage's). A
 file moved between two roles reaches both, and a file name git would quote is read as it is. How a reached role is run is the edition's word: `cut` and `patch` stop until
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
-or left on purpose (`--leave`); a stage is run, never installed again. A change outside the roles (a
+or left on purpose (`--leave`); a stage is run, never installed again. A role that writes no installed
+line in its own files (`hardening`: applied whole, safe to run again) cannot be told carried or not
+from a box's state file, so a box runs it wherever a move reaches it: `cut` and `patch` name such a
+role only with `--every` (one every box of the line carries) or leave it. A change outside the roles (a
 script, a playbook) is printed for the record; the edition names the stage role that applies it, or
 it waits.
 
@@ -522,15 +525,25 @@ on its way. A box past the edition (its checkout, or an edition newer by name) a
 `EDITION-AHEAD` and is left as it is. The preflight refuses, before anything moves: a move from
 anywhere else; an edition cut for another operating system; a checkout with local changes or on
 another branch; a commit the fork does not hold; an edition that does not carry what the box runs
-(diverged); and, unless the box is at the edition's commit already, a content set the box could not
-hold on the partition where it would go (the run does not fetch content) and less than 2 GB on `/`.
+(diverged); and, unless the box is at the edition's commit already, less than 2 GB on `/`, and newer
+versions of the box's own library it could not hold on the partition where they would go (the run
+does not fetch content). The content set is the cut box's library, so a file counts only when the
+box holds a version of it (the file at another size, or the same name at another date in the same
+directory, as ZIM files are named); one it holds no version of is not part of its library and is
+left, and a patch of the box's own edition weighs no content at all.
 The box reads what its own move reaches, from the commit it stands at to the edition's: every
-reached role it installed, and every stage whose directory changed, must be named by the manifest it
+reached role it carries (one it installed, or one that writes no installed line), and every stage
+whose directory changed, must be named by the manifest it
 was given or left on purpose, or the move stops before anything is touched, so a list short of the box's own
 move never lets a role be skipped. The upgrade then moves the checkout, fast-forward only, onto the
 branch `fleet-edition`, and runs through the distribution's own `runrole` the stages named that this
 move reaches (their directory changed, or files outside the roles did, such as a script a stage
-installs), first, then the named roles this move reaches, of those the box installed (a named role this move does not
+installs), first, then the named roles this move reaches, of those the box carries. A stage includes
+every role whose `X_install` the box's settings say True and installs those not installed, and
+writes its own number as the install's `STAGE` in `/etc/iiab/iiab.env`: it runs with every role the
+box never installed held back (`X_install: False`, handed to `runrole` in `RUNROLE_EXTRA_VARS`; at a
+commit whose `runrole` does not read it yet, a stage that would install one fails instead), and
+`STAGE` is put back as it was when the move started (a named role this move does not
 reach, or the box never installed, is said and not run, so a move installs nothing new and installs
 nothing again that it did not change; a role to install again whose lines a failed reinstall took
 out of the state file gets a plain run, which installs it); each runs in a session of its own, so `runrole`'s question on a terminal
@@ -578,7 +591,10 @@ roles the move ran, in `/etc/iiab/fleet-edition.history`, so `fleet rollback` go
 a time, running those roles again (installed again where the move installed them again), to no
 edition at last; a move under way, in either direction, in `/etc/iiab/fleet-edition.moving`, so a
 run that stopped anywhere (a failed role on the way back, a power cut, its very last line) is
-finished by the next `fleet rollback`, its record put right, and nothing moves forward over it; a
+finished by the next `fleet rollback`, its record put right, and nothing moves forward over it (a cut
+in git's own checkout leaves files half written and git's lock: the move's, which the way back puts
+back by force); a record that cannot be written (a full disk) ends the move the same way, never with
+an OK the way back could not follow; a
 way back to a box that was on master puts master where the box stood (its next refresh fetches it
 forward again). An
 offline box rolls back on site: `MODE=rollback bash /root/edition-run.sh`. The people's data stays
@@ -587,7 +603,8 @@ the way back for the data.
 
 `fleet edition rehearse` is the compatibility rule proved rather than asserted: on a box of the
 fleet's own (`owner: self`) at the head of the line rehearsed for as its boxes run it, its newest
-patch included (or, for the first edition, at a commit before the cut: a box the edition was cut
+patch included, its checkout where its stamp says (one moved by hand since is refused) (or, for the
+first edition, at a commit before the cut: a box the edition was cut
 from moves nothing, proves nothing, and is refused), it runs the preflight and the upgrade, checks
 the box and its data paths, rolls back, checks, upgrades again and checks, and puts the box back
 where it began if a step fails; the manifest records the result, the commit it started from and the
@@ -600,7 +617,10 @@ edition reaches its boxes at their next upgrade without a new rehearsal (a secur
 within days, D-009); its commit must be on the fork's master or an edition branch, descend from what
 the edition carries, and be carried by every edition already published after it (merged there first,
 or its boxes could not move on), and the roles it reaches are named as at the cut (they join the
-edition's lists). `fleet upgrade --release` takes a published edition only.
+edition's lists). A patch reaches a box on its edition whatever its line: one on the long line
+before its first promotion (nothing published there yet) takes its own edition's patches from the
+rollout, and the check warns while it lacks one. `fleet upgrade --release` takes a published edition
+only.
 
 In a rollout, a box without a bench that fails its move, or whose check after it is CRIT, stops the
 editions' rollout and never the shops'; one outside its window, or with no move planned, waits; the
@@ -616,9 +636,13 @@ first); the digest names the heads of both lines and the boxes on an
 edition that stops within four months or has stopped. The cut on the fork, a signed tag at the commit published and
 a release page with the two paragraphs `publish` writes, is made by whoever publishes it. An offline
 box takes its edition from its agent inside its window, as a shop takes its release, once the fleet
-site serves editions (`fleet push` sends them); only a box the hub cannot reach does (its agent's
-configuration says `EDITION_BY_AGENT=1`, and only it gets the upgrade timer): a box the hub reaches is
-moved by the hub alone, so a `fleet rollback` is never undone by the box's own timer. The agent says
+site serves editions (`fleet push` sends them); only a box the hub cannot reach does. Every box has
+the agent's upgrade timer, and the fleet site says who moves it (`moved_by`, from the box's
+connectivity in the inventory, which `fleet push` carries): a box the hub reaches is moved by the hub
+alone, so a `fleet rollback` is never undone by the box's own timer, and a box marked offline is
+taken over by its agent with no new deploy (a site that does not say yet leaves it to the
+configuration the deploy wrote, `EDITION_BY_AGENT=1` for an offline box). A box deployed before the
+timer came everywhere needs `fleet deploy-agent` once, while the hub still reaches it. The agent says
 where the box stands (its edition and commit, or on no edition its checkout's commit); the fleet site
 answers the edition right after it on the recorded path to its line's head (its own edition's newest
 patch first; for a box on no edition standing at an edition's tag or patch, that edition), the same
@@ -678,11 +702,18 @@ reach. After every step it holds the rules a fleet keeps:
 - every way back and every failed move that returns leaves a pause, and a move forward removes it;
 - every rollback returns a box exactly to where its last move found it;
 - no box after a canary in trouble is moved;
-- an offline box's agent lifts a pause only by its own ID.
+- an offline box's agent lifts a pause only by its own ID;
+- a move runs every role the box carries that changed on the way, and installs nothing it never had,
+  and leaves the install's `STAGE` as it was;
+- after a rollout, every box with no fault and nothing ahead of it in trouble is on its target;
+- an agent never moves a box the hub reaches, and moves it on once it is offline.
 
-With `FLEET_OPS_CHECKOUT` set to a checkout of the fleet site app, one box is offline: its real agent
-asks the real fleet site for its steps. `EDITION_MODEL_SEEDS` and `EDITION_MODEL_STEPS` run it
-longer than the suite's short default.
+The boxes differ as real ones do: all carry `hardening` (no installed line), one's settings ask for a
+role it never installed, one follows the long line where nothing is published, and the editions
+carry a content set no box holds. With `FLEET_OPS_CHECKOUT` set to a checkout of the fleet site app,
+the last box starts reachable and goes offline on the way: its real agent asks the real fleet site
+for its steps. `EDITION_MODEL_SEEDS` and `EDITION_MODEL_STEPS` run it longer than the suite's short
+default.
 
 ### The distribution's administration console, on request
 
