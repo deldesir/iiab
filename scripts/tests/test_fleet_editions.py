@@ -1282,8 +1282,8 @@ def _records_nothing(fake, monkeypatch, roles, reach="", contains=False):
 
 
 def test_a_patch_after_which_a_role_named_plainly_records_nothing_is_refused(scratch, fake, bench_less, monkeypatch):
-    """social-code was named plainly at the cut; the patch moves its record out of its own files: run plainly it would
-    run nowhere, so the patch stops until it is marked --every or left."""
+    """social-code was named at the cut; the patch moves its record out of its own files: named, it would run nowhere,
+    so the patch stops until the role records itself again or is left."""
     _edition(scratch, extra="run=social-code\n")
     _records_nothing(fake, monkeypatch, {"social-code"}, reach="social-code\n")
     with pytest.raises(SystemExit, match="social-code writes no installed line"):
@@ -1336,3 +1336,15 @@ def test_a_role_the_commit_does_not_carry_is_refused(scratch, fake, bench_less, 
                         else (128, "", "") if argv[3:5] == ["cat-file", "-e"] and argv[-1].endswith(":roles/osm-vector-maps/tasks") else (0, "", ""))
     with pytest.raises(SystemExit, match="osm-vector-maps: not in"):
         cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--run", "osm-vector-maps"])
+
+
+def test_the_check_warns_of_hardening_applied_without_its_record(scratch, fake, bench_less):
+    """A box that applied hardening before the role recorded itself: an edition's hardening fix would skip it, so the
+    check says which command writes the record."""
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    raw = checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, hardening="unrecorded")[1], [])
+    found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert any("hardening is applied but its state file does not record it" in str(x) and "fleet runrole box-004 hardening" in str(x) for x in found), found
+    raw = checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, hardening="recorded")[1], [])
+    assert not [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if "hardening" in str(x)]

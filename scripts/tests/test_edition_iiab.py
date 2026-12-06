@@ -1,6 +1,6 @@
-"""edition-run.sh against IIAB's own ways: a role named plainly runs only where the box installed it (whatever
-its files say of the state file), a role marked + runs wherever the move reaches it, a stage is never run, a
-checkout cut short is put back whole, and a promotion that cannot be recorded is not called done."""
+"""edition-run.sh against IIAB's own ways: a role named runs only where the box's state file records it (whatever
+its files say), a stage is never run, a way back skips a role its commit lacks, a checkout cut short is put back
+whole, and a promotion that cannot be recorded is not called done."""
 from pathlib import Path
 
 import pytest

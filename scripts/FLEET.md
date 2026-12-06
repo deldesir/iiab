@@ -509,7 +509,10 @@ file moved between two roles reaches both, and a file name git would quote is re
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
 or left on purpose (`--leave`). A named role runs on the boxes whose state file records it installed,
 so a move installs nothing new; every role a move runs records itself so, the fork's `hardening`
-included (`hardening_installed: True`, written by its own last task). `cut` and `patch` refuse to name a
+included (`hardening_installed: True`, written by its own last task). A box that applied hardening
+before the role wrote that line is skipped by an edition's hardening fix until it records it: `fleet
+check` warns of it (the probe reads the state file and the role's sshd drop-in), and `fleet runrole
+<box> hardening`, once (on site for an offline box), writes the line. `cut` and `patch` refuse to name a
 role that writes no installed line (it would run nowhere), read by whether its files name the state
 file (`iiab_state_file`, or its path `iiab_state.yml`); only the hub reads that, a box never does. A move never runs a stage: a stage includes roles by conditions a box
 cannot all foresee, and writes its own number as the install's `STAGE`; a stage that changed is left,

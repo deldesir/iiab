@@ -50,6 +50,9 @@ echo "edition_moving=$([ -e "$EDITION_STAMP.moving" ] && { flock -n "${RELEASE_L
 # the pause a way back left (its ID, which `fleet edition resume` names; "held" for one without)
 echo "edition_hold=$([ -e "$EDITION_STAMP.hold" ] && { id=$(sed -n 's/^ID=\([0-9a-f]\{12\}\)$/\1/p' "$EDITION_STAMP.hold" | head -1); echo "${id:-held}"; })"
 echo "iiab_commit=$(git -C "${IIAB_DIR:-/opt/iiab/iiab}" log -1 --format=%H 2>/dev/null)"   # where the box's install checkout stands
+# the fork's hardening as an edition sees it: recorded in the state file, or applied (its sshd drop-in) without the
+# line an edition reads, as before the role wrote one (fleet runrole <box> hardening, once, writes it)
+echo "hardening=$(if grep -qs '^hardening_installed:[[:space:]]*[Tt]rue' "${IIAB_STATE:-/etc/iiab/iiab_state.yml}"; then echo recorded; elif [ -e "${HARDENING_DROPIN:-/etc/ssh/sshd_config.d/00-hardening.conf}" ]; then echo unrecorded; fi)"
 # the Python the box's agent runs on (it needs 3.10 or newer)
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"
 # The bench's questions last, each database query under a timeout: a wedged database must not take

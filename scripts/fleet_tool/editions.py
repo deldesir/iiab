@@ -1034,6 +1034,9 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
     line = line_of(box)
     head = heads(inv).get(line) or ""
     have, commit = raw.get("iiab_edition") or "", raw.get("edition_commit") or ""
+    if raw.get("hardening") == "unrecorded":      # applied before the role recorded itself: an edition's hardening fix skips the box
+        how = "on the box, ./runrole hardening in /opt/iiab/iiab" if box["mode"] == "push" else f"fleet runrole {box['id']} hardening"
+        f("WARN", "edition", f"hardening is applied but its state file does not record it, so an edition's hardening fix skips this box: {how}, once")
     if raw.get("edition_moving") == "running":
         f("INFO", "edition", "a move between editions is under way on the box")
         return
