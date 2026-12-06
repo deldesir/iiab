@@ -362,6 +362,8 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   for r in "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}"; do
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
+    # a role the edition's commit does not carry (removed, or renamed: the new name is another role) has nothing to run
+    git cat-file -e "$TARGET:roles/$r/tasks" 2>/dev/null || { echo "role $r, named by $EDITION, is not in its commit: not run"; continue; }
     if [[ " ${HERE[*]:-} " == *" $r "* ]]; then ROLES+=("$r")
     elif installed "$r" || every "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
     else echo "role $r, named by $EDITION, is not installed here: not run"; fi

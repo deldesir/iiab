@@ -515,8 +515,15 @@ whether its files name the state file (`iiab_state_file`, or its path `iiab_stat
 reads that, a box never does. A move never runs a stage: a stage includes roles by conditions a box
 cannot all foresee, and writes its own number as the install's `STAGE`; a stage that changed is left,
 and the roles in it are named one by one when they change (a fix confined to a stage's own tasks
-reaches a box through a reinstall, or a run of the distribution's play by hand). A change outside the
-roles (a script, a playbook) is printed for the record.
+reaches a box through a reinstall, or a run of the distribution's play by hand). Over a box's path
+(the hub's copy for one box, the long line's jump, a patch's lists) a role's last word decides its
+mark: the newest edition that names it says whether it is marked `+` or named plainly, never both;
+each patch judges every `+` of its edition again, and one that records itself at the patch's commit
+stops the patch until it is named `--run`. A role the commit does not carry cannot be named; on the
+box, a named role its target does not carry is said and not run, and a way back to a commit that does
+not carry a role runs nothing of it (a role renamed between two commits runs under its own name at
+each, so a way back over the rename runs nothing for it). A change outside the roles (a script, a
+playbook) is printed for the record.
 
 On the box, `scripts/edition-run.sh` does the moving, copied with the manifest by the hub (or run
 by the agent of an offline box) under a transient unit, its verdict in

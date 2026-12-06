@@ -100,3 +100,13 @@ def test_a_failed_move_that_ran_a_new_plus_role_returns_the_box(lab):
 def test_a_role_marked_plus_and_named_to_install_again_is_refused(lab):
     rc, verdict, log = lab.run("upgrade", lab.manifest(run="+kiwix", reinstall="kiwix"))
     assert rc == 1 and "a move installs nothing new" in verdict and lab.head() == (lab.c0, "master"), log
+
+
+def test_a_named_role_its_target_does_not_carry_is_not_run_and_not_said_run(lab):
+    """kolibri's directory goes at the edition's commit (removed, or renamed): named, it is said not run, the verdict
+    and the record name only what ran, and the way back does not ask for it."""
+    _git(lab.seed, "rm", "-q", "-r", "roles/kolibri")
+    cb = lab.commit({}, "kolibri goes")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="kiwix kolibri nginx"))
+    assert rc == 0 and verdict.startswith("EDITION-OK") and "roles run: kiwix" in verdict and "kolibri" not in verdict.split("roles run:")[1], log
+    assert "role kolibri, named by iiab-2026.12, is not in its commit: not run" in log and lab.history()[-1]["RUN"] == "kiwix"

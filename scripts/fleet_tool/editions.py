@@ -269,24 +269,46 @@ def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) 
                "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
     if not re.fullmatch(r"[0-9a-f]{40}", until or "") or run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}^{{commit}}"])[0] != 0:
         sys.exit(f"fleet: {(until or '?')[:10]} cannot be read in the hub's checkout ({IIAB_CHECKOUT}), so the roles named cannot be judged: fetch it, then try again")
+    absent = [r for r in named + marked if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}:roles/{r}/tasks"])[0] != 0]
+    if absent:
+        sys.exit(f"fleet: {', '.join(absent)}: not in {until[:10]}, so no box can run {'it' if len(absent) == 1 else 'them'} (a role renamed: name the new"
+                 " name, and --leave the old)")
     blind = [r for r in named if writes_no_installed_line(r, until)]
     if blind:
         one = len(blind) == 1
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if one else ''} no installed line, so no box records {'it' if one else 'them'} and a plain"
                  f" --run would run {'it' if one else 'them'} nowhere: --every ROLE runs such a role on every box the edition moves (one every box"
                  " of the line carries, as hardening), --leave ROLE leaves it")
-    recording = [r for r in marked if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}:roles/{r}/tasks"])[0] == 0
-                 and not writes_no_installed_line(r, until)]
+    recording = [r for r in marked if not writes_no_installed_line(r, until)]
     if recording:
         sys.exit(f"fleet: {', '.join(recording)} record{'s' if len(recording) == 1 else ''} itself in the state file: --run ROLE runs it on the"
                  " boxes that installed it; --every would install it on every box the edition moves")
+
+
+def merged(lists: list[tuple[list[str], list[str]]]) -> tuple[list[str], list[str]]:
+    """run= and reinstall= merged over editions, oldest first: a role's last word decides whether it is marked + (run on
+    every box) or named plainly (run where installed, or installed again); the two never stand together."""
+    order_run: list[str] = []
+    order_again: list[str] = []
+    every: dict[str, bool] = {}
+    for run, again in lists:
+        for n in run:
+            b = n[1:] if n.startswith("+") else n
+            every[b] = n.startswith("+")
+            if b not in order_run:
+                order_run.append(b)
+        for b in again:
+            every[b] = False
+            if b not in order_again:
+                order_again.append(b)
+    return [f"+{b}" if every[b] else b for b in order_run], [b for b in order_again if not every[b]]
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
     """The editions a box on `have` (or on none) passes through to reach `eid`, along the chain each
     edition records (previous=, previous.long= for the long line's jump), and the roles they name;
     None when no recorded chain leads from where it stands."""
-    path, run, again, left = [], [], [], []
+    path, lists, left = [], [], []
     cur = eid
     while cur and cur != (have or "none"):
         m = maybe_edition(cur)
@@ -295,27 +317,27 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], li
         path.append(cur)
         jump_long = m.get("line") == "long" and m.get("previous.long") and m.get("previous.long") == (have or "none")
         suffix = ".long" if jump_long else ""
-        run = (m.get("run" + suffix) or "").split() + run
-        again = (m.get("reinstall" + suffix) or "").split() + again
+        lists.insert(0, ((m.get("run" + suffix) or "").split(), (m.get("reinstall" + suffix) or "").split()))
         left = (m.get("left" + suffix) or "").split() + left
         cur = m.get("previous.long") if jump_long else m.get("previous")
         if cur is None:
             return None                           # an edition never published records no edition before it
     if cur != (have or "none"):
         return None
-    return path, list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
+    run, again = merged(lists)
+    return path, run, again, list(dict.fromkeys(left))
 
 
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     """The roles a promotion's jump would name: every current edition published after the long head."""
-    run, again, left = [], [], []
+    lists, left = [], []
     for p in sorted(RELEASES.glob("iiab-*.manifest")):
         e = maybe_edition(p.stem)
         if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
-            run += (e.get("run") or "").split()
-            again += (e.get("reinstall") or "").split()
+            lists.append(((e.get("run") or "").split(), (e.get("reinstall") or "").split()))
             left += (e.get("left") or "").split()
-    return [], list(dict.fromkeys(run)), list(dict.fromkeys(again)), list(dict.fromkeys(left))
+    run, again = merged(lists)
+    return [], run, again, list(dict.fromkeys(left))
 
 
 def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
@@ -363,8 +385,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
         return None, f"no recorded path from {have or 'no edition'} to {eid}: it is installed again at the edition's tag"
     path, run, again, left = found
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
-        run = list(dict.fromkeys((hm.get("run") or "").split() + run))
-        again = list(dict.fromkeys((hm.get("reinstall") or "").split() + again))
+        run, again = merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)])
         left = list(dict.fromkeys((hm.get("left") or "").split() + left))
     if not have:
         if not commit:
@@ -627,15 +648,16 @@ def patch(a, inv):
         roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch",
                             fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
-        if add_run:
-            values["run"] = " ".join(dict.fromkeys((m.get("run") or "").split() + add_run))
-        if add_again:
-            values["reinstall"] = " ".join(dict.fromkeys((m.get("reinstall") or "").split() + add_again))
+        new_run, new_again = merged([((m.get("run") or "").split(), (m.get("reinstall") or "").split()), (add_run, add_again)])
+        # a role the edition marks + that records itself at the patch's commit would be installed wherever a move reaches it
+        refuse_blind([], {r[1:] for r in new_run if r.startswith("+")}, set(), a.commit)
+        if add_run or add_again:
+            values["run"], values["reinstall"] = " ".join(new_run), " ".join(new_again)
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
-            values["run.long"] = " ".join(dict.fromkeys((m.get("run.long") or "").split() + add_run))
-            values["reinstall.long"] = " ".join(dict.fromkeys((m.get("reinstall.long") or "").split() + add_again))
+            long_run, long_again = merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()), (add_run, add_again)])
+            values["run.long"], values["reinstall.long"] = " ".join(long_run), " ".join(long_again)
             if left:
                 values["left.long"] = " ".join(sorted(set((m.get("left.long") or "").split()) | left))
         if values:

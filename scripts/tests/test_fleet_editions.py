@@ -1335,3 +1335,30 @@ def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatc
     monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["3-base-server", "kiwix"])
     notes = editions._notes(THIS, releases.read_manifest(THIS), "iiab-2026.09")
     assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes
+
+
+def test_a_patch_after_which_a_role_marked_plus_records_itself_is_refused_until_named_plainly(scratch, fake, bench_less, monkeypatch):
+    """hardening was marked + at the cut; the patch makes it write its installed line: marked, it would be installed
+    on every box. The patch stops; naming it --run (the patch's word is the newest) turns the mark off."""
+    _edition(scratch, extra="run=+hardening kiwix\n")
+    _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening now records itself
+    with pytest.raises(SystemExit, match="hardening records itself in the state file"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x"])
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--run", "hardening"]) == 0
+    run = releases.read_manifest(THIS)["run"].split()
+    assert "hardening" in run and "+hardening" not in run, run
+
+
+def test_a_roles_last_word_decides_its_mark_over_a_path():
+    """E1 installs kolibri again and runs uv; E2 marks kolibri + and names uv plainly: the newer word wins, never both."""
+    run, again = editions.merged([(["uv", "kiwix"], ["kolibri"]), (["+kolibri", "kiwix"], []), (["+uv"], []), (["uv"], [])])
+    assert run == ["uv", "kiwix", "+kolibri"] and again == [], (run, again)
+
+
+def test_a_role_the_commit_does_not_carry_is_refused(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra="run=kiwix\n")
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "  origin/edition/x\n", "") if "--contains" in argv
+                        else (0, "kiwix\n", "") if "edition-reach.py" in " ".join(argv)
+                        else (128, "", "") if argv[3:5] == ["cat-file", "-e"] and argv[-1].endswith(":roles/osm-vector-maps/tasks") else (0, "", ""))
+    with pytest.raises(SystemExit, match="osm-vector-maps: not in"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--run", "osm-vector-maps"])
