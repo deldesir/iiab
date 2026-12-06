@@ -1409,3 +1409,26 @@ def test_the_hardening_advice_to_an_offline_box_on_no_edition_and_to_a_checkout_
     assert "installed again at an edition's tag" in said, said
     moved = editions.hardening_advice(box, checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C2, hardening="unrecorded")[1], []))
     assert "once it stands on an edition" in moved, moved
+
+
+def test_a_move_check_that_cannot_read_the_box_changes_nothing(scratch, fake, bench_less):
+    """No answer from the box (its ssh failed): whether a move is under way is not known, so nothing is written or run."""
+    cat = scratch / "catalog.yml"
+    cat.write_text(cat.read_text().replace("  library:\n    kind: box\n", "  library:\n    kind: box\n    role: kiwix\n"
+                                          "    switches: {kiwix_install: true, kiwix_enabled: true}\n"))
+    fake.hosts["school.example.test"]["run"]["fleet-edition.moving"] = (255, "ssh: connect to host: No route to host")
+    with pytest.raises(SystemExit, match="could not be read"):
+        cli.main(["apps", "box-004", "disable", "library"])
+    assert not [c for c in fake.calls if c[0] == "run_on" and "local_vars.yml" in c[2]]
+
+
+def test_the_hardening_advice_to_an_offline_box_at_an_editions_tag_or_moved_by_hand(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra=f"published={TODAY} current\n")                           # THIS at C1
+    inv = config.load_inventory()
+    offline = dict(next(b for b in inv["boxes"] if b["id"] == "box-004"), mode="push")
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))
+    at_tag = editions.hardening_advice(offline, checks.parse_probe(_probe_with(iiab_edition="", iiab_commit=C1, hardening="unrecorded")[1], []))
+    assert "its agent moves it" in at_tag, at_tag
+    moved = editions.hardening_advice(offline, checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C2,
+                                                                               hardening="unrecorded")[1], []))
+    assert "put back where its stamp says" in moved and "its agent moves it" not in moved, moved

@@ -1029,8 +1029,12 @@ def hardening_advice(box: dict, raw: dict) -> str:
     from a commit whose hardening writes the line; a box on no edition, or at an older commit, takes an edition first
     (a role run moves a box on master to master's head, past the edition)."""
     run = "on the box, ./runrole hardening in /opt/iiab/iiab" if box["mode"] == "push" else f"fleet runrole {box['id']} hardening"
-    if box["mode"] == "push":
-        move = "its agent moves it" if raw.get("iiab_edition") else "installed again at an edition's tag, as its agent takes editions only there"
+    if stale_stamp(raw):                          # its checkout moved by hand: an agent sees its stamp, not where it stands
+        move = "its checkout put back where its stamp says, or installed again at the edition's tag"
+    elif box["mode"] == "push":
+        at_tag = not raw.get("iiab_edition") and str(raw.get("iiab_commit") or "") in edition_commits()
+        move = ("its agent moves it" if raw.get("iiab_edition") or at_tag else
+                "installed again at an edition's tag, as its agent takes editions only there")
     else:
         move = f"fleet upgrade {box['id']}, or installed again at the edition's tag if it is past it"
     at = str(raw.get("iiab_commit") or "")

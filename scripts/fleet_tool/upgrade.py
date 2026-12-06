@@ -442,8 +442,11 @@ def refuse_while_moving(box: dict) -> None:
     setting until the move ends or its way back finishes it."""
     if is_frappe(box):
         return
-    rc, out = run_on(box, "test -e /etc/iiab/fleet-edition.moving && echo moving || true")
-    if rc == 0 and "moving" in out:
+    rc, out = run_on(box, "test -e /etc/iiab/fleet-edition.moving && echo moving || echo still")
+    words = out.split()
+    if rc != 0 or not ({"still", "moving"} & set(words)):   # not read (no answer from the box): nothing is changed either
+        sys.exit(f"fleet: whether a move between editions is under way on {box['id']} could not be read (rc={rc}): nothing was changed; try again")
+    if "moving" in words:
         sys.exit(f"fleet: a move between editions is under way or stopped half way on {box['id']}: let it end (or fleet rollback {box['id']}"
                  " finishes it), then try again; nothing was changed")
 
@@ -493,6 +496,8 @@ def cmd_runrole(a, inv):
     for _ in range(360):                       # follow for up to 2 h
         time.sleep(20)
         rc, out = run_on(box, f"wc -l < {log} 2>/dev/null; systemctl is-active {unit} 2>/dev/null")
+        if rc == 255 or rc == 124:             # ssh failed or timed out: the box was not read, the unit has not ended for that
+            continue
         parts = out.split()
         n = int(parts[0]) if parts and parts[0].isdigit() else 0
         active = parts[-1] if parts else "unknown"
