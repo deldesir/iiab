@@ -437,6 +437,17 @@ def cmd_console_update(a, inv):
     return 0 if code == "200" else 1
 
 
+def refuse_while_moving(box: dict) -> None:
+    """A box without a bench in a move between editions (under way, or stopped half way) takes no role run and no new
+    setting until the move ends or its way back finishes it."""
+    if is_frappe(box):
+        return
+    rc, out = run_on(box, "test -e /etc/iiab/fleet-edition.moving && echo moving || true")
+    if rc == 0 and "moving" in out:
+        sys.exit(f"fleet: a move between editions is under way or stopped half way on {box['id']}: let it end (or fleet rollback {box['id']}"
+                 " finishes it), then try again; nothing was changed")
+
+
 def cmd_runrole(a, inv):
     """IIAB roles run on the box itself (`runrole` reads the box's /etc/iiab/local_vars.yml);
     the hub only starts the run and follows its log. With --tags or --vars the run goes through
@@ -447,11 +458,7 @@ def cmd_runrole(a, inv):
     if not re.fullmatch(r"[a-z0-9_-]+", a.role):
         sys.exit("fleet: role name must be a plain role directory name")
     text, names = load_role_vars(Path(a.vars)) if a.vars else ("", [])
-    if not is_frappe(box):                        # a move between editions under way or stopped half way: the role waits for it
-        rc, out = run_on(box, "test -e /etc/iiab/fleet-edition.moving && echo moving || true")
-        if rc == 0 and "moving" in out:
-            sys.exit(f"fleet: a move between editions is under way or stopped half way on {box['id']}: let it end (or fleet rollback {box['id']}"
-                     " finishes it), then run the role")
+    refuse_while_moving(box)                      # a move between editions under way or stopped half way: the role waits for it
     ok, note = refresh_checkout(box)
     if not ok:
         sys.exit(f"fleet: {note}")
@@ -474,7 +481,8 @@ def cmd_runrole(a, inv):
         cmd = f"cd /opt/iiab/iiab && ./runrole {a.role} {log}"      # runrole only runs from the top of the checkout
     unit = f"fleet-runrole-{int(time.time())}"
     # under the release lock that moves and upgrades take: never beside one (a move, or an upgrade, started meanwhile waits its turn)
-    cmd = f"flock -n /run/lock/bench-release.lock /bin/bash -lc {shlex.quote(cmd)} || {{ echo 'RUNROLE-FAILED: an upgrade or a move is running on this box'; exit 1; }}"
+    cmd = (f"flock -n -E 75 /run/lock/bench-release.lock /bin/bash -lc {shlex.quote(cmd)}; rc=$?; "
+           f"[ $rc -ne 75 ] || echo 'RUNROLE-FAILED: an upgrade or a move is running on this box; nothing was run' >> {log}; exit $rc")
     rc, out = run_on(box, f"systemd-run --unit={unit} --collect --setenv=HOME=/root /bin/bash -lc {shlex.quote(cmd)}")
     if rc != 0:
         print(out)

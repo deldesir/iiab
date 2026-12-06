@@ -1029,11 +1029,15 @@ def hardening_advice(box: dict, raw: dict) -> str:
     from a commit whose hardening writes the line; a box on no edition, or at an older commit, takes an edition first
     (a role run moves a box on master to master's head, past the edition)."""
     run = "on the box, ./runrole hardening in /opt/iiab/iiab" if box["mode"] == "push" else f"fleet runrole {box['id']} hardening"
-    move = "its agent moves it" if box["mode"] == "push" else f"fleet upgrade {box['id']}"
+    if box["mode"] == "push":
+        move = "its agent moves it" if raw.get("iiab_edition") else "installed again at an edition's tag, as its agent takes editions only there"
+    else:
+        move = f"fleet upgrade {box['id']}, or installed again at the edition's tag if it is past it"
     at = str(raw.get("iiab_commit") or "")
     said = "hardening is applied but its state file does not record it, so an edition's hardening fix skips this box: "
     readable = re.fullmatch(r"[0-9a-f]{40}", at) is not None and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{at}^{{commit}}"])[0] == 0
-    if raw.get("iiab_edition") and readable and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{at}:roles/hardening/tasks"])[0] == 0 \
+    if raw.get("iiab_edition") and not stale_stamp(raw) and readable \
+            and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{at}:roles/hardening/tasks"])[0] == 0 \
             and not writes_no_installed_line("hardening", at):
         return said + f"{run}, once"
     return said + f"once it stands on an edition whose hardening writes the line ({move}), {run}, once"

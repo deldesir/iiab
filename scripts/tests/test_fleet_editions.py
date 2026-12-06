@@ -1360,7 +1360,7 @@ def test_the_hardening_advice_fits_where_the_box_stands(scratch, fake, bench_les
         return [str(x) for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
     monkeypatch.setattr(fake, "run_local", lambda argv: (1, "", "") if argv[3:5] == ["grep", "-q"] else (0, "", ""))   # an older hardening
     older = edition_findings(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1, hardening="unrecorded")
-    assert any("once it stands on an edition whose hardening writes the line (fleet upgrade box-004), fleet runrole box-004 hardening" in x
+    assert any("once it stands on an edition whose hardening writes the line (fleet upgrade box-004" in x and "fleet runrole box-004 hardening" in x
                for x in older), older
     monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))
     nowhere = edition_findings(iiab_edition="", iiab_commit=C1, hardening="unrecorded")
@@ -1373,3 +1373,39 @@ def test_runrole_waits_for_a_move_between_editions(scratch, fake, bench_less, ca
     fake.hosts["school.example.test"]["run"]["fleet-edition.moving"] = (0, "moving\n")
     with pytest.raises(SystemExit, match="a move between editions is under way or stopped half way"):
         cli.main(["runrole", "box-004", "hardening"])
+
+
+def test_apps_sets_no_switch_on_a_box_whose_move_is_under_way(scratch, fake, bench_less):
+    """Mid-move, fleet apps changes nothing: the move would run its roles with the new setting."""
+    cat = scratch / "catalog.yml"                                                # library switched through the box's own vars
+    cat.write_text(cat.read_text().replace("  library:\n    kind: box\n", "  library:\n    kind: box\n    role: kiwix\n"
+                                          "    switches: {kiwix_install: true, kiwix_enabled: true}\n"))
+    fake.hosts["school.example.test"]["run"]["fleet-edition.moving"] = (0, "moving\n")
+    with pytest.raises(SystemExit, match="nothing was changed"):
+        cli.main(["apps", "box-004", "disable", "library"])
+    assert not [c for c in fake.calls if c[0] == "run_on" and "local_vars.yml" in c[2]]
+
+
+def test_a_refused_lock_is_said_where_the_hub_reads_and_never_blamed_for_a_role_failure(scratch, fake, capsys, monkeypatch):
+    from fleet_tool import upgrade
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    run = fake.hosts["shop.example.test"]["run"]
+    run["git fetch -q origin master"] = (0, "IIAB-OK abc1234")
+    run["systemd-run"] = (0, "")
+    run["wc -l <"] = (0, "2\ninactive")
+    run["sed -n '1,2p'"] = (0, "PLAY RECAP\nfailed=0 unreachable=0")
+    run["tail -n 25"] = (0, "ok=3 changed=0 unreachable=0 failed=0")
+    assert cli.main(["runrole", "shop", "wuzapi"]) == 0
+    started = next(c[2] for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2])
+    assert "flock -n -E 75 /run/lock/bench-release.lock" in started and "[ $rc -ne 75 ] ||" in started and "fleet-runrole-wuzapi-" in started, started
+
+
+def test_the_hardening_advice_to_an_offline_box_on_no_edition_and_to_a_checkout_moved_by_hand(scratch, fake, bench_less, monkeypatch):
+    inv = config.load_inventory()
+    box = dict(next(b for b in inv["boxes"] if b["id"] == "box-004"))
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))
+    offline = dict(box, mode="push")
+    said = editions.hardening_advice(offline, checks.parse_probe(_probe_with(iiab_edition="", iiab_commit=C1, hardening="unrecorded")[1], []))
+    assert "installed again at an edition's tag" in said, said
+    moved = editions.hardening_advice(box, checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C2, hardening="unrecorded")[1], []))
+    assert "once it stands on an edition" in moved, moved
