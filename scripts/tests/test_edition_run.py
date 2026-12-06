@@ -66,7 +66,7 @@ class Lab:
         self.c0 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 1\n", "roles/kolibri/tasks/main.yml": "port: '{{ kolibri_port }}'\n",
                                       "roles/nginx/tasks/main.yml": "nginx: 1\n", "roles/3-base-server/tasks/main.yml": "stage: 1\n",
                                       # each records itself as IIAB's roles do: a box tells from its state file whether it carries it
-                                      **{f"roles/{r}/tasks/install.yml": f"- lineinfile: {r}_installed: True\n" for r in ("kiwix", "kolibri", "nginx")},
+                                      **{f"roles/{r}/tasks/install.yml": "- lineinfile:\n    path: '{{ iiab_state_file }}'\n" + f"    line: '{r}_installed: True'\n" for r in ("kiwix", "kolibri", "nginx")},
                                       "vars/default_vars.yml": "kolibri_port: 8009\nkiwix_port: 3000\n"}, "c0")
         self.c1 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 2\n", "roles/nginx/tasks/main.yml": "nginx: 2\n"}, "c1")
         self.c2 = _commit(self.seed, {"vars/default_vars.yml": "kolibri_port: 8010\nkiwix_port: 3000\n"}, "c2")
@@ -844,7 +844,7 @@ def test_a_stage_installs_nothing_the_box_never_installed_and_keeps_the_installs
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
     assert rc == 0 and verdict.startswith("EDITION-OK"), log
     said = dict(ln.split(" extra=") for ln in (lab.tmp / "extra").read_text().splitlines())
-    assert said["3-base-server"] == '"nginx_install":False,' and said["kiwix"] == "" and said["kolibri"] == "", said   # nginx: never installed here
+    assert said["3-base-server"] == '"nginx_install":False,"nginx_enabled":False,' and said["kiwix"] == "" and said["kolibri"] == "", said   # nginx: never installed here
     assert "STAGE=9\n" in (lab.etc / "iiab.env").read_text() and "STAGE in iiab.env, 9 when the move started, was set to 3" in log, log
 
 
@@ -894,7 +894,7 @@ def test_a_stage_whose_runrole_cannot_hold_a_role_back_fails_rather_than_install
     (lab.etc / "local_vars.yml").write_text("nginx_install: True\nkiwix_install: True\nbluetooth_install: True\n")
     stage = lab.commit({"roles/3-base-server/tasks/main.yml": "- name: NGINX\n  include_role:\n    name: nginx\n- name: KIWIX\n  include_role:\n"
                                                              "    name: kiwix\n  when: kiwix_install\n",
-                        "roles/bluetooth/tasks/install.yml": "- lineinfile: bluetooth_installed: True\n"}, "the stage changed")   # another stage's role
+                        "roles/bluetooth/tasks/install.yml": "- lineinfile:\n    path: '{{ iiab_state_file }}'\n    line: 'bluetooth_installed: True'\n"}, "the stage changed")   # another stage's role
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
     assert rc == 1 and "stage 3-base-server (it would install nginx) failed" in verdict and "back at" in verdict, log
     assert lab.head() == (lab.c0, "master") and not any(c.startswith("3-base-server") for c in lab.ran()), log

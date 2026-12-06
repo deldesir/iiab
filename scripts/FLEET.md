@@ -507,8 +507,9 @@ The retired roles under `0-DEPRECATED-ROLES` run nowhere and are never reached; 
 before every role, counts as a stage (a change confined to it is named or left like any stage's). A
 file moved between two roles reaches both, and a file name git would quote is read as it is. How a reached role is run is the edition's word: `cut` and `patch` stop until
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
-or left on purpose (`--leave`); a stage is run, never installed again. A role that writes no installed
-line in its own files (`hardening`: applied whole, safe to run again) cannot be told carried or not
+or left on purpose (`--leave`); a stage is run, never installed again. A role that never writes to the
+state file in its own files (`hardening`: applied whole, safe to run again; IIAB's roles record
+themselves through `iiab_state_file`) cannot be told carried or not
 from a box's state file, so a box runs it wherever a move reaches it: `cut` and `patch` name such a
 role only with `--every` (one every box of the line carries) or leave it. A change outside the roles (a
 script, a playbook) is printed for the record; the edition names the stage role that applies it, or
@@ -532,7 +533,7 @@ box holds a version of it (the file at another size, or the same name at another
 directory, as ZIM files are named); one it holds no version of is not part of its library and is
 left, and a patch of the box's own edition weighs no content at all.
 The box reads what its own move reaches, from the commit it stands at to the edition's: every
-reached role it carries (one it installed, or one that writes no installed line), and every stage
+reached role it carries (one it installed, or one that never writes to the state file), and every stage
 whose directory changed, must be named by the manifest it
 was given or left on purpose, or the move stops before anything is touched, so a list short of the box's own
 move never lets a role be skipped. The upgrade then moves the checkout, fast-forward only, onto the
@@ -541,8 +542,10 @@ move reaches (their directory changed, or files outside the roles did, such as a
 installs), first, then the named roles this move reaches, of those the box carries. A stage includes
 every role whose `X_install` the box's settings say True and installs those not installed, and
 writes its own number as the install's `STAGE` in `/etc/iiab/iiab.env`: it runs with every role the
-box never installed held back (`X_install: False`, handed to `runrole` in `RUNROLE_EXTRA_VARS`; at a
-commit whose `runrole` does not read it yet, a stage that would install one fails instead), and
+box never installed held back (`X_install: False` with `X_enabled: False`, which 0-init's check
+requires, handed to `runrole` in `RUNROLE_EXTRA_VARS`; at a commit whose `runrole` does not read it
+yet, a copy of that `runrole` given the one line runs the stage, and a stage that would install a role
+of its own fails when no copy can be made), and
 `STAGE` is put back as it was when the move started (a named role this move does not
 reach, or the box never installed, is said and not run, so a move installs nothing new and installs
 nothing again that it did not change; a role to install again whose lines a failed reinstall took
@@ -592,8 +595,8 @@ a time, running those roles again (installed again where the move installed them
 edition at last; a move under way, in either direction, in `/etc/iiab/fleet-edition.moving`, so a
 run that stopped anywhere (a failed role on the way back, a power cut, its very last line) is
 finished by the next `fleet rollback`, its record put right, and nothing moves forward over it (a cut
-in git's own checkout leaves files half written and git's lock: the move's, which the way back puts
-back by force); a record that cannot be written (a full disk) ends the move the same way, never with
+in git's own checkout leaves files half written, new files untracked, and git's lock: the move's,
+which the way back puts back by force and removes); a record that cannot be written (a full disk) ends the move the same way, never with
 an OK the way back could not follow; a
 way back to a box that was on master puts master where the box stood (its next refresh fetches it
 forward again). An

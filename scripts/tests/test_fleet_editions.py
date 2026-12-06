@@ -1252,3 +1252,14 @@ def test_a_rehearsal_refuses_a_practice_box_whose_checkout_was_moved_by_hand(scr
     with pytest.raises(SystemExit, match="moved by hand since its last move"):
         cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
     assert "rehearsed.current" not in releases.read_manifest(THIS)
+
+
+def test_the_lines_first_edition_names_a_role_that_never_writes_to_the_state_file_only_on_purpose(scratch, fake, bench_less, monkeypatch):
+    """No head on the line, so no change to read: the roles the cut names are judged all the same."""
+    _catalog_with_rows(scratch)
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    monkeypatch.setattr(fake, "run_local", lambda argv: (1, "", "") if argv[3:5] == ["grep", "-q"] and argv[-1] == "roles/hardening/" else (0, "", ""))
+    with pytest.raises(SystemExit, match="hardening writes no installed line"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
+    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--every", "hardening"]) == 0
+    assert releases.read_manifest(THIS)["run"] == "hardening"

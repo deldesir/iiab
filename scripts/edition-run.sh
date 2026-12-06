@@ -75,19 +75,29 @@ installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_S
 # A role that writes no installed line in its own files (hardening: applied whole, safe to run again) cannot
 # be told carried or not from the state file. The hub names such a role only on purpose (fleet edition cut
 # and patch --every), and it runs on every box a move reaches.
-records_itself() { git grep -q -e "_installed" "$1" -- "roles/$2/" 2>/dev/null; }
+records_itself() { git grep -q -e "iiab_state_file" "$1" -- "roles/$2/" 2>/dev/null; }   # IIAB's roles write their line there
 carried() { installed "$1" && return 0; git cat-file -e "$TARGET:roles/$1/tasks" 2>/dev/null && ! records_itself "$TARGET" "$1"; }
 # every role of the checkout this box never installed, held back for a stage's run: a stage includes each
-# role whose X_install its settings say True, and installs those not installed
+# role whose X_install its settings say True, and installs those not installed. X_enabled goes with it:
+# 0-init, which runs before every role, refuses X_install False with X_enabled True
 held_back() {
-  local d out=""
+  local d v out=""
   for d in $(git ls-tree --name-only HEAD roles/ 2>/dev/null </dev/null | sed 's#^roles/##'); do
     [[ "$d" =~ ^[a-z][a-z0-9_-]*$ ]] || continue          # the stages (a digit first) and odd names left out
     installed "$d" && continue
     records_itself HEAD "$d" || continue                  # one that writes no installed line is no stage's to install
-    out+="\"$(role_var "$d")_install\":False,"
+    v=$(role_var "$d"); out+="\"${v}_install\":False,\"${v}_enabled\":False,"
   done
   printf '%s' "$out"
+}
+# at a commit whose runrole does not read RUNROLE_EXTRA_VARS yet: a copy of it given the one line that does, run
+# from the checkout as the original is (its path printed; nothing when no copy can be made, its lines unknown)
+runrole_copy() {
+  local t; t=$(mktemp "${TMPDIR:-/tmp}/runrole.XXXXXX") || return 0
+  printf '%s\n' '[[ "${RUNROLE_EXTRA_VARS:-}" =~ ^(\"[a-z0-9_]+\":(True|False),)*$ ]] && ARGS="$ARGS${RUNROLE_EXTRA_VARS:-}"' > "$t.line" \
+    && sed "/^ARGS=\"--extra-vars {/r $t.line" "$RUNROLE" > "$t" 2>/dev/null </dev/null && chmod 700 "$t" \
+    && grep -q RUNROLE_EXTRA_VARS "$t" && { rm -f "$t.line"; printf '%s' "$t"; return 0; }
+  rm -f "$t" "$t.line"
 }
 # the roles a stage includes (include_role or import_role, by name), read from its tasks at the checkout's commit
 stage_includes() {
@@ -209,17 +219,21 @@ root_floor() {
   [ "${free:-0}" -ge "$ROOT_FLOOR_GB" ] || fail "/ has ${free:-?} GB free; a role run needs $ROOT_FLOOR_GB GB: nothing was touched"
 }
 run_roles() {   # run_roles <reinstall list> role…: every role in turn; the first that fails stops the list
-  local again=" $1 " r flag extra; shift
+  local again=" $1 " r flag extra rr copy; shift
   RAN=()
   for r in "$@"; do
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
     extra=""; case "$r" in [0-9]-*) extra=$(held_back) ;; esac   # a stage installs nothing this box never installed
-    # a commit from before runrole took RUNROLE_EXTRA_VARS (a way back to one, mostly) cannot hold them back: the
-    # stage fails rather than install what the box never had
-    if [ -n "$extra" ] && ! grep -q RUNROLE_EXTRA_VARS "$RUNROLE" 2>/dev/null </dev/null && [ -n "$(would_install "$r" "$extra")" ]; then
-      echo "-- stage $r would install $(would_install "$r" "$extra"), which this box never installed, and this commit's runrole cannot hold that back: not run"
-      keep_services || true
-      FAILED_ROLE="stage $r (it would install $(would_install "$r" "$extra"))"; return 1
+    rr=$RUNROLE copy=""
+    if [ -n "$extra" ] && ! grep -q RUNROLE_EXTRA_VARS "$RUNROLE" 2>/dev/null </dev/null; then
+      # a commit from before runrole read RUNROLE_EXTRA_VARS (a way back to one, mostly): its runrole, given the line
+      copy=$(runrole_copy); [ -n "$copy" ] && rr=$copy
+      # and when no copy can be made, the stage fails rather than install what the box never had
+      if [ -z "$copy" ] && [ -n "$(would_install "$r" "$extra")" ]; then
+        echo "-- stage $r would install $(would_install "$r" "$extra"), which this box never installed, and this commit's runrole cannot hold that back: not run"
+        keep_services || true
+        FAILED_ROLE="stage $r (it would install $(would_install "$r" "$extra"))"; return 1
+      fi
     fi
     # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
     # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)
@@ -228,10 +242,12 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
-    if ! RUNROLE_EXTRA_VARS=$extra setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
+    if ! RUNROLE_EXTRA_VARS=$extra setsid -w $rr $flag "$r" "$LOG.ansible" </dev/null; then
+      [ -n "$copy" ] && rm -f "$copy"
       keep_services || true                   # what the roles that ran turned off, on again before anything else
       FAILED_ROLE="role $r"; return 1
     fi
+    [ -n "$copy" ] && rm -f "$copy"
   done
   keep_services
 }
@@ -307,6 +323,7 @@ if [ "$MODE" = rollback ]; then
       BACK=$(sval TO_COMMIT "$STAMP.moving"); BACK_BRANCH=$(sval TO_BRANCH "$STAMP.moving")
     else
       BACK=$(sval FROM_COMMIT "$STAMP.moving"); BACK_BRANCH=$(sval FROM_BRANCH "$STAMP.moving")
+      CUT_TO=$(sval TO_COMMIT "$STAMP.moving"); [[ "$CUT_TO" =~ ^[0-9a-f]{40}$ ]] || CUT_TO=""   # where the cut move was going
     fi
     POP=$(sval POP "$STAMP.moving")
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
@@ -349,6 +366,13 @@ if [ "$MODE" = rollback ]; then
     || fail "the record of the way back could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"
   echo "back from $(git rev-parse --short HEAD) to $(git rev-parse --short "$BACK"): roles ${ROLES[*]:-none}"
   checkout_to "$BACK" "$BACK_BRANCH" || fail "git checkout of $BACK failed"
+  if [ -n "${CUT_TO:-}" ]; then
+    # files a checkout cut short wrote for the commit it was going to, which the one it returned to does not carry:
+    # untracked now, they would stop the next move's checkout; the move's own, removed
+    git ls-files --others -z 2>/dev/null </dev/null | while IFS= read -r -d '' f; do
+      git cat-file -e "$CUT_TO:$f" 2>/dev/null && ! git cat-file -e "HEAD:$f" 2>/dev/null && rm -f -- "$f" && echo "   ($f, written by the checkout that was cut, removed)"
+    done
+  fi
   if ! run_roles "$AGAIN" "${ROLES[@]}"; then
     fail "$FAILED_ROLE failed on the way back: the checkout is at $(git rev-parse --short HEAD) and it did not finish; fleet rollback runs the way back's roles again once the fault is mended"
   fi
@@ -467,7 +491,8 @@ FROM_EDITION=$(sval EDITION "$STAMP")
 if [ "$HEAD_NOW" = "$TARGET" ] && [ "$FROM_EDITION" = "$EDITION" ] && [ "$(sval COMMIT "$STAMP")" = "$TARGET" ]; then
   # the same edition at the same commit: only its line and its end of patching can have moved (a
   # promotion to the long line); the moves behind it are kept
-  write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(sval APPLIED "$STAMP")"
+  write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(sval APPLIED "$STAMP")" \
+    || { rm -f "$STAMP.new"; fail "$EDITION's line and end of patching could not be recorded ($STAMP; free room on $(dirname "$STAMP")): nothing else changed"; }
   rm -f "$HOLD"
   echo "EDITION-OK: $EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10} already; roles run: none"
   exit 0

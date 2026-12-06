@@ -221,7 +221,8 @@ def writes_no_installed_line(role: str, commit: str) -> bool:
         return False
     if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{role}/tasks"])[0] != 0:
         return False
-    return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "_installed", commit, "--", f"roles/{role}/"])[0] == 1
+    # IIAB's roles write their installed line to the state file, {{ iiab_state_file }}: a role that never names it records nothing
+    return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "iiab_state_file", commit, "--", f"roles/{role}/"])[0] == 1
 
 
 def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str,
@@ -236,13 +237,18 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
     if loose:
         sys.exit(f"fleet: the roles {', '.join(loose)} changed {what} and the edition names none of them: --run ROLE (run by name), --reinstall ROLE"
                  " (installed again), or --leave ROLE (it needs no run on a box of this line); a role nobody names never reaches a box")
-    blind = [r for r in changed if r in fresh - every - left and writes_no_installed_line(r, until)]
+    refuse_blind([r for r in changed if r in fresh], every, left, until)
+    if changed:
+        print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
+
+
+def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) -> None:
+    """Stop when a role named now writes no installed line and is not named so on purpose (--every)."""
+    blind = [r for r in named if r not in every | left and writes_no_installed_line(r, until)]
     if blind:
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if len(blind) == 1 else ''} no installed line, so a box cannot tell whether it carries "
                  f"{'it' if len(blind) == 1 else 'them'}, and runs {'it' if len(blind) == 1 else 'them'} wherever a move reaches: --every ROLE"
                  " names such a role on purpose (one every box of the line carries, as hardening), --leave ROLE leaves it")
-    if changed:
-        print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
@@ -489,6 +495,8 @@ def cut(a, inv):
     if head:
         roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}",
                             fresh=set(run_also) | set(reinstall), every=set(every), until=kv["commit"])
+    else:                                         # the line's first edition: no change to read; the roles it names are judged all the same
+        refuse_blind(list(dict.fromkeys(run_also + reinstall)), set(every), left, kv["commit"])
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"# fleet edition {eid} — cut {stamp} from {box['id']}",
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
