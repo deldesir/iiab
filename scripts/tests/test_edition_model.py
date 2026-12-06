@@ -85,6 +85,7 @@ RUNROLE = r"""#!/bin/bash
 flag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }
 ARGS="--extra-vars {\"skip_role_on_error\":False,"
 echo "$flag$1 $(git rev-parse --short HEAD)" >> "$SIM_CALLS"
+[ -d "roles/$1" ] || exit 2
 for v in $(sed -n 's/^\([a-z0-9_]*\)_enabled: True$/\1/p' "$LOCAL_VARS"); do
   inst=False; grep -q "^${v}_install: True" "$LOCAL_VARS" && inst=True
   [[ "$ARGS" == *"\"${v}_install\":False"* ]] && inst=False
@@ -119,11 +120,12 @@ def runrole_text() -> str:
 def edition_lists(changed: list[str]) -> tuple[list[str], list[str]]:
     """The editor's word on the roles that changed: hardening marked to run on every box (it writes no installed
     line, and every box carries it), a stage left (a move never runs one), the others run where installed."""
-    run = [f"+{r}" if r == "hardening" else r for r in changed if not re.match(r"\d-", r)]
+    run = [f"+{r}" if r in EVERY_BOX else r for r in changed if not re.match(r"\d-", r)]
     return run, [r for r in changed if re.match(r"\d-", r)]
 
 
-RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
+RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")
+EVERY_BOX = ("hardening", "banner")                        # roles that write no installed line and that every box carries (banner comes later)    # roles that write their installed line, as IIAB's do
 STAGE = "3-base-server"
 
 
@@ -221,9 +223,9 @@ class SimBox:
         return p.read_text().splitlines() if p.exists() else []
 
     def carries(self) -> set[str]:
-        """What the box truly carries: the roles it installed, hardening (on every box, writing no installed
-        line), and the install's stages."""
-        return self.installed_roles() | {"hardening"}
+        """What the box truly carries: the roles it installed, and those every box carries that write no installed
+        line (hardening; banner, once it comes)."""
+        return self.installed_roles() | set(EVERY_BOX)
 
     def probe(self) -> str:
         s, h = self.stamped() or {}, self.pause()
@@ -553,8 +555,9 @@ class Fleet:
         role = roles or rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri", "hardening", "hardening kolibri", STAGE, f"{STAGE} kiwix", "nextcloud",
                                     "social-code", "social-code kiwix"])
         files = {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}
-        if self.tick == 1:
+        if self.tick == 1:                         # the first edition's commit: the fork's runrole moves on, and banner comes
             files["runrole"] = runrole_text() + "# the fork's runrole moves on\n"
+            files["roles/banner/tasks/main.yml"] = role_text("banner", self.tick)
         return commit_files(self.seed, files, f"c{self.tick}")
 
     def head(self) -> str:
