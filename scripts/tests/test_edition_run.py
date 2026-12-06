@@ -792,14 +792,14 @@ def _hardening_patch(lab):
     return fix
 
 
-def test_a_role_marked_to_run_on_every_box_runs_where_its_state_file_says_nothing(lab):
+def test_a_role_that_records_itself_runs_where_the_box_records_it(lab):
+    """hardening, once it records itself: a box whose state file names it runs the fix."""
     fix = _hardening_patch(lab)
-    m = lab.manifest(commit=lab.c0, run="+hardening", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
+    (lab.etc / "iiab_state.yml").write_text((lab.etc / "iiab_state.yml").read_text() + "hardening_installed: True\n")
+    m = lab.manifest(commit=lab.c0, run="hardening", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
     rc, verdict, log = lab.run("upgrade", m)
     assert rc == 0 and verdict.startswith("EDITION-OK") and lab.stamped()["COMMIT"] == fix, log
     assert lab.ran() == [f"hardening {fix[:7]}"], log
-
-
 
 
 def test_a_rollback_keeps_on_a_unit_enabled_before_the_move_and_started_since(lab):
@@ -842,8 +842,8 @@ def test_a_move_whose_record_cannot_be_written_ends_as_one_stopped_half_way(lab)
     assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
 
 
-def test_a_role_that_records_nothing_is_not_run_unless_marked(lab):
-    """hardening, named plainly (the hub never names it so): no state line says the box carries it, so it is not run."""
+def test_a_role_the_box_does_not_record_is_not_run(lab):
+    """hardening, on a box whose state file does not name it: not run (a move installs nothing new)."""
     fix = _hardening_patch(lab)
     m = lab.manifest(commit=lab.c0, run="hardening kiwix", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
     rc, verdict, log = lab.run("upgrade", m)

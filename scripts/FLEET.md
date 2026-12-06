@@ -485,7 +485,7 @@ release and `os` it was cut from, the `until` day it stops being patched, the ro
 cut from carried with their switches, the packages it was rehearsed with (recorded, not enforced:
 security updates keep arriving), the content set (each library file and course pack with its date
 and size, the first 2000 per content root, and a total per root), `run=` (the roles a move to it
-runs, on the boxes that installed them; one marked `+` runs on every box the move reaches), `reinstall=` (those it installs again) and
+runs, on the boxes that installed them), `reinstall=` (those it installs again) and
 `left=` (those left on purpose), its patches (`patch.N=<commit or -> <date> <security|content>
 <note>`), the record of each rehearsal (`rehearsed.<line>=<box> <from> <from commit> <date> ok
 <commit> <digest of the lists it ran>`), of its publication, and of the edition its boxes move from
@@ -507,23 +507,14 @@ The retired roles under `0-DEPRECATED-ROLES` run nowhere and are never reached; 
 before every role, counts as a stage. A
 file moved between two roles reaches both, and a file name git would quote is read as it is. How a reached role is run is the edition's word: `cut` and `patch` stop until
 each role a change reaches since the line's head (or in the patch) is named (`--run`, `--reinstall`)
-or left on purpose (`--leave`). A plain name runs on the boxes whose state file records the role
-installed, so a move installs nothing new. A role that writes no installed line (`hardening`: applied
-whole, safe to run again) is named with `--every`, which marks it `+` in `run=`: it runs on every box
-the move reaches. `cut` and `patch` refuse to name such a role plainly (it would run nowhere), read by
-whether its files name the state file (`iiab_state_file`, or its path `iiab_state.yml`); only the hub
-reads that, a box never does. A move never runs a stage: a stage includes roles by conditions a box
+or left on purpose (`--leave`). A named role runs on the boxes whose state file records it installed,
+so a move installs nothing new; every role a move runs records itself so, the fork's `hardening`
+included (`hardening_installed: True`, written by its own last task). `cut` and `patch` refuse to name a
+role that writes no installed line (it would run nowhere), read by whether its files name the state
+file (`iiab_state_file`, or its path `iiab_state.yml`); only the hub reads that, a box never does. A move never runs a stage: a stage includes roles by conditions a box
 cannot all foresee, and writes its own number as the install's `STAGE`; a stage that changed is left,
 and the roles in it are named one by one when they change (a fix confined to a stage's own tasks
-reaches a box through a reinstall, or a run of the distribution's play by hand). Over a box's path
-(the hub's copy for one box, the long line's jump, a patch's lists) a role's last word decides its
-mark: the newest edition that names it says whether it is marked `+` or named plainly, never both.
-Which roles every box carries is the fleet's word, kept in the inventory (`every_box_roles`), never read
-from a manifest: whatever the hub writes or sends a box marks such a role `+` wherever it is named, names
-it on its own when it changes, and never installs it again (`--reinstall` is refused); `--every` adds a
-role to the list, only one that writes no installed line. A role that later starts writing one stays
-on the list, so its fix still runs on every box, where its first run writes the line.
-A promotion writes the long line's jump its rehearsal proved. A role the commit does not carry cannot
+reaches a box through a reinstall, or a run of the distribution's play by hand). A promotion writes the long line's jump its rehearsal proved. A role the commit does not carry cannot
 be named; on the
 box, a named role its target does not carry is said and not run, and a way back to a commit that does
 not carry a role runs nothing of it (a role renamed between two commits runs under its own name at
@@ -548,11 +539,11 @@ box holds a version of it (the file at another size, or the same name at another
 directory, as ZIM files are named); one it holds no version of is not part of its library and is
 left, and a patch of the box's own edition weighs no content at all.
 The box reads what its own move reaches, from the commit it stands at to the edition's: every
-reached role it runs (one it installed, or one marked `+`) must be named by the manifest it was given
+reached role it installed must be named by the manifest it was given
 or left on purpose, or the move stops before anything is touched, so a list short of the box's own
 move never lets a role be skipped; a stage that changed is said, never run. The upgrade then moves
 the checkout, fast-forward only, onto the branch `fleet-edition`, and runs through the distribution's
-own `runrole` the named roles this move reaches, of those the box installed and those marked `+` (a
+own `runrole` the named roles this move reaches, of those the box installed (a
 named role this move does not
 reach, or the box never installed, is said and not run, so a move installs nothing new and installs
 nothing again that it did not change; a role to install again whose lines a failed reinstall took
@@ -719,7 +710,8 @@ reach. After every step it holds the rules a fleet keeps:
 - an agent never moves a box the hub reaches, and moves it on once it is offline;
 - a way back with no fault in it ends.
 
-The boxes differ as real ones do: all carry `hardening` (no installed line), one's settings ask for a
+The boxes differ as real ones do: all carry `hardening`, a role that writes no installed line comes
+later and runs nowhere, one's settings ask for a
 role it never installed, one follows the long line where nothing is published, and the editions
 carry a content set no box holds. With `FLEET_OPS_CHECKOUT` set to a checkout of the fleet site app,
 the last box starts reachable and goes offline on the way: its real agent asks the real fleet site

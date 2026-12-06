@@ -15,9 +15,8 @@ rules a fleet must keep:
       is moved
   R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
       person resumed it on the box
-  R9  a move that ends runs every role the box carries that changed on the way (hardening, which writes
-      no installed line and which the editions mark to run on every box, included), at the commit it
-      moved to; a stage is never run
+  R9  a move that ends runs every role the box carries that changed on the way, at the commit it moved
+      to, and its verdict names only roles that ran; a stage is never run
   R10 a run never installs a role the box never installed, and never changes the install's STAGE
   R11 after a rollout, every box the hub moves that had no fault planted and stood before any box in
       trouble is on its target: its line's head, or its own edition's newest patch when its line has
@@ -30,7 +29,8 @@ Each box runs its checkout's own runrole, as a real box does: the install's comm
 not read RUNROLE_EXTRA_VARS yet, and every role run passes 0-init's check (no X_install False with
 X_enabled True); box-102 enables the role it never installed, as IIAB's profiles do.
 
-The boxes differ: every one carries hardening (a role that writes no installed line); box-102's
+The boxes differ: every one carries hardening, which records itself; banner, which writes no installed line,
+comes later and runs nowhere; box-102's
 settings ask for a role it never installed (nextcloud_install: True), which the stage would install;
 box-103 follows the long line, where nothing is published; the editions carry a content set that no box
 holds. With FLEET_OPS_CHECKOUT pointing at a checkout of the fleet site app, the last box starts
@@ -118,14 +118,14 @@ def runrole_text() -> str:
 
 
 def edition_lists(changed: list[str]) -> tuple[list[str], list[str]]:
-    """The editor's word on the roles that changed: hardening marked to run on every box (it writes no installed
-    line, and every box carries it), a stage left (a move never runs one), the others run where installed."""
-    run = [f"+{r}" if r in EVERY_BOX else r for r in changed if not re.match(r"\d-", r)]
-    return run, [r for r in changed if re.match(r"\d-", r)]
+    """The editor's word on the roles that changed, as the hub's cut and patch allow it: a stage left (a move never runs
+    one), a role that writes no installed line left (no box records it), the others run where installed."""
+    run = [r for r in changed if not re.match(r"\d-", r) and r not in UNRECORDED]
+    return run, [r for r in changed if re.match(r"\d-", r) or r in UNRECORDED]
 
 
-RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
-EVERY_BOX = ("hardening", "banner")                        # roles that write no installed line and that every box carries (banner comes later)
+RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud", "hardening")   # roles that write their installed line, as IIAB's do
+UNRECORDED = ("banner",)                                   # a role that writes no installed line (comes later): no box records it
 STAGE = "3-base-server"
 
 
@@ -160,7 +160,7 @@ class SimBox:
         subprocess.run([*GIT, "clone", "-q", str(origin), str(self.co)], check=True)
         _git(self.co, "reset", "-q", "--hard", c0)
         (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\nSTAGE=9\n")
-        (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\n")
+        (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\nhardening_installed: True\n")
         # box-102's settings ask for nextcloud, which it never installed (its install failed, or was never run)
         (self.etc / "local_vars.yml").write_text("kiwix_install: True\nkolibri_install: True\n" + ("nextcloud_install: True\nnextcloud_enabled: True\n" if n == 2 else ""))
         (self.etc / "iiab.ini").write_text("[mysql]\nmysql_enabled = True\n[kiwix]\nkiwix_enabled = True\n")
@@ -223,9 +223,8 @@ class SimBox:
         return p.read_text().splitlines() if p.exists() else []
 
     def carries(self) -> set[str]:
-        """What the box truly carries: the roles it installed, and those every box carries that write no installed
-        line (hardening; banner, once it comes)."""
-        return self.installed_roles() | set(EVERY_BOX)
+        """What the box truly carries: the roles its state file records."""
+        return self.installed_roles()
 
     def probe(self) -> str:
         s, h = self.stamped() or {}, self.pause()
@@ -376,7 +375,7 @@ class Fleet:
         subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
         _git(self.seed, "remote", "add", "origin", str(self.origin))
-        self.c0 = commit_files(self.seed, {"runrole": runrole_text(), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", "social-code", STAGE)},
+        self.c0 = commit_files(self.seed, {"runrole": runrole_text(), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "social-code", STAGE)},
                                       "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
         # the content set the editions carry: one file no box holds any version of, larger than any disk
         # (not part of a box's library: never weighed), and a newer version of one every box holds
@@ -405,7 +404,7 @@ class Fleet:
 """ + ("    edition_line: long\n" if b is self.boxes[2] else "") for i, b in enumerate(self.boxes))
         self.long = self.boxes[2]
         self.gone = False                         # the last box has gone offline
-        (scratch / "fleet.yml").write_text(head + f"every_box_roles: [{', '.join(EVERY_BOX)}]\nboxes:\n" + boxes)
+        (scratch / "fleet.yml").write_text(head + "boxes:\n" + boxes)
         (scratch / "catalog.yml").write_text(CATALOG + BENCH_LESS_SERVICE)
         self.t = SimTransport(self.boxes, self.seed)
         monkeypatch.setattr(transport, "backend", self.t)

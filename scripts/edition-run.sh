@@ -7,9 +7,9 @@
 #   MODE=preflight   every check that can refuse the move; nothing is changed
 #   MODE=upgrade     the box's checkout moved forward to the edition's commit (its newest patch,
 #                    when it has one), fast-forward only, and the roles the edition names run
-#                    (run=, and reinstall= installed again), of the roles this box installed, and a
-#                    role marked + wherever the move reaches it; never a stage; a role that fails
-#                    returns the box to the commit it started from and runs them again
+#                    (run=, and reinstall= installed again), of the roles this box installed (its
+#                    state file records them); never a stage; a role that fails returns the box
+#                    to the commit it started from and runs them again
 #   MODE=rollback    the box returned through the moves it made, one at a time: the checkout back
 #                    to where the last move started and the roles that move ran run again (those it
 #                    installed again, installed again); the apps' data is not restored
@@ -71,17 +71,15 @@ target_of() {
 # runrole's own name for a role's lines in the state file (runrole: calibre-web -> calibreweb, the rest - -> _)
 role_var() { case "$1" in calibre-web) echo calibreweb ;; *) echo "${1//-/_}" ;; esac; }
 installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_STATE" 2>/dev/null; }
-# The edition names how a role runs: a plain name runs where the box installed it (its X_installed line), so a
-# move installs nothing new; a name marked + (fleet edition cut and patch --every: hardening, which writes no
-# installed line and is on every box of the line) runs wherever the move reaches it. A move never runs a stage
-# (N-name): a stage includes roles by conditions no box can all foresee and writes the install's STAGE; the
-# roles in it are named one by one when they change.
-every() { [[ " ${EVERY:-} " == *" $1 "* ]]; }
+# A role the edition names runs where the box installed it (its X_installed line), so a move installs nothing
+# new; every role the fleet moves records itself so (hardening too). A move never runs a stage (N-name): a stage
+# includes roles by conditions no box can all foresee and writes the install's STAGE; the roles in it are named
+# one by one when they change.
 has_state() { grep -q "^$(role_var "$1")_" "$IIAB_STATE" 2>/dev/null; }
 # write a key=value file whole (never sed over it: a value from a manifest is data, not a command)
 write_file() { local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
 newest() { ls "$HISTORY" 2>/dev/null | grep -E '^[0-9]{4}$' | sort | tail -1; }
-role_names() { local r; for r in "$@"; do [[ "$r" =~ ^\+?[a-z0-9][a-z0-9_-]*$ ]] || return 1; done; }
+role_names() { local r; for r in "$@"; do [[ "$r" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1; done; }
 
 case "$MODE" in preflight|upgrade|rollback) ;; *) fail "MODE must be preflight, upgrade or rollback (got $MODE)" ;; esac
 echo "== $(date -Is) edition-run $MODE${MANIFEST:+ $MANIFEST}"
@@ -125,15 +123,6 @@ else
   fi
   read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
-  [[ " ${NAMED_REINSTALL[*]:-} " == *" +"* ]] && fail "the manifest marks a role to install again as run on every box (+): a move installs nothing new"
-  EVERY="" runs=()
-  for r in "${NAMED_RUN[@]}"; do
-    case "$r" in +[0-9]-*) fail "the manifest marks a stage to run on every box (+$r): a move never runs a stage" ;; +*) EVERY+=" ${r#+}"; runs+=("${r#+}") ;; *) runs+=("$r") ;; esac
-  done
-  NAMED_RUN=(${runs[@]+"${runs[@]}"})
-  for r in $EVERY; do
-    [[ " ${NAMED_REINSTALL[*]:-} " == *" $r "* ]] && fail "the manifest marks $r to run on every box (+) and names it to install again: a move installs nothing new"
-  done
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
 fi
@@ -335,10 +324,10 @@ ROLES=() AGAIN=""
 if [ "$HEAD_NOW" = "$TARGET" ]; then
   echo "the checkout is at $EDITION's commit already"
 elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
-  # What this move reaches, read from where the box stands: every reached role this box runs (installed,
-  # or marked +) must be named by the edition (run=, reinstall=) or left on purpose (left=); a list short
-  # of the box's own move stops it here. What runs: the named roles this move reaches, of those the box
-  # installed and those marked +. A stage is said, never run.
+  # What this move reaches, read from where the box stands: every reached role this box installed must be
+  # named by the edition (run=, reinstall=) or left on purpose (left=); a list short of the box's own move
+  # stops it here. What runs: the named roles this move reaches, of those the box installed. A stage is
+  # said, never run.
   PY=""
   for p in $REACH_PYTHONS; do
     command -v "$p" >/dev/null 2>&1 && "$p" -c 'import yaml' 2>/dev/null && { PY=$p; break; }
@@ -350,7 +339,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   while read -r a b; do
     [ -n "$a" ] || continue
     if [ "$a" = stage ]; then STAGED+="$b "; continue; fi
-    installed "$a" || every "$a" || continue
+    installed "$a" || continue
     HERE+=("$a")
     [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
   done <<< "$reached"
@@ -365,7 +354,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
     # a role the edition's commit does not carry (removed, or renamed: the new name is another role) has nothing to run
     git cat-file -e "$TARGET:roles/$r/tasks" 2>/dev/null || { echo "role $r, named by $EDITION, is not in its commit: not run"; continue; }
     if [[ " ${HERE[*]:-} " == *" $r "* ]]; then ROLES+=("$r")
-    elif installed "$r" || every "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
+    elif installed "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
     else echo "role $r, named by $EDITION, is not installed here: not run"; fi
   done
   for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done

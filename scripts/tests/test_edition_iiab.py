@@ -34,11 +34,6 @@ def test_a_role_named_plainly_runs_only_where_the_box_installed_it(lab, role, te
     assert f"role {role}, named by iiab-2026.12, is not installed here: not run" in log
 
 
-def test_a_role_marked_plus_runs_wherever_the_move_reaches_it(lab):
-    cb = _role_changed(lab, "hardening", "fail2ban: 1\n")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="+hardening kiwix kolibri nginx"))
-    assert rc == 0 and verdict.startswith("EDITION-OK") and f"hardening {cb[:7]}" in lab.ran(), log
-    assert lab.run("rollback")[1].startswith("EDITION-ROLLBACK-OK") and lab.ran()[0].startswith("hardening ")   # and again on the way back
 
 
 def test_a_stage_is_never_run_and_never_stops_a_move(lab):
@@ -50,11 +45,6 @@ def test_a_stage_is_never_run_and_never_stops_a_move(lab):
     assert "stages changed (a move runs none): 3-base-server" in log
 
 
-@pytest.mark.parametrize("run,reinstall,why", [("+3-base-server kiwix", "", "a move never runs a stage"),
-                                               ("kiwix", "+kolibri", "a move installs nothing new")])
-def test_a_mark_on_a_stage_or_on_a_role_to_install_again_is_refused(lab, run, reinstall, why):
-    rc, verdict, log = lab.run("upgrade", lab.manifest(run=run, reinstall=reinstall))
-    assert rc == 1 and why in verdict and lab.head() == (lab.c0, "master"), log
 
 
 def test_a_checkout_cut_after_it_wrote_a_new_file_is_put_back_whole(lab):
@@ -79,27 +69,10 @@ def test_a_promotion_whose_stamp_cannot_be_written_is_not_called_done(lab):
     assert rc == 1 and "could not be recorded" in verdict and lab.stamped()["LINE"] == "current", log
 
 
-def test_a_way_back_to_a_commit_from_before_a_plus_role_came_ends(lab):
-    """The edition brings hardening, marked +: it runs on the way up; at the commit the box returns to there is no such
-    role, so the way back has nothing of it to run, and ends."""
-    cb = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 1\n"}, "hardening comes")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="+hardening kiwix kolibri nginx"))
-    assert rc == 0 and f"hardening {cb[:7]}" in lab.ran(), log
-    rc, verdict, log = lab.run("rollback")
-    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
-    assert "role hardening is not in this commit: nothing to run here" in log
 
 
-def test_a_failed_move_that_ran_a_new_plus_role_returns_the_box(lab):
-    cb = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 1\n"}, "hardening comes")
-    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="+hardening kiwix kolibri nginx"), FAIL_ROLES=f"kiwix@{cb[:7]}")
-    assert rc == 1 and "the box is back at" in verdict and "failed too" not in verdict and lab.head() == (lab.c0, "master"), log
-    assert not Path(str(lab.stamp) + ".moving").exists()
 
 
-def test_a_role_marked_plus_and_named_to_install_again_is_refused(lab):
-    rc, verdict, log = lab.run("upgrade", lab.manifest(run="+kiwix", reinstall="kiwix"))
-    assert rc == 1 and "a move installs nothing new" in verdict and lab.head() == (lab.c0, "master"), log
 
 
 def test_a_named_role_its_target_does_not_carry_is_not_run_and_not_said_run(lab):
@@ -110,3 +83,31 @@ def test_a_named_role_its_target_does_not_carry_is_not_run_and_not_said_run(lab)
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="kiwix kolibri nginx"))
     assert rc == 0 and verdict.startswith("EDITION-OK") and "roles run: kiwix" in verdict and "kolibri" not in verdict.split("roles run:")[1], log
     assert "role kolibri, named by iiab-2026.12, is not in its commit: not run" in log and lab.history()[-1]["RUN"] == "kiwix"
+
+
+def test_a_mark_in_a_manifest_is_not_a_roles_name(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="+hardening kiwix"))
+    assert rc == 1 and "not a role's name" in verdict and lab.head() == (lab.c0, "master"), log
+
+
+def _recorded_role_comes(lab):
+    """hardening, recorded on the box (applied by hand, writing its line), comes into the fork at the edition's commit."""
+    (lab.etc / "iiab_state.yml").write_text((lab.etc / "iiab_state.yml").read_text() + "hardening_installed: True\n")
+    return lab.commit({"roles/hardening/tasks/main.yml": "- lineinfile:\n    path: '{{ iiab_state_file }}'\n    line: 'hardening_installed: True'\n"},
+                      "hardening comes")
+
+
+def test_a_way_back_to_a_commit_from_before_a_role_came_ends(lab):
+    cb = _recorded_role_comes(lab)
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="hardening kiwix kolibri nginx"))
+    assert rc == 0 and f"hardening {cb[:7]}" in lab.ran(), log
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
+    assert "role hardening is not in this commit: nothing to run here" in log
+
+
+def test_a_failed_move_that_ran_a_new_role_returns_the_box(lab):
+    cb = _recorded_role_comes(lab)
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="hardening kiwix kolibri nginx"), FAIL_ROLES=f"kiwix@{cb[:7]}")
+    assert rc == 1 and "the box is back at" in verdict and "failed too" not in verdict and lab.head() == (lab.c0, "master"), log
+    assert not Path(str(lab.stamp) + ".moving").exists()

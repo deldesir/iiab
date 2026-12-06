@@ -402,24 +402,15 @@ def test_a_current_edition_that_has_run_a_quarter_becomes_the_long_one(scratch, 
         cli.main(["edition", "promote", "iiab-2020.01"])                                   # never backwards
 
 
-def test_a_role_that_writes_no_installed_line_is_named_only_on_purpose(scratch, fake, bench_less, capsys, monkeypatch):
-    """hardening writes no installed line: a box runs it wherever a move reaches it, so --run alone is refused
-    and --every names it; the box reads it from run=, as any role."""
+def test_a_role_that_writes_no_installed_line_is_refused_until_it_records_itself_or_is_left(scratch, fake, bench_less, capsys, monkeypatch):
+    """hardening writing no installed line, no box records it: named, a move would run it nowhere, so the patch stops;
+    left, it goes through."""
     _catalog_with_rows(scratch)
     _edition(scratch)
-    on_fork = "  origin/edition/" + THIS + "\n"
-    def run_local(argv):
-        if "--contains" in argv:
-            return 0, on_fork, ""
-        if argv[3:5] == ["grep", "-q"]:                                   # roles/hardening holds no _installed line
-            return (1, "", "") if argv[-1] == "roles/hardening/" else (0, "", "")
-        return 0, "", ""
-    monkeypatch.setattr(fake, "run_local", run_local)
-    monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["hardening", "kiwix"])
+    _records_nothing(fake, monkeypatch, {"hardening"}, reach="hardening\nkiwix\n")
     with pytest.raises(SystemExit, match="hardening writes no installed line"):
         cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening", "kiwix"])
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "kiwix", "--every", "hardening"]) == 0
-    assert set(releases.read_manifest(THIS)["run"].split()) >= {"kiwix", "+hardening"}               # marked: run on every box
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "kiwix", "--leave", "hardening"]) == 0
 
 
 def test_a_patch_lands_inside_the_edition(scratch, fake, bench_less, capsys, monkeypatch):
@@ -675,7 +666,7 @@ def test_the_hub_reads_a_change_with_the_boxs_own_reading(scratch, fake, bench_l
 def test_a_stage_is_never_named_to_run(scratch, fake, bench_less, monkeypatch):
     _catalog_with_rows(scratch)
     fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
-    for how in ("--reinstall", "--run", "--every"):
+    for how in ("--reinstall", "--run"):
         with pytest.raises(SystemExit, match="a move never runs a stage"):
             cli.main(["edition", "cut", THIS, "--from", "box-004", how, "2-common"])
 
@@ -1255,15 +1246,13 @@ def test_a_rehearsal_refuses_a_practice_box_whose_checkout_was_moved_by_hand(scr
     assert "rehearsed.current" not in releases.read_manifest(THIS)
 
 
-def test_the_lines_first_edition_names_a_role_that_never_writes_to_the_state_file_only_on_purpose(scratch, fake, bench_less, monkeypatch):
+def test_the_lines_first_edition_refuses_a_role_that_never_writes_to_the_state_file(scratch, fake, bench_less, monkeypatch):
     """No head on the line, so no change to read: the roles the cut names are judged all the same."""
     _catalog_with_rows(scratch)
     fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
     monkeypatch.setattr(fake, "run_local", lambda argv: (1, "", "") if argv[3:5] == ["grep", "-q"] and argv[-1] == "roles/hardening/" else (0, "", ""))
     with pytest.raises(SystemExit, match="hardening writes no installed line"):
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "hardening"])
-    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--every", "hardening"]) == 0
-    assert releases.read_manifest(THIS)["run"] == "+hardening"
 
 
 def test_a_cut_whose_commit_the_hub_cannot_read_after_fetching_stops_before_judging_its_roles(scratch, fake, bench_less, monkeypatch):
@@ -1311,22 +1300,8 @@ def test_a_cut_naming_plainly_a_role_that_records_nothing_is_refused_though_it_d
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "kiwix", "uv"])
 
 
-def test_every_wins_over_run_for_the_same_role(scratch, fake, bench_less, monkeypatch):
-    _edition(scratch, extra="run=kiwix\n")
-    _records_nothing(fake, monkeypatch, {"hardening"}, reach="hardening\nkiwix\n")
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening", "kiwix",
-                     "--every", "hardening"]) == 0
-    run = releases.read_manifest(THIS)["run"].split()
-    assert "+hardening" in run and "hardening" not in run, run
 
 
-def test_every_is_refused_for_a_role_that_records_itself_and_with_reinstall(scratch, fake, bench_less, monkeypatch):
-    _edition(scratch, extra="run=kiwix\n")
-    _records_nothing(fake, monkeypatch, set(), reach="nginx\n")                     # nginx records itself
-    with pytest.raises(SystemExit, match="nginx records itself in the state file"):
-        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--every", "nginx"])
-    with pytest.raises(SystemExit, match="never installed again"):
-        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--every", "nginx", "--reinstall", "nginx"])
 
 
 def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatch):
@@ -1337,59 +1312,13 @@ def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatc
     assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes
 
 
-def _every_box(*roles):
-    inv = config.load_inventory()
-    inv["every_box_roles"] = list(roles)
-    config.save_inventory(inv)
-
-
-def test_a_role_every_box_carries_is_marked_wherever_named_and_never_installed_again(scratch, fake, bench_less, monkeypatch, capsys):
-    """hardening is among the inventory's every_box_roles. The security patch fixes it and makes it write its installed
-    line: named --run, or not named at all though it changed, it is marked + (run on every box, as the fleet says);
-    named to install again, refused."""
-    _every_box("hardening")
-    _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening records itself now
-    _edition(scratch, extra="run=kiwix\n")
-    with pytest.raises(SystemExit, match="a role every box carries"):
-        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--reinstall", "hardening"])
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening"]) == 0
-    assert "+hardening" in releases.read_manifest(THIS)["run"].split() and "role every box carries" in capsys.readouterr().out
-    _edition(scratch, extra="run=kiwix\n")
-    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix"]) == 0
-    assert "+hardening" in releases.read_manifest(THIS)["run"].split()
-
-
-def test_only_the_inventory_says_which_roles_every_box_carries(scratch, fake, bench_less, monkeypatch):
-    """Marks in manifests (an abandoned cut's, the line's head's) count for nothing: the inventory's list alone does.
-    --every adds to it, for a role that writes no installed line."""
-    _catalog_with_rows(scratch)
-    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=+uv\n")              # never published
-    _edition(scratch, eid="iiab-2026.09", commit=C2, extra=f"published={TODAY} current\nrun=+hardening\n")
-    _head(scratch, current="iiab-2026.09")
-    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
-    _records_nothing(fake, monkeypatch, set(), reach="uv\nhardening\n")                   # both record themselves here
-    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "uv", "hardening"]) == 0
-    assert releases.read_manifest(THIS)["run"].split() == ["uv", "hardening"]
-    _every_box("hardening")
-    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--force", "--run", "uv", "hardening"]) == 0
-    assert releases.read_manifest(THIS)["run"].split() == ["uv", "+hardening"]
-
-
-def test_the_copy_for_a_box_further_back_keeps_an_older_mark_as_the_steps_would(scratch, fake, bench_less, monkeypatch):
-    """2026.06 marks banner +; the newest edition leaves it, and banner records itself at its commit: moved step by step,
-    a box runs banner at 2026.06's step, so the copy for the whole path keeps banner marked."""
-    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra=f"published={TODAY} current\nprevious=none\nrun=+banner kiwix\n")
-    _edition(scratch, commit=C2, extra=f"published={TODAY} current\nprevious=iiab-2026.06\nrun=kolibri\nleft=banner\n")
-    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "", ""))                  # banner names the state file now
-    _, run, again, left = editions.path_lists(THIS, "")
-    assert "+banner" in run and "banner" not in run, run
 
 
 def test_promote_writes_the_long_jump_its_rehearsal_proved(scratch, fake, bench_less, monkeypatch):
-    """2026.06 marks uv +; this edition names it plainly (it records itself now): the long jump runs it plainly, never both."""
+    """The long jump: every current edition's roles since the long head, each once, as the long rehearsal proved them."""
     _edition(scratch, eid="iiab-2025.06", commit="a" * 40, line="long", extra="published=2025-06-10 current\n")
     old = (dt.date.today() - dt.timedelta(days=100)).isoformat()
-    _edition(scratch, eid="iiab-2026.06", commit="b" * 40, extra=f"run=+uv kiwix\npublished={old} current\n")
+    _edition(scratch, eid="iiab-2026.06", commit="b" * 40, extra=f"run=uv kiwix\npublished={old} current\n")
     _edition(scratch, captured=f"{old}T00:00:00Z", commit=C1, extra=f"run=uv\npublished={old} current\n")
     _head(scratch, current=THIS, long="iiab-2025.06")
     monkeypatch.setattr(editions, "proved_for", lambda m, line, prev: None)
@@ -1398,10 +1327,6 @@ def test_promote_writes_the_long_jump_its_rehearsal_proved(scratch, fake, bench_
     assert m["run.long"].split() == ["uv", "kiwix"] and m["reinstall.long"] == "", m["run.long"]
 
 
-def test_a_roles_last_word_decides_its_mark_over_a_path():
-    """E1 installs kolibri again and runs uv; E2 marks kolibri + and names uv plainly: the newer word wins, never both."""
-    run, again = editions.merged([(["uv", "kiwix"], ["kolibri"]), (["+kolibri", "kiwix"], []), (["+uv"], []), (["uv"], [])])
-    assert run == ["uv", "kiwix", "+kolibri"] and again == [], (run, again)
 
 
 def test_a_role_the_commit_does_not_carry_is_refused(scratch, fake, bench_less, monkeypatch):
