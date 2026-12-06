@@ -53,6 +53,25 @@ from fleet_tool import cli, config, editions, transport
 from test_edition_run import GIT, OFF_LINES, SCRIPT, SYSTEMCTL_FAKE, _commit, _git
 
 STEPS = int(os.environ.get("EDITION_MODEL_STEPS", "30"))
+
+
+def _noexec_root() -> Path | None:
+    """A fresh directory on a filesystem mounted noexec (here /run), as a box's /tmp may be; removed at exit."""
+    import atexit
+    import shutil
+    try:
+        opts = subprocess.run(["findmnt", "-no", "OPTIONS", "/run"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if "noexec" not in opts.strip().split(",") or not os.access("/run", os.W_OK):
+        return None
+    d = Path("/run") / f"edition-model-{os.getpid()}"
+    d.mkdir(exist_ok=True)
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+NOEXEC = _noexec_root()
 FLEET_OPS = Path(os.environ["FLEET_OPS_CHECKOUT"]) if os.environ.get("FLEET_OPS_CHECKOUT") else None
 SEEDS = [int(s) for s in os.environ.get("EDITION_MODEL_SEEDS", "1,2").split(",") if s.strip()]
 MARKERS = tuple(editions.MARKERS.split("|"))
@@ -74,6 +93,12 @@ for v in $(sed -n 's/^\([a-z0-9_]*\)_enabled: True$/\1/p' "$LOCAL_VARS"); do
   if [ "$inst" = False ] && [ "$en" = True ]; then echo "DISALLOWED: ${v}_install False with ${v}_enabled True" >> "$SIM_CALLS.0-init"; exit 2; fi
 done
 for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done
+case "$1" in [0-9]-*) ;; *)
+  v=${1//-/_}
+  if grep -rqE "iiab_state_file|iiab_state[.]yml" "roles/$1/" 2>/dev/null && ! grep -q "^${v}_installed: True" "$SIM_ETC/iiab_state.yml"; then
+    echo "${v}_installed: True" >> "$SIM_ETC/iiab_state.yml"; echo "$1(installed-by-its-run) $(git rev-parse --short HEAD)" >> "$SIM_CALLS"
+  fi ;;
+esac
 case "$1" in [0-9]-*)
   sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "$SIM_ETC/iiab.env"
   for r in $(awk '/include_role:[[:space:]]*$/ { w = 1; next } w && /^[[:space:]]+name:/ { print $2; w = 0 }' "roles/$1/tasks/main.yml"); do
@@ -111,6 +136,8 @@ def role_text(role: str, tick: int) -> str:
     """A role's file at one commit: a stage lists the roles it includes; an IIAB role writes its installed line."""
     if role == STAGE:
         return "".join(f"- name: {r.upper()}\n  include_role:\n    name: {r}\n  when: {r}_install\n" for r in ("kiwix", "kolibri", "nextcloud")) + f"# {tick}\n"
+    if role == "social-code":                     # records itself by the state file's path, as the fork's does
+        return f"social-code: {tick}\n- lineinfile:\n    path: /etc/iiab/iiab_state.yml\n    line: 'social_code_installed: True'\n"
     return f"{role}: {tick}\n" + ("- lineinfile:\n    path: '{{ iiab_state_file }}'\n" + f"    line: '{role}_installed: True'\n" if role in RECORDING else "")
 
 
@@ -142,6 +169,8 @@ class SimBox:
         self.ran_roles = 0
         self.installed = c0                       # the commit it was installed at: where it stands on no edition
         self.rest_stage = self.stage()            # the install's STAGE, which no move changes
+        self.tmp = NOEXEC / self.id if NOEXEC else self.dir / "tmp"   # its temporary directory: noexec where this machine has one
+        self.tmp.mkdir(parents=True, exist_ok=True)
 
     # what is true on the box
     def head(self) -> str:
@@ -205,7 +234,7 @@ class SimBox:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.dir), "MODE": mode, "CHECKOUT": str(self.co), "STAMP": str(self.stamp),
                "IIAB_ENV": str(self.etc / "iiab.env"), "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": "./runrole", "SIM_CALLS": str(self.dir / "calls"), "SIM_ETC": str(self.etc), "SIM_UNITS": str(self.units),
                "LOG": str(self.log), "LOCK": str(self.dir / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.dir / "systemctl"),
-               "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "TMPDIR": str(self.dir),
+               "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "TMPDIR": str(self.tmp),
                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead", "GIT_CONFIG_VALUE_0": "false"}
         planted = dict(self.inject)
         if planted.pop("FAIL_FORWARD_FROM", None) is not None:   # fails under every commit but the one it stands on: the way back works
@@ -338,7 +367,7 @@ class Fleet:
         subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
         _git(self.seed, "remote", "add", "origin", str(self.origin))
-        self.c0 = commit_files(self.seed, {"runrole": runrole_text(False), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", STAGE)},
+        self.c0 = commit_files(self.seed, {"runrole": runrole_text(False), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", "social-code", STAGE)},
                                       "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
         # the content set the editions carry: one file no box holds any version of, larger than any disk
         # (not part of a box's library: never weighed), and a newer version of one every box holds
@@ -516,7 +545,8 @@ class Fleet:
     def _new_commit(self, rng: random.Random, roles: str = "") -> str:
         """A commit on the fork; the first after the install's carries the runrole that reads RUNROLE_EXTRA_VARS."""
         self.tick += 1
-        role = roles or rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri", "hardening", "hardening kolibri", STAGE, f"{STAGE} kiwix", "nextcloud"])
+        role = roles or rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri", "hardening", "hardening kolibri", STAGE, f"{STAGE} kiwix", "nextcloud",
+                                    "social-code", "social-code kiwix"])
         files = {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}
         if self.tick == 1:
             files["runrole"] = runrole_text(True)
@@ -643,9 +673,10 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
     if offline:                                   # the box that goes offline stands on an edition first, as a fleet's boxes do
         rc = hub("upgrade", fleet.offline.id, "--release", first, "--now")
         assert rc == 0 and (fleet.offline.stamped() or {}).get("EDITION") == first, f"{fleet.offline.id} was not put on {first}: rc={rc}"
-    # its edition patched at once, in hardening and the stage: the patch must reach the long-line box though its line has
-    # nothing, run hardening on every box it moves, and install nothing on box-102 through the stage
-    log.append(f"  - {fleet.patch(rng, f'hardening {STAGE}')}")
+    # its edition patched at once, in hardening, the stage and social-code: the patch must reach the long-line box though its
+    # line has nothing, run hardening on every box it moves, install nothing on box-102 through the stage, and run social-code
+    # (which records itself by the state file's path, and no box installed) nowhere
+    log.append(f"  - {fleet.patch(rng, f'hardening {STAGE} social-code')}")
     hub("check", "--all", "--no-push")
     rc = hub("upgrade", fleet.long.id, "--now")   # R11 at once: the long-line box takes its own edition's patch
     assert fleet.long.head() == fleet.target(fleet.long), f"R11 {fleet.long.id} at {fleet.long.head()[:7]}, its own patch {fleet.target(fleet.long)[:7]} (rc={rc})"
