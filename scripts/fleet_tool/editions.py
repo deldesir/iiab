@@ -778,6 +778,8 @@ def rehearse(a, inv):
     power = {"started": False, "keep_on": "", "on_new": False, "done": False}
 
     def _ended_by(signum, frame):                 # a terminate or a hang-up ends the rehearsal as an exit does: the VM is seen to
+        for s in before:                          # a dropped session sends a second hang-up right after the first
+            signal.signal(s, signal.SIG_IGN)
         raise _RehearsalStopped(f"fleet: the rehearsal was stopped by signal {signum}")
     before = {s: signal.signal(s, _ended_by) for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN}
     RUN_IN_FLIGHT.pop(box["id"], None)
@@ -794,10 +796,14 @@ def rehearse(a, inv):
                 print(f"   lease: not renewed ({e.__class__.__name__}: {str(e)[:120]}): fleet lease renew {box['id']} while it is on")
         return _rehearse(a, inv, m, box, power)
     finally:
-        for s, h in before.items():
-            signal.signal(s, h)
-        if power["started"]:
-            _stop_practice_box(box, power)
+        for s in before:                          # the cleanup is not cut short by a signal of its own
+            signal.signal(s, signal.SIG_IGN)
+        try:
+            if power["started"]:
+                _stop_practice_box(box, power)
+        finally:
+            for s, h in before.items():
+                signal.signal(s, h)
 
 
 def _start_practice_box(box: dict, power: dict) -> None:
@@ -854,7 +860,15 @@ def _stop_practice_box(box: dict, power: dict) -> None:
         _say(f"-- {label(box)}: its VM is {state.lower()} already ({why.split(';')[0]})" if state in OFF_STATES
              else f"-- {label(box)} left running: {why}")
         return
+    own = power.get("own_pause") if not power.get("done") else ""
+    if own:                                       # its way back's pause, left by a rehearsal that stopped before lifting it
+        try:
+            run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold", timeout=30)
+        except (Exception, SystemExit):
+            own = ""
     stopped = vm_power(box, False)                # first: a terminal that hung up must not keep the VM on
+    if own:
+        _say(f"-- the pause the rehearsal's own way back wrote ({own}) is lifted")
     _say(f"-- {label(box)}'s VM stopped again, as it was before the rehearsal" if stopped
          else f"-- {label(box)}'s VM would not stop: {stop}")
 
@@ -953,8 +967,9 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
                 power["on_new"] = True
         else:
             why = "upgrade failed"
-            if power is not None and box.get("vm") and (half := _half_way(box, inv, catalog)):
-                power["keep_on"] = half
+            if power is not None and box.get("vm"):   # kept on until the box is read: an interrupt meanwhile leaves it on
+                power["keep_on"] = "an upgrade failed and the box was not read since"
+                power["keep_on"] = _half_way(box, inv, catalog)
     why = why or checked("the upgrade")
     if not why:
         after = _data_listing(box, catalog)
@@ -967,8 +982,11 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         print("-- rollback")
         if run_edition(box, None, "rollback") == "ok":
             on_new = False
+            rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+            own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""
             if power is not None:
                 power["on_new"] = False
+                power["own_pause"] = own if own != (word or "") else ""   # its way back's own: the cleanup lifts it if it stops here
             why = checked("the rollback")
         else:
             why = "rollback failed"
@@ -980,11 +998,13 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             on_new = True
             if power is not None:
                 power["on_new"] = True
+                power["own_pause"] = ""           # lifted by the move it carried
             why = checked("the second upgrade")
         else:
             why = "the second upgrade failed"
-            if power is not None and box.get("vm") and (half := _half_way(box, inv, catalog)):
-                power["keep_on"] = half
+            if power is not None and box.get("vm"):   # kept on until the box is read: an interrupt meanwhile leaves it on
+                power["keep_on"] = "an upgrade failed and the box was not read since"
+                power["keep_on"] = _half_way(box, inv, catalog)
     back = True
     if why and on_new:                            # the practice box is put back where the rehearsal found it, and says so
         print("-- back to where the rehearsal began")
@@ -1000,6 +1020,8 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         if own and own != (word or ""):
             run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold")
             print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
+        if power is not None:
+            power["own_pause"] = ""
     ran = said[0].rsplit("roles run: ", 1)[-1].split() if said and "roles run: " in said[0] else []
     unrun = [r for r in named if r not in ran]    # named, and not run: the practice box does not record them
     if power is not None:

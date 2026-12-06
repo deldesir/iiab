@@ -637,7 +637,9 @@ ignored); it leaves the VM running when an edition run may still be going on the
 answer was lost counts as one), when the box is not back where the rehearsal found it, when an
 upgrade failed and the box then reads a move stopped half way (or cannot be read), or when the
 rehearsal stopped with the box on the new edition, and says so; the VM is stopped first and said
-after, so a terminal that hung up does not keep it on. A box that stops answering during the
+after, so a terminal that hung up does not keep it on, and once a terminate or a hang-up has ended the
+rehearsal the next one is ignored until the cleanup is done (a dropped session sends two). A pause
+the rehearsal's own way back wrote is lifted by the cleanup when the rehearsal stops before lifting it. A box that stops answering during the
 rehearsal fails it, whatever its VM reads. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
 host that cannot be asked, is refused with the advice to start the VM there first. A practice box holds
 a rehearsal's data, so no backup is owed (the check says so instead of judging a backup's age), and an
@@ -646,9 +648,11 @@ night's) and the digest pass over it unless it is named, and its rehearsal renew
 VM is off, the check says so instead of calling the box unreachable; when its host cannot be asked
 either, the check warns that whether it runs is not known (a VM that runs and does not answer is
 unreachable as any box). The monitors leave it out but for its nightly check's own (which reads OK while
-it is off; the seed prunes the rest), `fleet reboot --all` passes over it, and a rollout skips it unless
-it is named (`fleet upgrade ID` moves it while it is on, onto its line's newest patch before its next
-rehearsal, which starts from there). `fleet onboard --vm` refuses a
+it is off; the seed prunes the rest), `fleet reboot --all` passes over it, and a rollout over every box
+skips it. Named (by its id, alias or host), `fleet upgrade` moves it while it is on, onto its line's
+newest patch before its next rehearsal, which starts from there; the check after that move sets an
+expired lease aside, as the rehearsal does; named while its VM is off, it is skipped with a line and
+the boxes after it are moved. `fleet onboard --vm` refuses a
 record that is not a box of our own without a bench before writing anything. It carries every
 role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
 named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
