@@ -539,10 +539,13 @@ def units_off(a) -> list[str]:
     if bad:
         sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer) and the iiab.ini switches that go with them"
                  f" (X_enabled), not {', '.join(bad)}")
-    units = [u for u in off if UNIT_RE.fullmatch(u)]
-    if units and not [u for u in off if u.endswith("_enabled")]:
+    units, switches = [u for u in off if UNIT_RE.fullmatch(u)], [u for u in off if u.endswith("_enabled")]
+    if units and not switches:
         print("   note for the edition: a role that turns its unit off usually writes its X_enabled switch False in iiab.ini;"
               " name that switch with the unit, or a move puts it back True")
+    if switches and not units:
+        print("   note for the edition: a switch named without its unit leaves the unit running while iiab.ini says it is off;"
+              " name the unit with it, unless its role keeps the unit on")
     return off
 
 
@@ -1377,7 +1380,8 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         else:
             how = f"fleet edition resume {box['id']} lifts it, once a person has looked" + ("" if box["mode"] == "push" else f", then fleet upgrade {box['id']}")
         if how:
-            f("WARN", "edition", f"its editions are paused (pause {p}), on {have or 'no edition'}: {how}")
+            f("WARN", "edition", f"its editions are paused (pause {p}), on {have or 'no edition'}: {how}"
+                                 + (f" (the hub's pause {hp} stands too: the first resume lifts the hub's, the next this one)" if hp else ""))
         else:
             f("INFO", "edition", f"its pause ({p}) is resumed: " + ("its agent moves it at its next run, inside its window" if box["mode"] == "push" else f"fleet upgrade {box['id']}"))
         m = maybe_edition(have) if have else {}
