@@ -131,6 +131,9 @@ else
     case "$r" in +[0-9]-*) fail "the manifest marks a stage to run on every box (+$r): a move never runs a stage" ;; +*) EVERY+=" ${r#+}"; runs+=("${r#+}") ;; *) runs+=("$r") ;; esac
   done
   NAMED_RUN=(${runs[@]+"${runs[@]}"})
+  for r in $EVERY; do
+    [[ " ${NAMED_REINSTALL[*]:-} " == *" $r "* ]] && fail "the manifest marks $r to run on every box (+) and names it to install again: a move installs nothing new"
+  done
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
 fi
@@ -175,6 +178,9 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
   local again=" $1 " r flag; shift
   RAN=()
   for r in "$@"; do
+    # a record an earlier script wrote may name a stage; a way back to a commit from before a role came has none to run
+    case "$r" in [0-9]-*) echo "   (stage $r: a move never runs a stage, not run)"; continue ;; esac
+    [ -d "roles/$r" ] || { echo "   (role $r is not in this commit: nothing to run here)"; continue; }
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
     # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
     # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)

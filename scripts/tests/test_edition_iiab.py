@@ -77,3 +77,26 @@ def test_a_promotion_whose_stamp_cannot_be_written_is_not_called_done(lab):
     Path(str(lab.stamp) + ".new").mkdir()                                       # as a full disk refuses the file
     rc, verdict, log = lab.run("upgrade", lab.manifest(line="long", until="2028-06-30"))
     assert rc == 1 and "could not be recorded" in verdict and lab.stamped()["LINE"] == "current", log
+
+
+def test_a_way_back_to_a_commit_from_before_a_plus_role_came_ends(lab):
+    """The edition brings hardening, marked +: it runs on the way up; at the commit the box returns to there is no such
+    role, so the way back has nothing of it to run, and ends."""
+    cb = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 1\n"}, "hardening comes")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="+hardening kiwix kolibri nginx"))
+    assert rc == 0 and f"hardening {cb[:7]}" in lab.ran(), log
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
+    assert "role hardening is not in this commit: nothing to run here" in log
+
+
+def test_a_failed_move_that_ran_a_new_plus_role_returns_the_box(lab):
+    cb = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 1\n"}, "hardening comes")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="+hardening kiwix kolibri nginx"), FAIL_ROLES=f"kiwix@{cb[:7]}")
+    assert rc == 1 and "the box is back at" in verdict and "failed too" not in verdict and lab.head() == (lab.c0, "master"), log
+    assert not Path(str(lab.stamp) + ".moving").exists()
+
+
+def test_a_role_marked_plus_and_named_to_install_again_is_refused(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="+kiwix", reinstall="kiwix"))
+    assert rc == 1 and "a move installs nothing new" in verdict and lab.head() == (lab.c0, "master"), log

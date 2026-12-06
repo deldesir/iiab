@@ -257,10 +257,13 @@ def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[st
 
 
 def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) -> None:
-    """Stop when a role named plainly writes no installed line: no box records it, so it would run nowhere. The
-    roles are read at `until` in the hub's checkout, fetched first; a commit it still does not hold stops the command."""
+    """Stop when a role named plainly writes no installed line (no box records it: it would run nowhere), or when a
+    role marked --every records itself (it would be installed wherever a move reaches it), or is also named to
+    install again. The roles are read at `until` in the hub's checkout, fetched first; a commit it still does not
+    hold stops the command."""
     named = [r for r in named if r not in every | left and not re.match(r"\d-", r)]
-    if not named:
+    marked = sorted(r for r in every if not re.match(r"\d-", r))
+    if not named and not marked:
         return
     run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
                "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
@@ -272,6 +275,11 @@ def refuse_blind(named: list[str], every: set[str], left: set[str], until: str) 
         sys.exit(f"fleet: {', '.join(blind)} write{'s' if one else ''} no installed line, so no box records {'it' if one else 'them'} and a plain"
                  f" --run would run {'it' if one else 'them'} nowhere: --every ROLE runs such a role on every box the edition moves (one every box"
                  " of the line carries, as hardening), --leave ROLE leaves it")
+    recording = [r for r in marked if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{until}:roles/{r}/tasks"])[0] == 0
+                 and not writes_no_installed_line(r, until)]
+    if recording:
+        sys.exit(f"fleet: {', '.join(recording)} record{'s' if len(recording) == 1 else ''} itself in the state file: --run ROLE runs it on the"
+                 " boxes that installed it; --every would install it on every box the edition moves")
 
 
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
@@ -495,13 +503,15 @@ def cut(a, inv):
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
     every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles that write no installed line, run on every box it moves
-    plain_run = list(dict.fromkeys(getattr(a, "run", None) or []))
-    run_also = plain_run + [f"+{r}" for r in every if r not in plain_run]     # in run=, marked +
+    plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
+    run_also = plain_run + [f"+{r}" for r in every]                       # in run=, marked +
     left = set(getattr(a, "leave", None) or [])
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *left]):
         sys.exit("fleet: --run, --every and --leave take role names")
     if [r for r in reinstall + plain_run + every if re.match(r"\d-", r)]:
         sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
+    if set(every) & set(reinstall):
+        sys.exit(f"fleet: {', '.join(sorted(set(every) & set(reinstall)))}: a role marked --every runs on every box and is never installed again (--reinstall)")
     known = {row["role"] for row in rows.values()}
     if set(reinstall) - known:
         sys.exit(f"fleet: --reinstall names a role {label(box)} does not carry from the catalog: {', '.join(sorted(set(reinstall) - known))}")
@@ -603,14 +613,16 @@ def patch(a, inv):
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
         every = list(dict.fromkeys(getattr(a, "every", None) or []))
-        plain_run = list(dict.fromkeys(getattr(a, "run", None) or []))
-        add_run = plain_run + [f"+{r}" for r in every if r not in plain_run]
+        plain_run = [r for r in dict.fromkeys(getattr(a, "run", None) or []) if r not in every]   # --every wins over --run
+        add_run = plain_run + [f"+{r}" for r in every]
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*plain_run, *every, *add_again, *left]):
             sys.exit("fleet: --run, --every, --reinstall and --leave take role names")
         if [r for r in add_again + plain_run + every if re.match(r"\d-", r)]:
             sys.exit("fleet: a move never runs a stage: a stage that changed is left (the roles in it are named when they change)")
+        if set(every) & set(add_again):
+            sys.exit(f"fleet: {', '.join(sorted(set(every) & set(add_again)))}: a role marked --every runs on every box and is never installed again (--reinstall)")
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
         roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch",
                             fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
@@ -794,10 +806,14 @@ def _notes(eid: str, m: dict, prev: str) -> str:
         found = changed_roles(edition_target(pm), edition_target(m))
         changed, unread = found or [], found is None
     cut = m.get("captured", "")[:10]
+    reached = [r for r in changed if not re.match(r"\d-", r)]           # a stage changed is left: a move runs none
+    stages = [r for r in changed if re.match(r"\d-", r)]
     p1 = (f"{eid} is the {m.get('line')} edition of the distribution cut on {cut}, from release {m.get('base')} for {m.get('os')}, and patched"
           f" until {m.get('until')}. It was cut from a box carrying {', '.join(roles) or 'the distribution alone'}"
           + ((f"; what changed in the roles since {prev} could not be read on the hub" if unread
-              else f"; since {prev}, the change reaches the roles {', '.join(changed)}" if changed else f"; nothing in the roles changed since {prev}") if prev else "")
+              else (f"; since {prev}, the change reaches the roles {', '.join(reached) or 'none'}"
+                    + (f" (the stages {', '.join(stages)} changed too: a move runs none)" if stages else ""))
+              if changed else f"; nothing in the roles changed since {prev}") if prev else "")
           + (f"; it no longer carries {', '.join(gone)}" if gone else "") + ".")
     p2 = ("Nothing needs doing by hand. The box checks that the move applies, moves its checkout forward and runs the roles the"
           " edition names. If a role fails, the box returns to where it started and waits until someone resumes it. Its people's data"

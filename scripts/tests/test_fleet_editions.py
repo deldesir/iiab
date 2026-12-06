@@ -1309,3 +1309,29 @@ def test_a_cut_naming_plainly_a_role_that_records_nothing_is_refused_though_it_d
     _records_nothing(fake, monkeypatch, {"uv"}, reach="kiwix\n")
     with pytest.raises(SystemExit, match="uv writes no installed line"):
         cli.main(["edition", "cut", THIS, "--from", "box-004", "--run", "kiwix", "uv"])
+
+
+def test_every_wins_over_run_for_the_same_role(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra="run=kiwix\n")
+    _records_nothing(fake, monkeypatch, {"hardening"}, reach="hardening\nkiwix\n")
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening", "kiwix",
+                     "--every", "hardening"]) == 0
+    run = releases.read_manifest(THIS)["run"].split()
+    assert "+hardening" in run and "hardening" not in run, run
+
+
+def test_every_is_refused_for_a_role_that_records_itself_and_with_reinstall(scratch, fake, bench_less, monkeypatch):
+    _edition(scratch, extra="run=kiwix\n")
+    _records_nothing(fake, monkeypatch, set(), reach="nginx\n")                     # nginx records itself
+    with pytest.raises(SystemExit, match="nginx records itself in the state file"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--every", "nginx"])
+    with pytest.raises(SystemExit, match="never installed again"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--every", "nginx", "--reinstall", "nginx"])
+
+
+def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatch):
+    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\n")
+    _edition(scratch, commit=C2, extra="previous=iiab-2026.09\n")
+    monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["3-base-server", "kiwix"])
+    notes = editions._notes(THIS, releases.read_manifest(THIS), "iiab-2026.09")
+    assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes

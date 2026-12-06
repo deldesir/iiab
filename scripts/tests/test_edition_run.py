@@ -79,6 +79,7 @@ class Lab:
         self.calls = tmp / "calls"
         rr = tmp / "runrole"
         rr.write_text('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "%s"\n'
+                      '[ -d "roles/$1" ] || exit 2\n'                          # as Ansible: no such role at this commit
                       'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\nexit 0\n' % self.calls)
         rr.chmod(0o755)
         # the box's services: one file a unit, holding "enabled running" as it stands; a role named in
