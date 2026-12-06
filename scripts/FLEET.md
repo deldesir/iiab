@@ -518,9 +518,12 @@ and the roles in it are named one by one when they change (a fix confined to a s
 reaches a box through a reinstall, or a run of the distribution's play by hand). Over a box's path
 (the hub's copy for one box, the long line's jump, a patch's lists) a role's last word decides its
 mark: the newest edition that names it says whether it is marked `+` or named plainly, never both.
-A mark says every box of the line carries the role, and it stays: a role some edition marked is kept
-marked when a later cut or patch names it, though by then it may write its installed line (plain, it
-would run only where that line already stands, which no box has yet), and `--every` is allowed for it.
+A mark says every box of the line carries the role. A patch counts its own edition's marks: it keeps
+one (`--every`, allowed though the role writes its installed line by then) or leaves the role, and
+refuses to name a marked role plainly or to install it again (it would run only where its installed
+line already stands, which no box has yet if it only now writes one). A cut counts its line's head's
+marks: a new edition may name a marked role plainly, and the hub says what that means. No other
+manifest's mark counts.
 A promotion writes the long line's jump its rehearsal proved. A role the commit does not carry cannot
 be named; on the
 box, a named role its target does not carry is said and not run, and a way back to a commit that does
