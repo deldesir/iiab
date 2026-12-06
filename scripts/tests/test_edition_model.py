@@ -23,6 +23,11 @@ rules a fleet must keep:
       none (the long line before its first promotion)
   R12 an agent never moves a box the hub reaches; once the box is offline, an agent run moves it on
       whenever it stands short of its target and nothing holds it
+  R13 a way back with no fault planted, on a box with a move to return from, ends
+
+Each box runs its checkout's own runrole, as a real box does: the install's commit carries one that does
+not read RUNROLE_EXTRA_VARS yet, and every role run passes 0-init's check (no X_install False with
+X_enabled True); box-102 enables the role it never installed, as IIAB's profiles do.
 
 The boxes differ: every one carries hardening (a role that writes no installed line); box-102's
 settings ask for a role it never installed (nextcloud_install: True), which the stage would install;
@@ -52,28 +57,61 @@ FLEET_OPS = Path(os.environ["FLEET_OPS_CHECKOUT"]) if os.environ.get("FLEET_OPS_
 SEEDS = [int(s) for s in os.environ.get("EDITION_MODEL_SEEDS", "1,2").split(",") if s.strip()]
 MARKERS = tuple(editions.MARKERS.split("|"))
 HEX12 = re.compile(r"[0-9a-f]{12}")
-RUNROLE = ('#!/bin/bash\nflag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }\necho "$flag$1 $(git rev-parse --short HEAD)" >> "@CALLS@"\n'
-           'for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done\n'
-           # a stage as IIAB runs one: it records its number as the install's STAGE, and includes every role
-           # its list names whose X_install is True, installing those not installed (extra settings win)
-           'case "$1" in [0-9]-*)\n'
-           '  sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "@ETC@/iiab.env"\n'
-           '  for r in $(awk \'/include_role:[[:space:]]*$/ { w = 1; next } w && /^[[:space:]]+name:/ { print $2; w = 0 }\' "roles/$1/tasks/main.yml"); do\n'
-           '    v=${r//-/_}\n'
-           '    grep -q "^${v}_install: True" "@ETC@/local_vars.yml" || continue\n'
-           '    [[ "${RUNROLE_EXTRA_VARS:-}" == *"\\"${v}_install\\":False"* ]] && continue\n'
-           '    grep -q "^${v}_installed: True" "@ETC@/iiab_state.yml" && continue\n'
-           '    echo "${v}_installed: True" >> "@ETC@/iiab_state.yml"; echo "$r(installed-by-the-stage) $(git rev-parse --short HEAD)" >> "@CALLS@"\n'
-           '  done ;;\nesac\n')
+# The box's runrole is its checkout's own, as on a real box (RUNROLE=./runrole): committed with the fork, the
+# install's commit carries one that does not read RUNROLE_EXTRA_VARS yet, the editions one that does (@PASS@).
+# What it does, as IIAB's does: 0-init's check before every role (no X_install False with X_enabled True,
+# the settings then the extra vars); a stage records its number as the install's STAGE and includes every
+# role its list names whose X_install is True, installing those not installed.
+RUNROLE = r"""#!/bin/bash
+flag=""; [ "$1" = --reinstall ] && { flag="$1 "; shift; }
+ARGS="--extra-vars {\"skip_role_on_error\":False,"
+@PASS@
+echo "$flag$1 $(git rev-parse --short HEAD)" >> "$SIM_CALLS"
+for v in $(sed -n 's/^\([a-z0-9_]*\)_enabled: True$/\1/p' "$LOCAL_VARS"); do
+  inst=False; grep -q "^${v}_install: True" "$LOCAL_VARS" && inst=True
+  [[ "$ARGS" == *"\"${v}_install\":False"* ]] && inst=False
+  en=True; [[ "$ARGS" == *"\"${v}_enabled\":False"* ]] && en=False
+  if [ "$inst" = False ] && [ "$en" = True ]; then echo "DISALLOWED: ${v}_install False with ${v}_enabled True" >> "$SIM_CALLS.0-init"; exit 2; fi
+done
+for f in $FAIL_ROLES; do [ "$f" = "$1" ] || [ "$f" = "$1@$(git rev-parse --short HEAD)" ] && exit 2; done
+case "$1" in [0-9]-*)
+  sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "$SIM_ETC/iiab.env"
+  for r in $(awk '/include_role:[[:space:]]*$/ { w = 1; next } w && /^[[:space:]]+name:/ { print $2; w = 0 }' "roles/$1/tasks/main.yml"); do
+    v=${r//-/_}
+    grep -q "^${v}_install: True" "$LOCAL_VARS" || continue
+    [[ "$ARGS" == *"\"${v}_install\":False"* ]] && continue
+    grep -q "^${v}_installed: True" "$SIM_ETC/iiab_state.yml" && continue
+    echo "${v}_installed: True" >> "$SIM_ETC/iiab_state.yml"; echo "$r(installed-by-the-stage) $(git rev-parse --short HEAD)" >> "$SIM_CALLS"
+  done ;;
+esac
+"""
+PASS_LINE = next(ln for ln in (Path(__file__).resolve().parents[2] / "runrole").read_text().splitlines() if "RUNROLE_EXTRA_VARS" in ln and ln.startswith("[["))
+SIM_OFF = OFF_LINES.replace("@UNITS@", "$SIM_UNITS").replace("@ETC@", "$SIM_ETC")
+
+
+def runrole_text(reads_extra: bool) -> str:
+    return RUNROLE.replace("@PASS@", PASS_LINE if reads_extra else "") + SIM_OFF + "exit 0\n"
+
+
 RECORDING = ("kiwix", "kolibri", "nginx", "nextcloud")    # roles that write their installed line, as IIAB's do
 STAGE = "3-base-server"
+
+
+def commit_files(seed: Path, files: dict, msg: str) -> str:
+    """A commit on the fork, runrole executable as the fork has it."""
+    for rel, text in files.items():
+        (seed / rel).parent.mkdir(parents=True, exist_ok=True)
+        (seed / rel).write_text(text)
+    if (seed / "runrole").exists():
+        (seed / "runrole").chmod(0o755)
+    return _commit(seed, {}, msg)
 
 
 def role_text(role: str, tick: int) -> str:
     """A role's file at one commit: a stage lists the roles it includes; an IIAB role writes its installed line."""
     if role == STAGE:
         return "".join(f"- name: {r.upper()}\n  include_role:\n    name: {r}\n  when: {r}_install\n" for r in ("kiwix", "kolibri", "nextcloud")) + f"# {tick}\n"
-    return f"{role}: {tick}\n" + (f"- lineinfile: {role}_installed: True\n" if role in RECORDING else "")
+    return f"{role}: {tick}\n" + ("- lineinfile:\n    path: '{{ iiab_state_file }}'\n" + f"    line: '{role}_installed: True'\n" if role in RECORDING else "")
 
 
 class SimBox:
@@ -90,17 +128,13 @@ class SimBox:
         (self.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\nSTAGE=9\n")
         (self.etc / "iiab_state.yml").write_text("kiwix_installed: True\nkolibri_installed: True\n")
         # box-102's settings ask for nextcloud, which it never installed (its install failed, or was never run)
-        (self.etc / "local_vars.yml").write_text("kiwix_install: True\nkolibri_install: True\n" + ("nextcloud_install: True\n" if n == 2 else ""))
+        (self.etc / "local_vars.yml").write_text("kiwix_install: True\nkolibri_install: True\n" + ("nextcloud_install: True\nnextcloud_enabled: True\n" if n == 2 else ""))
         (self.etc / "iiab.ini").write_text("[mysql]\nmysql_enabled = True\n[kiwix]\nkiwix_enabled = True\n")
         for u in ("mariadb.service", "kiwix-serve.service", "backup.timer"):
             (self.units / u).write_text("enabled running\n")
         sc = self.dir / "systemctl"
         sc.write_text(SYSTEMCTL_FAKE.replace("@UNITS@", str(self.units)))
-        rr = self.dir / "runrole"
-        rr.write_text(RUNROLE.replace("@CALLS@", str(self.dir / "calls")).replace("@ETC@", str(self.etc))
-                      + OFF_LINES.replace("@UNITS@", str(self.units)).replace("@ETC@", str(self.etc)) + "exit 0\n")
-        for p in (sc, rr):
-            p.chmod(0o755)
+        sc.chmod(0o755)
         self.stamp, self.log = self.etc / "fleet-edition", self.dir / "edition-run.log"
         self.inject: dict = {}                    # a fault planted: kept until a run runs a role
         self.commits = lambda: set()              # every edition commit, read when a fault going forward is planted in a run
@@ -169,7 +203,7 @@ class SimBox:
     def run(self, mode: str, manifest: Path | None = None, resume: str | None = None) -> str:
         """The real script, as systemd-run would start it; the rules on the box are checked around it."""
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.dir), "MODE": mode, "CHECKOUT": str(self.co), "STAMP": str(self.stamp),
-               "IIAB_ENV": str(self.etc / "iiab.env"), "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": str(self.dir / "runrole"),
+               "IIAB_ENV": str(self.etc / "iiab.env"), "IIAB_STATE": str(self.etc / "iiab_state.yml"), "RUNROLE": "./runrole", "SIM_CALLS": str(self.dir / "calls"), "SIM_ETC": str(self.etc), "SIM_UNITS": str(self.units),
                "LOG": str(self.log), "LOCK": str(self.dir / "release.lock"), "ROOT_FLOOR_GB": "0", "SYSTEMCTL": str(self.dir / "systemctl"),
                "IIAB_INI": str(self.etc / "iiab.ini"), "LOCAL_VARS": str(self.etc / "local_vars.yml"), "TMPDIR": str(self.dir),
                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.detachedHead", "GIT_CONFIG_VALUE_0": "false"}
@@ -185,7 +219,9 @@ class SimBox:
         if resume:
             env["RESUME"] = resume
         before = dict(head=self.head(), stamp=self.stamped(), hold=self.hold(), pause=self.pause(), moving=self.moving(), on=self.on(),
-                      installed=self.installed_roles(), stage=self.stage(), carries=self.carries())
+                      installed=self.installed_roles(), stage=self.stage(), carries=self.carries(),
+                      returnable=self.moving() or any(Path(str(self.stamp) + ".history").glob("[0-9]*")),
+                      faulty=any(k in planted for k in ("FAIL_ROLES", "KILL_AT")) or "FAIL_FORWARD_FROM" in self.inject)
         n = len(self.loglines())
         subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
         lines = self.loglines()[n:]
@@ -201,6 +237,8 @@ class SimBox:
 
     def rules_of_a_run(self, mode, resume, before, after, verdict):
         tag = f"{self.id} {mode} (resume {resume or '-'}): {verdict!r}"
+        if mode == "rollback" and before["returnable"] and not before["faulty"]:
+            assert verdict.startswith("EDITION-ROLLBACK-OK"), f"R13 a way back with no fault planted did not end; {tag}"
         assert after["installed"] <= before["installed"], f"R10 installed what the box never had: {sorted(after['installed'] - before['installed'])}; {tag}"
         if not after["moving"] and verdict:     # at rest, the install's own STAGE (a cut move may have left another; its way back puts it back)
             assert after["stage"] == self.rest_stage, f"R10 the install's STAGE is {after['stage']} at rest, not {self.rest_stage}; {tag}"
@@ -300,7 +338,7 @@ class Fleet:
         subprocess.run([*GIT, "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run([*GIT, "init", "-q", str(self.seed)], check=True)
         _git(self.seed, "remote", "add", "origin", str(self.origin))
-        self.c0 = _commit(self.seed, {**{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", STAGE)},
+        self.c0 = commit_files(self.seed, {"runrole": runrole_text(False), **{f"roles/{r}/tasks/main.yml": role_text(r, 0) for r in (*RECORDING, "hardening", STAGE)},
                                       "vars/default_vars.yml": "kiwix_port: 3000\n"}, "c0")
         # the content set the editions carry: one file no box holds any version of, larger than any disk
         # (not part of a box's library: never weighed), and a newer version of one every box holds
@@ -476,17 +514,21 @@ class Fleet:
 
     # the hub's side of an edition: a commit on the fork, a manifest naming what it reaches
     def _new_commit(self, rng: random.Random, roles: str = "") -> str:
+        """A commit on the fork; the first after the install's carries the runrole that reads RUNROLE_EXTRA_VARS."""
         self.tick += 1
         role = roles or rng.choice(["kiwix", "kolibri", "nginx", "kiwix kolibri", "hardening", "hardening kolibri", STAGE, f"{STAGE} kiwix", "nextcloud"])
-        return _commit(self.seed, {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}, f"c{self.tick}")
+        files = {f"roles/{r}/tasks/main.yml": role_text(r, self.tick) for r in role.split()}
+        if self.tick == 1:
+            files["runrole"] = runrole_text(True)
+        return commit_files(self.seed, files, f"c{self.tick}")
 
     def head(self) -> str:
         return (config.load_inventory().get("editions") or {}).get("current") or ""
 
-    def publish(self, rng):
+    def publish(self, rng, roles: str = ""):
         prev = self.head()
         since = editions.edition_target(editions.maybe_edition(prev)) if prev else self.c0
-        commit = self._new_commit(rng)
+        commit = self._new_commit(rng, roles)
         self.month += 1
         eid = f"iiab-2027.{self.month:02d}" if self.month <= 12 else f"iiab-2028.{self.month - 12:02d}"
         run = editions.changed_roles(since, commit) or []
@@ -592,7 +634,7 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
         except SystemExit as e:                   # a refusal is an answer
             return e.code
 
-    log.append(f"  - {fleet.publish(rng)}")
+    log.append(f"  - {fleet.publish(rng, f'{STAGE} kiwix')}")   # the first edition changes the stage
     hub("check", "--all", "--no-push")
     first = fleet.head()                          # the long-line box is put on the first edition by name; its line has none
     rc = hub("upgrade", fleet.long.id, "--release", first, "--now")
@@ -604,6 +646,14 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
     # its edition patched at once, in hardening and the stage: the patch must reach the long-line box though its line has
     # nothing, run hardening on every box it moves, and install nothing on box-102 through the stage
     log.append(f"  - {fleet.patch(rng, f'hardening {STAGE}')}")
+    hub("check", "--all", "--no-push")
+    rc = hub("upgrade", fleet.long.id, "--now")   # R11 at once: the long-line box takes its own edition's patch
+    assert fleet.long.head() == fleet.target(fleet.long), f"R11 {fleet.long.id} at {fleet.long.head()[:7]}, its own patch {fleet.target(fleet.long)[:7]} (rc={rc})"
+    # box-102 takes the head and steps back once: the way back runs the stage at the install's commit, whose runrole
+    # does not read RUNROLE_EXTRA_VARS yet, with nextcloud (enabled, never installed) held back
+    b2 = fleet.boxes[1]
+    log.append(f"  - {b2.id}: upgrade rc={hub('upgrade', b2.id, '--now')}, rollback rc={hub('rollback', b2.id, '--now')},"
+               f" resume rc={hub('edition', 'resume', b2.id)}")
     hub("check", "--all", "--no-push")
     steps = [("publish", 5), ("patch", 8), ("upgrade", 18), ("check", 6), ("hub-rollback", 4), ("site-rollback", 3), ("hub-resume", 12),
              ("site-resume", 3), ("site-pause", 2), ("fail-forward", 5), ("fail-both", 2), ("power-cut", 2), ("unit-off", 4), ("unreachable", 2)]
@@ -659,7 +709,7 @@ def test_the_editions_keep_their_rules_through_random_sequences(seed, offline, s
         elif op == "agent":
             what = fleet.agent_tick()
         elif op == "go-offline":
-            what = "already offline" if fleet.gone else fleet.go_offline(rng)
+            what = "already offline" if fleet.gone else f"{fleet.go_offline(rng)} / {fleet.agent_tick()}"   # its agent runs at once
         elif op == "hub-rollback":
             what = f"rollback {b.id} rc={hub('rollback', b.id, '--now')}"
         elif op == "site-rollback":
