@@ -578,8 +578,20 @@ plain rollback keeps on the units, and puts back the `iiab.ini` lines, that were
 move it undoes and when it begins,
 so a unit that move turned on is left as the older roles leave it. A unit started by a timer or by
 `systemd-run` is not enabled and is left as it is; a unit's name reaches `systemctl` only after
-`--`. An edition whose roles turn a unit off on purpose (a service the distribution retires) is
-installed again at its tag: a move keeps what was on.
+`--`. An edition whose roles turn a unit off on purpose (a service the distribution retires) names
+it (`fleet edition cut --off UNIT`, or a security patch's `--off`; `off=` in the manifest, `off.long=`
+for the long line's jump, gathered at a promotion, and the hub's copy for a box further back carries
+those of every edition on its path): a move to it that ends leaves that unit off when its roles turned
+it off, says so, and records it in the move's history slot (`RETIRED=`), so a rollback turns it back on
+when it was on before the move. The `iiab.ini` switches that go with those units (`X_enabled`) are
+named in `off=` too (the hub reminds the cutter when only units are named): a move that ends leaves
+those `False`, records them with the units, and a rollback puts them back with them; every other
+switch the roles turned `False` is put back `True`, as for any move. Every record of a move, its way
+back and a rollback carries the switches it keeps, so a rollback that finishes one stopped half way
+puts them back too. A unit whose file the move's roles removed is
+recorded the same way, so a rollback that brings the file back turns it on again when it was on. A move
+that fails, and its way back, bring back every unit that was on. A unit the roles leave on stays on; a
+unit not named is kept on as ever.
 
 The hub plans each box's move from a reading of the box taken just before it (a box it reaches,
 when its line has an edition or the box stands on one; an offline box is moved by its agent), which
