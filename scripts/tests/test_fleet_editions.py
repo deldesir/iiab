@@ -146,6 +146,9 @@ def test_an_edition_is_published_only_once_it_installed_over_the_one_before(scra
     assert config.load_inventory()["editions"]["current"] == THIS and releases.read_manifest(THIS)["published"].endswith(" current")
     notes = (scratch / "releases" / f"{THIS}.notes.md").read_text()
     assert notes.startswith(f"# {THIS}\n\n") and notes.count("\n\n") == 2 and "patched until" in notes
+    # the public release page: what a box does, short; a failed move waits for a person; no story, no risk talk
+    assert "waits until someone resumes it" in notes and len(notes) < 1200, notes
+    assert not re.search(r"\b(Before,|used to|previously|risk|attack|vulnerab)", notes, re.I), notes
     out = capsys.readouterr().out
     assert f"tag -s {THIS} {C1}" in out and "gh release create" in out
     assert cli.main(["edition", "publish", THIS]) == 0 and "already the head" in capsys.readouterr().out
@@ -397,6 +400,26 @@ def test_a_current_edition_that_has_run_a_quarter_becomes_the_long_one(scratch, 
     _edition(scratch, eid="iiab-2020.01", captured="2020-01-05T00:00:00Z", extra=f"published=2020-01-06 current\nrehearsed.long=box-004 none - {TODAY} ok {C1}\n")
     with pytest.raises(SystemExit, match="newer than iiab-2020.01"):
         cli.main(["edition", "promote", "iiab-2020.01"])                                   # never backwards
+
+
+def test_a_role_that_writes_no_installed_line_is_named_only_on_purpose(scratch, fake, bench_less, capsys, monkeypatch):
+    """hardening writes no installed line: a box runs it wherever a move reaches it, so --run alone is refused
+    and --every names it; the box reads it from run=, as any role."""
+    _catalog_with_rows(scratch)
+    _edition(scratch)
+    on_fork = "  origin/edition/" + THIS + "\n"
+    def run_local(argv):
+        if "--contains" in argv:
+            return 0, on_fork, ""
+        if argv[3:5] == ["grep", "-q"]:                                   # roles/hardening holds no _installed line
+            return (1, "", "") if argv[-1] == "roles/hardening/" else (0, "", "")
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", run_local)
+    monkeypatch.setattr(editions, "changed_roles", lambda since, until: ["hardening", "kiwix"])
+    with pytest.raises(SystemExit, match="hardening writes no installed line"):
+        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "hardening", "kiwix"])
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "sshd fix", "--run", "kiwix", "--every", "hardening"]) == 0
+    assert set(releases.read_manifest(THIS)["run"].split()) >= {"kiwix", "hardening"}
 
 
 def test_a_patch_lands_inside_the_edition(scratch, fake, bench_less, capsys, monkeypatch):
@@ -784,11 +807,24 @@ E12 = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=202
 
 
 def test_a_box_the_hub_reaches_never_takes_an_edition_by_its_agent(tmp_path, monkeypatch, capsys):
+    """The fleet site says who moves the box; its word wins over the configuration the deploy wrote."""
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "moved_by": "hub"})
+    assert agent.upgrade(AGENT_C) == 0
+    assert ran == [] and "its agent takes no edition" in capsys.readouterr().out
+
+
+def test_a_box_that_went_offline_is_moved_by_its_agent_without_a_new_deploy(tmp_path, monkeypatch, capsys):
+    """Deployed while the hub reached it (EDITION_BY_AGENT empty), then marked offline: the site's word moves it."""
+    text = f"release=iiab-2026.12\nkind=edition\nline=current\ncommit={C1}\nuntil=2027-06-30\n"
+    agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": text, "moved_by": "agent"})
+    agent.upgrade({**AGENT_C, "EDITION_BY_AGENT": ""})
+    assert ran, capsys.readouterr().out
+
+
+def test_a_site_that_does_not_say_who_moves_the_box_leaves_it_to_the_deploys_word(tmp_path, monkeypatch, capsys):
     agent, ran = _agent_edition(tmp_path, monkeypatch, {"release": "iiab-2026.12", "kind": "edition", "manifest": E12})
-    asked = []
-    monkeypatch.setattr(agent, "post_json", lambda *a, **k: asked.append(a) or {"message": {}})
     assert agent.upgrade({**AGENT_C, "EDITION_BY_AGENT": ""}) == 0
-    assert ran == [] and asked == [] and "its agent takes no edition" in capsys.readouterr().out
+    assert ran == [] and "its agent takes no edition" in capsys.readouterr().out
 
 
 
@@ -1177,3 +1213,42 @@ def test_fleet_agent_pause_writes_a_pause_with_its_own_id_and_resume_lifts_it(tm
     assert agent.pause_editions() == 0 and "paused already" in capsys.readouterr().out.splitlines()[-1]
     assert agent.upgrade(AGENT_C) == 0 and ran == []                                          # its agent takes nothing
     assert agent.resume_editions() == 0 and not _pause_file(agent).exists()
+
+
+def test_a_box_following_the_long_line_before_its_first_promotion_takes_its_editions_security_patch(scratch, fake, bench_less, monkeypatch, capsys):
+    """No long edition published yet: the box's own edition's newest patch still reaches it (D-009), and the
+    check says it is behind it."""
+    _no_sleep(monkeypatch)
+    _edition(scratch, commit=C1, extra=f"run=kiwix\npublished={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current=THIS)
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    edition_line: long\n"))
+    _checked(edition=THIS, commit=C1, edition_commit=C1)
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    cli.main(["upgrade", "box-004", "--now"])
+    out = capsys.readouterr().out
+    started = [c for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "MODE=upgrade" in c[2]]
+    assert started and "no edition published on its long line yet" not in out, out
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    raw = checks.parse_probe(_probe_with(iiab_edition=THIS, edition_commit=C1, iiab_commit=C1)[1], [])
+    found = [x for x in checks.evaluate(box, raw, inv, config.load_catalog())["findings"] if x["code"] == "edition"]
+    assert any("where nothing is published yet, without its own edition's newest patch" in str(x) for x in found), found
+
+
+def test_a_rehearsal_refuses_a_practice_box_whose_checkout_was_moved_by_hand(scratch, fake, bench_less, monkeypatch, capsys):
+    """Its stamp names the head at C1, its checkout stands elsewhere: a rehearsal would start from there and
+    prove nothing about the boxes on the head."""
+    _no_sleep(monkeypatch)
+    _catalog_with_rows(scratch)
+    _our_own(scratch)
+    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\nrun=\n")
+    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, commit="f" * 40, extra="run=\nleft=\n")
+    run = fake.hosts["school.example.test"]["run"]
+    run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1, iiab_commit="e" * 40)
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    with pytest.raises(SystemExit, match="moved by hand since its last move"):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+    assert "rehearsed.current" not in releases.read_manifest(THIS)

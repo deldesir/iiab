@@ -802,10 +802,10 @@ def test_deploy_agent_on_a_box_without_a_bench_installs_the_backup_and_the_editi
     started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-004" and "enable --now" in c[2]]
     assert "/etc/systemd/system/fleet-agent-backup.timer" in copied and started and "fleet-agent-backup.timer" in started[0]
     offline = connectivity == "offline"
-    assert ("/etc/systemd/system/fleet-agent-upgrade.timer" in copied) == offline
-    assert ("enable --now fleet-agent.timer fleet-agent-upgrade.timer" in started[0]) == offline
-    assert ("disable --now fleet-agent-upgrade.timer" in started[0]) == (not offline)              # one an earlier deploy left
-    assert (("EDITION_BY_AGENT=1\n" in seen["conf"]) == offline) and "EDITION_BY_AGENT=" in seen["conf"]
+    # the upgrade timer on every box: the fleet site says who moves it, so a box that goes offline needs no new deploy
+    assert "/etc/systemd/system/fleet-agent-upgrade.timer" in copied
+    assert "enable --now fleet-agent.timer fleet-agent-upgrade.timer" in started[0] and "disable" not in started[0]
+    assert (("EDITION_BY_AGENT=1\n" in seen["conf"]) == offline) and "EDITION_BY_AGENT=" in seen["conf"]   # the word of a site that says nothing
 
 
 # ---- the lease's second ladder, on a box without a bench --------------------------------------

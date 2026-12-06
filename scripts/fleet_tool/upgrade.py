@@ -107,12 +107,11 @@ def cmd_upgrade(a, inv):
                 print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")
                 continue
             eid = a.release if named_edition else edition_for(b, inv)
-            if not eid:
-                print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
-                continue
             from .editions import own_patch, pause_of, paused
             from .state import latest_check
             last = latest_check(b["id"]) or {}
+            if not eid:                               # its line has nothing published yet: its own edition's newest patch still reaches it (D-009)
+                eid = own_patch(b, last, "") or ""
             trouble = (f"paused (pause {pause_of(last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
                        "a move is under way on it" if last.get("edition_moving") == "running" else
                        f"a move stopped half way on it: {'on the box, MODE=rollback bash /root/edition-run.sh' if b['mode'] == 'push' else 'fleet rollback ' + b['id']}"
@@ -125,16 +124,25 @@ def cmd_upgrade(a, inv):
                     print(f"== {b['id']}: offline box: its agent follows its line's head by itself, and the stop at {editions_stopped} does not hold it"
                           f" (as an offline shop takes the shops' release); fleet-agent pause on the box keeps it back")
                 continue
-            if trouble:                               # those after it in canary order wait, as after a failed move
+            if trouble:                               # those after it in canary order wait, as after a failed move (one with nothing to take too)
                 print(f"== {b['id']}: {trouble} — the editions' rollout stops here; the shops' goes on")
                 editions_stopped, failed = b["id"], True
+                continue
+            if not eid:
+                print(f"== {b['id']}: skipped (no edition published on its {line_of(b)} line yet); the rollout goes on without it")
                 continue
             eid = own_patch(b, last, eid) or eid      # past its line's head, behind its own edition's patch: that patch
         elif named_edition:
             print(f"== {b['id']}: skipped (an edition is not a bench release); the rollout goes on without it")
             continue
         if b["mode"] == "push":
-            print(f"== {b['id']}: offline box; fleet-agent applies {'edition ' + eid if eid else 'release ' + (rid or '(none)')} itself inside its window")
+            if not eid:
+                print(f"== {b['id']}: offline box; fleet-agent applies release {rid or '(none)'} itself inside its window")
+            elif named_edition:                       # an agent asks the fleet site for its line's next step: an edition named here does not reach it
+                print(f"== {b['id']}: offline box: its agent takes the next step along its {line_of(b)} line from the fleet site, inside its window,"
+                      f" not an edition named here (fleet push carries the hub's editions to the site)")
+            else:
+                print(f"== {b['id']}: offline box; its agent moves it toward {eid} itself, an edition at a time, inside its window (after fleet push)")
             continue
         if b["status"] in ("suspended", "offboarded") and not a.now:
             print(f"== {b['id']}: skipped ({b['status']})")

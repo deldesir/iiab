@@ -213,16 +213,34 @@ def changed_roles(since: str, until: str) -> list[str] | None:
     return sorted({ln.split()[-1] for ln in out.splitlines() if ln.strip()})
 
 
-def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str) -> None:
+def writes_no_installed_line(role: str, commit: str) -> bool:
+    """The role, at that commit in the hub's checkout, writes no installed line in its own files (hardening:
+    applied whole, safe to run again): a box cannot tell from its state file whether it carries it, so it
+    runs it wherever a move reaches it. A stage, a role gone at that commit, or a reading that fails: False."""
+    if re.match(r"\d-", role) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", role) or not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
+        return False
+    if run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{role}/tasks"])[0] != 0:
+        return False
+    return run_local(["git", "-C", IIAB_CHECKOUT, "grep", "-q", "-e", "_installed", commit, "--", f"roles/{role}/"])[0] == 1
+
+
+def roles_named_or_left(changed: list[str] | None, named: set[str], left: set[str], what: str,
+                        fresh: set[str] = frozenset(), every: set[str] = frozenset(), until: str = "") -> None:
     """A role that changed reaches a box only when the edition names it (run= or reinstall=): each one
     is named, or left on purpose (--leave: a role no box of the line carries, a change that needs no
-    run), or the command stops."""
+    run), or the command stops. A role named now (`fresh`) that writes no installed line runs on every box a
+    move reaches, whatever it carries: it is named so only on purpose (--every), or the command stops."""
     if changed is None:
         sys.exit(f"fleet: the roles that changed {what} cannot be read in the hub's checkout ({IIAB_CHECKOUT}): fetch it, then try again")
     loose = [r for r in changed if r not in named | left]
     if loose:
         sys.exit(f"fleet: the roles {', '.join(loose)} changed {what} and the edition names none of them: --run ROLE (run by name), --reinstall ROLE"
                  " (installed again), or --leave ROLE (it needs no run on a box of this line); a role nobody names never reaches a box")
+    blind = [r for r in changed if r in fresh - every - left and writes_no_installed_line(r, until)]
+    if blind:
+        sys.exit(f"fleet: {', '.join(blind)} write{'s' if len(blind) == 1 else ''} no installed line, so a box cannot tell whether it carries "
+                 f"{'it' if len(blind) == 1 else 'them'}, and runs {'it' if len(blind) == 1 else 'them'} wherever a move reaches: --every ROLE"
+                 " names such a role on purpose (one every box of the line carries, as hardening), --leave ROLE leaves it")
     if changed:
         print(f"  roles changed {what}: {', '.join(changed)}" + (f" (left on purpose: {', '.join(sorted(left & set(changed)))})" if left & set(changed) else ""))
 
@@ -446,10 +464,11 @@ def cut(a, inv):
     rows = {sid: catalog["services"][sid] for sid in box["services"] if (catalog["services"].get(sid) or {}).get("role")}
     roots = _content_roots(box, catalog)
     reinstall = sorted(set(a.reinstall or []))
-    run_also = list(dict.fromkeys(getattr(a, "run", None) or []))        # as given: the order the stages run in
+    every = list(dict.fromkeys(getattr(a, "every", None) or []))         # roles that write no installed line, run on every box it moves
+    run_also = list(dict.fromkeys((getattr(a, "run", None) or []) + every))   # as given: the order the stages run in
     left = set(getattr(a, "leave", None) or [])
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*run_also, *left]):
-        sys.exit("fleet: --run and --leave take role names")
+        sys.exit("fleet: --run, --every and --leave take role names")
     if [r for r in reinstall if re.match(r"\d-", r)]:
         sys.exit("fleet: a stage is run, never installed again: name it in --run")
     known = {row["role"] for row in rows.values()}
@@ -468,7 +487,8 @@ def cut(a, inv):
         sys.exit(f"fleet: {label(box)} records no release or operating system in /etc/iiab/iiab.env")
     head = heads(inv).get(line) or ""
     if head:
-        roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}")
+        roles_named_or_left(changed_roles(edition_target(maybe_edition(head)), kv["commit"]), set(run_also) | set(reinstall), left, f"since {head}",
+                            fresh=set(run_also) | set(reinstall), every=set(every), until=kv["commit"])
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"# fleet edition {eid} — cut {stamp} from {box['id']}",
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
@@ -549,15 +569,17 @@ def patch(a, inv):
             if rc != 0:
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
-        add_run = list(dict.fromkeys(getattr(a, "run", None) or []))
+        every = list(dict.fromkeys(getattr(a, "every", None) or []))
+        add_run = list(dict.fromkeys((getattr(a, "run", None) or []) + every))
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", r) for r in [*add_run, *add_again, *left]):
-            sys.exit("fleet: --run, --reinstall and --leave take role names")
+            sys.exit("fleet: --run, --every, --reinstall and --leave take role names")
         if [r for r in add_again if re.match(r"\d-", r)]:
             sys.exit("fleet: a stage is run, never installed again: name it in --run")
         named = set((m.get("run") or "").split()) | set((m.get("reinstall") or "").split()) | set(add_run) | set(add_again)
-        roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch")
+        roles_named_or_left(changed_roles(cur, a.commit), named, left, "in this patch",
+                            fresh=set(add_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
         if add_run:
             values["run"] = " ".join(dict.fromkeys((m.get("run") or "").split() + add_run))
@@ -648,6 +670,9 @@ def rehearse(a, inv):
     if have != prev or (prev and have_commit != from_commit):
         sys.exit(f"fleet: {label(box)} runs {have or 'no edition'}{' at ' + have_commit[:10] if have else ''}; a rehearsal of {a.id} starts from the head of"
                  f" the {line} line as its boxes run it: {prev + ' at ' + from_commit[:10] if prev else 'no edition (a box as installed)'}")
+    if prev and at and at != from_commit:         # its stamp says the head, its checkout stands elsewhere: the move would start from there
+        sys.exit(f"fleet: {label(box)}'s checkout stands at {at[:10]}, not at {prev}'s {from_commit[:10]}, which its stamp names (moved by hand since its"
+                 f" last move): a rehearsal from there proves nothing about the boxes on {prev}. Put it back at {from_commit[:10]} first")
     if not at or at == edition_target(m):
         sys.exit(f"fleet: {label(box)}'s checkout is {'unknown' if not at else 'at ' + a.id + ' already'}: a rehearsal that moves nothing proves nothing."
                  f" Rehearse on a box at {prev or 'an older commit'} (a box installed before the cut, not the one it was cut from)")
@@ -740,10 +765,11 @@ def _notes(eid: str, m: dict, prev: str) -> str:
           + ((f"; what changed in the roles since {prev} could not be read on the hub" if unread
               else f"; since {prev}, the change reaches the roles {', '.join(changed)}" if changed else f"; nothing in the roles changed since {prev}") if prev else "")
           + (f"; it no longer carries {', '.join(gone)}" if gone else "") + ".")
-    p2 = ("Before the upgrade there is nothing to do by hand: the box checks that the move applies, moves its checkout forward,"
-          " runs the roles the edition names and returns by itself if one fails; its people's data stays where it is and is copied nightly."
-          f" The content set is {len(files)} library file(s) or pack(s), {gb:.1f} GB, weighed against the box's free space before anything moves"
-          + (f"; the roles {m['reinstall']} are installed again" if m.get("reinstall") else "") + ".")
+    p2 = ("Nothing needs doing by hand. The box checks that the move applies, moves its checkout forward and runs the roles the"
+          " edition names. If a role fails, the box returns to where it started and waits until someone resumes it. Its people's data"
+          " stays in place and is copied nightly."
+          + (f" The roles {m['reinstall']} are installed again." if m.get("reinstall") else "")
+          + f" The content set is {len(files)} library file(s), {gb:.1f} GB; a box makes room only for newer versions of what it holds.")
     return f"# {eid}\n\n{p1}\n\n{p2}\n"
 
 
@@ -1024,11 +1050,12 @@ def judge_edition(box: dict, raw: dict, inv: dict, today: dt.date, f) -> None:
         f("WARN", "edition", f"edition {have} stopped being patched on {until}: " + (f"{move} to {head}" if head and head > have else
                                                                                     "follow the current line, or wait for a newer edition"))
         return
-    if head and have > head:
+    if not head or have > head:
+        where = f"newer than the head of its {line} line ({head})" if head else f"on the {line} line, where nothing is published yet"
         if own_patch(box, raw, head):
-            f("WARN", "edition", f"runs {have}, newer than the head of its {line} line ({head}), without its own edition's newest patch: {move}")
-        else:
-            f("INFO", "edition", f"runs {have}, newer than the head of its {line} line ({head}): it stays there until that line reaches it")
+            f("WARN", "edition", f"runs {have}, {where}, without its own edition's newest patch: {move}")
+        elif head:
+            f("INFO", "edition", f"runs {have}, {where}: it stays there until that line reaches it")
         return
     hm = maybe_edition(head) if head else {}
     if head and have != head and head > have:

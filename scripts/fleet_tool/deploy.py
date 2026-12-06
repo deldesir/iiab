@@ -58,15 +58,15 @@ def cmd_deploy_agent(a, inv):
     if not is_frappe(box):
         scp_to(box, EDITION_REACH, "/root/edition-reach.py.new")
     scp_to(box, tmp, "/etc/iiab/fleet-agent.conf", "0600")
-    by_agent = is_frappe(box) or box["mode"] == "push"     # its release taken by its agent: a shop, or a box without a bench offline
-    wanted = ("fleet-agent.service", "fleet-agent.timer") + (("fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") if by_agent else ()) + \
+    # every box has the upgrade timer: a shop takes its release by its agent; a box without a bench asks the fleet
+    # site each night, which answers that the hub moves it while the hub reaches it, and its next step once offline
+    wanted = ("fleet-agent.service", "fleet-agent.timer", "fleet-agent-upgrade.service", "fleet-agent-upgrade.timer") + \
         (() if is_frappe(box) else ("fleet-agent-backup.service", "fleet-agent-backup.timer"))
     for u in wanted:
         scp_to(box, units / u, f"/etc/systemd/system/{u}", "0644")
-    timers = "fleet-agent.timer" + (" fleet-agent-upgrade.timer" if by_agent else "") + ("" if is_frappe(box) else " fleet-agent-backup.timer")
-    off = "" if by_agent else "{ systemctl disable --now fleet-agent-upgrade.timer 2>/dev/null; true; } && "   # one an earlier deploy left
+    timers = "fleet-agent.timer fleet-agent-upgrade.timer" + ("" if is_frappe(box) else " fleet-agent-backup.timer")
     swap = "" if is_frappe(box) else "mv -f /root/edition-run.sh.new /root/edition-run.sh && mv -f /root/edition-reach.py.new /root/edition-reach.py && "
-    rc, out = run_on(box, f"{swap}systemctl daemon-reload && {off}systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
+    rc, out = run_on(box, f"{swap}systemctl daemon-reload && systemctl enable --now {timers} && /usr/local/sbin/fleet-agent report")
     tmp.unlink(missing_ok=True)
     print(out[-800:])
     log_action(f"deploy-agent {box['id']} rc={rc}")

@@ -668,9 +668,6 @@ def checkout_commit() -> str:
 
 def upgrade(c: dict) -> int:
     bench_less = (c.get("PLATFORM") or "frappe").strip().lower() != "frappe"
-    if bench_less and (c.get("EDITION_BY_AGENT") or "").strip() != "1":
-        print("the hub reaches this box and moves it (fleet upgrade, fleet rollback): its agent takes no edition")
-        return 0
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
         body = {"box_id": c["FLEET_BOX_ID"], "token": c["FLEET_AGENT_TOKEN"]}
@@ -686,6 +683,13 @@ def upgrade(c: dict) -> int:
         print(f"manifest fetch failed: {e.__class__.__name__}")
         return 1
     if bench_less:
+        # who moves the box is the fleet site's word (the box's connectivity in the inventory, pushed there): a box
+        # that goes offline is taken over by its agent without a new deploy; a site that does not say yet leaves
+        # it to the configuration the deploy wrote
+        by = str(res.get("moved_by") or ("agent" if (c.get("EDITION_BY_AGENT") or "").strip() == "1" else "hub"))
+        if by != "agent":
+            print("the hub reaches this box and moves it (fleet upgrade, fleet rollback): its agent takes no edition")
+            return 0
         return upgrade_edition(c, res)
     if res.get("kind") == "edition":           # never a bench pinned to the distribution's edition
         print("the hub answered an edition to a box with a bench: nothing applied")
