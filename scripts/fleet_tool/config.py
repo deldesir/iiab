@@ -46,6 +46,10 @@ UPGRADE_SCRIPT = Path(os.environ.get("FLEET_UPGRADE_SCRIPT") or SCRIPTS / "bench
 ROLLBACK_SCRIPT = Path(os.environ.get("FLEET_ROLLBACK_SCRIPT") or SCRIPTS / "bench-rollback.sh")
 
 
+EDITION_SCRIPT = Path(os.environ.get("FLEET_EDITION_SCRIPT") or SCRIPTS / "edition-run.sh")   # a box without a bench moved to an edition (D-035)
+EDITION_REACH = Path(os.environ.get("FLEET_EDITION_REACH") or SCRIPTS / "edition-reach.py")    # what a change reaches: the hub's and the box's one reading
+
+
 TARGETS = ["frappe-bench-frappe-schedule", "frappe-bench-web.target", "frappe-bench-workers.target"]
 
 
@@ -174,7 +178,7 @@ def require_targets(a) -> None:
 
 
 MUTATING = {"check", "dunning", "lease", "upgrade", "rollback", "suspend", "resume", "offboard", "onboard", "rename", "hostname",
-            "keys", "manifest", "self-update", "console", "deploy-agent", "agent-token", "reboot", "push", "vars", "export", "apps"}
+            "keys", "manifest", "self-update", "console", "deploy-agent", "agent-token", "reboot", "push", "vars", "export", "apps", "edition"}
 
 
 _LOCKS: dict = {}   # lock handle per lock file, kept open for the process's life

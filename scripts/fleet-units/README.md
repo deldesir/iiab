@@ -23,9 +23,12 @@ Install: copy to `/etc/systemd/system/`, `systemctl daemon-reload`,
 - `fleet-agent.timer` / `.service`: hourly report from an offline (push-mode) box to the fleet site.
   The metrics come from `scripts/fleet-probe`, installed beside the agent: the same file the hub
   sends over ssh to the boxes it polls.
-- `fleet-agent-upgrade.timer` / `.service`: daily, the box fetches the current release manifest and
-  upgrades itself inside its maintenance window and outside its freeze windows (FREEZE_WINDOWS in its
-  configuration, from the inventory's per-box `freeze_windows`: dates during which nothing touches the box).
+- `fleet-agent-upgrade.timer` / `.service`: on a shop, and on a box without a bench that the hub cannot
+  reach (its configuration says `EDITION_BY_AGENT=1`), daily: the box fetches its release (a shop's
+  manifest, or the next step of its edition's line) and upgrades itself inside its maintenance window
+  and outside its freeze windows (FREEZE_WINDOWS in its configuration, from the inventory's per-box
+  `freeze_windows`: dates during which nothing touches the box). A box without a bench that the hub
+  reaches is moved by the hub only, and deploy-agent turns the timer off there.
 - `fleet-lease.timer` / `.service`: daily on every box (`fleet lease deploy ID` installs them with the
   agent and the hub's public key); the box verifies its signed lease and applies the ladder itself.
 

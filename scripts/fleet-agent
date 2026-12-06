@@ -4,8 +4,14 @@
   fleet-agent report    collect this box's metrics and post them to the fleet site; feed the
                         box's push monitor if KUMA_PUSH_URL is set
   fleet-agent upgrade   fetch the current release manifest from the fleet site and, inside
-                        the maintenance window, run /root/bench-upgrade.sh pinned to it
+                        the maintenance window, run /root/bench-upgrade.sh pinned to it; on a box
+                        without a bench, the edition of the line it follows, through
+                        /root/edition-run.sh, unless a rollback paused it
                         (only when the manifest changed since the last applied one)
+  fleet-agent resume    lift the pause a rollback left on a box without a bench: its agent
+                        takes the next step of its line at its next run
+  fleet-agent pause     pause a box without a bench by hand: its agent takes no edition, and
+                        the hub moves it no further, until it is resumed
   fleet-agent lease     verify this box's signed lease (/etc/iiab/fleet-lease.json against
                         /etc/iiab/fleet-lease.pub) and apply the ladder it carries: a renewal
                         notice on the staff pages during the last fortnight, then the desk and
@@ -516,16 +522,177 @@ def frozen(c: dict, today: dt.date | None = None) -> str | None:
     return None
 
 
-def upgrade(c: dict) -> int:
-    if (c.get("PLATFORM") or "frappe").strip().lower() != "frappe":
-        print("no bench on this box: a release of the distribution is not a bench manifest; nothing to apply")
+EDITION_STAMP = Path(os.environ.get("FLEET_EDITION_STAMP", "/etc/iiab/fleet-edition"))      # what edition-run.sh last moved the box to
+EDITION_RUN = Path(os.environ.get("FLEET_EDITION_RUN", "/root/edition-run.sh"))                # copied by fleet deploy-agent
+EDITION_MANIFEST = Path(os.environ.get("FLEET_EDITION_MANIFEST", "/root/edition.manifest"))
+IIAB_CHECKOUT = Path(os.environ.get("FLEET_IIAB_CHECKOUT", "/opt/iiab/iiab"))                   # where a box on no edition stands
+RELEASE_LOCK = Path(os.environ.get("FLEET_RELEASE_LOCK", "/run/lock/bench-release.lock"))          # held by a move under way
+
+
+def edition_target(text: str) -> str:
+    """The commit an edition puts a box on: its newest patch that carries a commit, else the cut
+    (the rule edition-run.sh and the hub's fleet_tool.editions follow; the tests hold the three)."""
+    commit, newest = "", ""
+    for line in text.splitlines():
+        k, _, v = line.partition("=")
+        if k == "commit":
+            commit = v.strip()
+        elif re.fullmatch(r"patch\.\d+", k) and re.fullmatch(r"[0-9a-f]{40}", (v.split() or [""])[0]):
+            newest = v.split()[0]
+    return newest or commit
+
+
+def upgrade_edition(c: dict, res: dict) -> int:
+    """An offline box without a bench takes the edition of its line, as a shop takes its release:
+    inside its window, outside its freezes, through the same script the hub sends."""
+    eid, text = res.get("release") or "", res.get("manifest") or ""
+    if not eid or res.get("kind") != "edition":
+        print("no edition for this box on the hub (none published on its line, or the fleet site predates editions)")
         return 0
+    if EDITION_STAMP.with_name(EDITION_STAMP.name + ".moving").exists():
+        if move_under_way():
+            print(f"edition {eid} pending: a move is under way on this box")
+            return 0
+        print(f"edition {eid} pending: a move stopped half way on this box (fleet rollback, or MODE=rollback bash {EDITION_RUN}, finishes it)")
+        return 1
+    want = {"EDITION": eid, "COMMIT": edition_target(text), "UNTIL": "", "LINE": ""}
+    for line in text.splitlines():
+        k, _, v = line.partition("=")
+        if k in ("until", "line"):
+            want[k.upper()] = v.strip()
+    have = {}
+    if EDITION_STAMP.exists():
+        for line in EDITION_STAMP.read_text().splitlines():
+            k, _, v = line.partition("=")
+            have[k] = v.strip()
+    # A way back that ended on this box (fleet rollback, or MODE=rollback by hand) leaves a pause with its
+    # own ID: the box takes no edition until a person resumes it, from the hub (fleet edition resume: the
+    # fleet site's answer carries the ID it names) or on the box (fleet-agent resume). Nothing is guessed
+    # from what the line publishes: only a person knows why the box was moved back.
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    if hold.exists():
+        kept = {}
+        for line in hold.read_text().splitlines():    # the first of each, as the box's script reads it
+            k, sep, v = line.partition("=")
+            if sep and k not in kept:
+                kept[k] = v
+        pause = kept.get("ID", "") if re.fullmatch(r"[0-9a-f]{12}", kept.get("ID", "")) else ""
+        why = f"this box's editions are paused since {kept.get('SINCE', '') or 'a way back'}" + (f" ({kept['WHY']})" if kept.get("WHY") else "")
+        if not pause:                                  # a pause no hub can name: lifted on the box only
+            print(f"edition {eid} not taken: {why}, by a pause without an ID: fleet-agent resume on the box lifts it")
+            return 0
+        if "resume" not in res:                        # a fleet site that predates resumes carries no word
+            print(f"edition {eid} not taken: {why} (pause {pause}); this fleet site carries no resume yet: fleet-agent resume on the box")
+            return 0
+        if str(res.get("resume") or "") != pause:
+            print(f"edition {eid} not taken: {why} (pause {pause}): fleet edition resume {c.get('FLEET_BOX_ID') or '<id>'} on the hub, or fleet-agent resume on the box")
+            return 0
+        print(f"resumed from the hub (pause {pause}): it moves again, a step at a time")
+        hold.unlink(missing_ok=True)
+    if all(have.get(k) == v for k, v in want.items()):
+        print(f"edition {eid} already applied")
+        return 0
+    if not in_window(c):
+        print(f"edition {eid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
+        return 0
+    if why := frozen(c):
+        print(f"edition {eid} pending; this box is {why}")
+        return 0
+    if not EDITION_RUN.exists():
+        print(f"missing {EDITION_RUN} (fleet deploy-agent copies it)")
+        return 1
+    EDITION_MANIFEST.write_text(text)
+    log = EDITION_RUN.parent / f"edition-run-{dt.datetime.now():%Y-%m-%dT%H%M%S}-{os.getpid()}.log"   # its own: never an earlier run's verdict
+    # in a unit of its own, as the hub runs it: the agent's own unit has a time limit, and a move that
+    # outlives it goes on to its end (the agent is the one stopped); the verdict is the log's last line
+    unit = f"fleet-edition-agent-{dt.datetime.now():%Y%m%d%H%M%S}"
+    rc = subprocess.run(["systemd-run", "--wait", "--quiet", "--collect", f"--unit={unit}", "--setenv=HOME=/root", "--setenv=MODE=upgrade",
+                         f"--setenv=MANIFEST={EDITION_MANIFEST}", f"--setenv=LOG={log}", "/bin/bash", str(EDITION_RUN)]).returncode
+    tail = sh(f"tail -n 1 {log}")
+    print(f"edition {eid}: rc={rc} {tail}")
+    if tail.startswith("EDITION-AHEAD"):
+        print(f"edition {eid}: this box is past it; nothing to do")
+        return 0
+    report(c)
+    return 0 if tail.startswith("EDITION-OK") else 1
+
+
+def move_under_way() -> bool:
+    """A move holds the release lock while it runs: free, a .moving left behind is a move that stopped."""
+    import fcntl
+    try:
+        with open(RELEASE_LOCK, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def pause_editions() -> int:
+    """`fleet-agent pause`: a pause written by hand on the box, with its own ID, as a way back writes one."""
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    if hold.exists():
+        print(f"this box is paused already ({hold.read_text().strip().replace(chr(10), ' ')})")
+        return 0
+    pause = os.urandom(6).hex()
+    hold.parent.mkdir(parents=True, exist_ok=True)
+    tmp = hold.with_name(hold.name + ".new")
+    tmp.write_text(f"ID={pause}\nSINCE={dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}\nWHY=paused by hand\n")
+    tmp.replace(hold)
+    print(f"paused (pause {pause}): fleet edition resume on the hub, or fleet-agent resume here, lifts it")
+    return 0
+
+
+def resume_editions() -> int:
+    """`fleet-agent resume`: the pause a rollback left, lifted on the box."""
+    hold = EDITION_STAMP.with_name(EDITION_STAMP.name + ".hold")
+    if not hold.exists():
+        print("no pause on this box: its agent takes the next step of its line inside its window")
+        return 0
+    hold.unlink(missing_ok=True)
+    print("editions resumed: the agent takes the next step of its line at its next run, inside its window")
+    return 0
+
+
+def checkout_commit() -> str:
+    """The commit the box's install checkout stands at, or "" when it cannot be read."""
+    try:
+        out = subprocess.run(["git", "-C", str(IIAB_CHECKOUT), "log", "-1", "--format=%H"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out if re.fullmatch(r"[0-9a-f]{40}", out or "") else ""
+
+
+def upgrade(c: dict) -> int:
+    bench_less = (c.get("PLATFORM") or "frappe").strip().lower() != "frappe"
     try:
         # POST: the token travels in the body, not in a query string the hub's web server logs
-        res = post_json(f"{c['FLEET_HUB_URL'].rstrip('/')}/api/method/fleet_ops.api.current_manifest",
-                        {"box_id": c["FLEET_BOX_ID"], "token": c["FLEET_AGENT_TOKEN"]}).get("message") or {}
+        body = {"box_id": c["FLEET_BOX_ID"], "token": c["FLEET_AGENT_TOKEN"]}
+        if bench_less:
+            # where the box stands: the fleet site answers the next step along its line (its own
+            # edition's newest patch first), not a head it could not reach in one move; a box on no
+            # edition says the commit its checkout stands at, so a box at an edition's tag takes it
+            stamp = dict(line.partition("=")[::2] for line in EDITION_STAMP.read_text().splitlines() if "=" in line) if EDITION_STAMP.exists() else {}
+            commit = stamp.get("COMMIT", "") if stamp.get("EDITION") else checkout_commit()
+            body.update(have=stamp.get("EDITION", ""), have_commit=commit)
+        res = post_json(f"{c['FLEET_HUB_URL'].rstrip('/')}/api/method/fleet_ops.api.current_manifest", body).get("message") or {}
     except Exception as e:
         print(f"manifest fetch failed: {e.__class__.__name__}")
+        return 1
+    if bench_less:
+        # who moves the box is the fleet site's word (the box's connectivity in the inventory, pushed there): a box
+        # that goes offline is taken over by its agent without a new deploy; a site that does not say yet leaves
+        # it to the configuration the deploy wrote
+        by = str(res.get("moved_by") or ("agent" if (c.get("EDITION_BY_AGENT") or "").strip() == "1" else "hub"))
+        if by != "agent":
+            print("the hub reaches this box and moves it (fleet upgrade, fleet rollback): its agent takes no edition")
+            return 0
+        return upgrade_edition(c, res)
+    if res.get("kind") == "edition":           # never a bench pinned to the distribution's edition
+        print("the hub answered an edition to a box with a bench: nothing applied")
         return 1
     rid, text = res.get("release"), res.get("manifest")
     if not rid:
@@ -934,9 +1101,13 @@ def apply_line(c: dict, line: str) -> int:
 
 def main() -> int:
     argv = sys.argv[1:]
-    if not argv or argv[0] not in ("report", "upgrade", "lease", "backup"):
+    if not argv or argv[0] not in ("report", "upgrade", "lease", "backup", "resume", "pause"):
         print(__doc__)
         return 2
+    if argv[0] == "resume":
+        return resume_editions()
+    if argv[0] == "pause":
+        return pause_editions()
     c = {}
     if CONF.exists():
         c = conf()
