@@ -534,10 +534,13 @@ def units_off(a) -> list[str]:
     if bad:
         sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer) and the iiab.ini switches that go with them"
                  f" (X_enabled), not {', '.join(bad)}")
-    units = [u for u in off if UNIT_RE.fullmatch(u)]
-    if units and not [u for u in off if u.endswith("_enabled")]:
+    units, switches = [u for u in off if UNIT_RE.fullmatch(u)], [u for u in off if u.endswith("_enabled")]
+    if units and not switches:
         print("   note for the edition: a role that turns its unit off usually writes its X_enabled switch False in iiab.ini;"
               " name that switch with the unit, or a move puts it back True")
+    if switches and not units:
+        print("   note for the edition: a switch named without its unit leaves the unit running while iiab.ini says it is off;"
+              " name the unit with it, unless its role keeps the unit on")
     return off
 
 
