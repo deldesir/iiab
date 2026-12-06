@@ -13,8 +13,9 @@ rules a fleet must keep:
   R6  every rollback returns a box exactly to where its last move found it
   R7  in one rollout, no box after a canary in trouble (failed, paused, stopped half way, unreachable)
       is moved
-  R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID, or a
-      person resumed it on the box
+  R8  an offline box's agent lifts a pause only when the fleet site carries that pause's own ID as its
+      resume, or the pause is the hub's own and the site no longer carries it, or a person resumed it on
+      the box
   R9  a move that ends runs every role the box carries that changed on the way, at the commit it moved
       to, and its verdict names only roles that ran; a stage is never run
   R10 a run never installs a role the box never installed, and never changes the install's STAGE
@@ -504,9 +505,11 @@ class Fleet:
         asked = self.site.tables["Managed Box"][b.id].get("edition_pause") or ""
         before = b.pause()
         pos, target = self.position(b), self.target(b)
-        hub_pause = bool(asked) and asked != word and (not before or before == word)   # the hub's pause, written by this run
+        hubs = bool(HEX12.fullmatch(before or "")) and (b.hold() or {}).get("WHY") == "paused from the hub"
+        hub_lifted = hubs and before != asked             # the hub's own pause, which the site no longer carries: lifted by this run
+        hub_pause = bool(asked) and asked != word and (not before or before == word or hub_lifted)   # the hub's pause, written by this run
         free = (not b.moving() and not self.faulty(b) and bool((b.stamped() or {}).get("EDITION")) and not hub_pause
-                and (not before or (before != "held" and word == before)))
+                and (not before or (before != "held" and word == before) or hub_lifted))
         import contextlib
         import io
         said = io.StringIO()
@@ -514,7 +517,7 @@ class Fleet:
             rc = self.agent.upgrade(self.conf)
         after = b.pause()
         if before and HEX12.fullmatch(before) and after != before:
-            assert word == before, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
+            assert word == before or hub_lifted, f"R8 {b.id}: its agent lifted pause {before} with the site's word {word or 'none'}"
         if before == "held":
             assert after == "held", f"R8 {b.id}: its agent lifted a pause without an ID"
         if hub_pause:

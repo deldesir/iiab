@@ -1505,7 +1505,11 @@ def test_the_hub_pauses_a_box_it_reaches_on_the_box_under_the_release_lock(scrat
     sent = next(c[2] for c in fake.calls if c[0] == "run_on" and "fleet-edition.hold; if [ -e" in c[2])
     assert sent.startswith("flock -n -E 75 /run/lock/bench-release.lock /bin/sh -c ") and "WHY=%s" in sent and "paused from the hub" in sent
     pid = re.search(r"\b([0-9a-f]{12})\b", sent).group(1)
-    assert f"paused (pause {pid})" in capsys.readouterr().out
+    assert f"paused (pause {pid})" in capsys.readouterr().out and _box004()["edition_pause"] == pid      # kept on the hub too
+    assert cli.main(["edition", "pause", "box-004"]) == 0 and f"paused from the hub already (pause {pid})" in capsys.readouterr().out
+    inv = config.load_inventory()                                                            # the box's own answers, without the hub's pause
+    next(b for b in inv["boxes"] if b["id"] == "box-004").pop("edition_pause")
+    config.save_inventory(inv)
     run["fleet-edition.hold; if [ -e"] = (0, "already=0123456789ab\n")
     assert cli.main(["edition", "pause", "box-004"]) == 0 and "paused already (pause 0123456789ab)" in capsys.readouterr().out
     run["fleet-edition.hold; if [ -e"] = (75, "locked=yes\n")
@@ -1529,7 +1533,7 @@ def test_the_hub_pauses_an_offline_box_through_the_fleet_site_and_resumes_it_the
     assert not [c for c in fake.calls if c[0] == "run_on"]                                  # an offline box is not reached
     assert cli.main(["edition", "pause", "box-004"]) == 0 and "paused from the hub already" in capsys.readouterr().out and len(pushed) == 1
     assert cli.main(["edition", "resume", "box-004"]) == 0                                  # whether or not its agent wrote it yet
-    assert pushed[-1] == {"edition_pause": None, "edition_resume": pid}
+    assert pushed[-1] == {"edition_pause": None, "edition_resume": None}                   # a resume given for the box's own pause is kept
 
 
 def test_an_offline_boxs_agent_writes_the_hubs_pause_takes_nothing_and_moves_again_once_resumed(tmp_path, monkeypatch, capsys):
@@ -1542,7 +1546,7 @@ def test_an_offline_boxs_agent_writes_the_hubs_pause_takes_nothing_and_moves_aga
     assert hold.read_text().startswith("ID=fedcba987654\n") and "WHY=paused from the hub" in hold.read_text()
     assert "paused from the hub (pause fedcba987654)" in capsys.readouterr().out
     agent.resume_editions()                                                                 # lifted on the box alone: the hub puts it back
-    assert "which puts it back at that run" in capsys.readouterr().out
+    assert "this pause came from the hub, which keeps it" in capsys.readouterr().out
     assert agent.upgrade(AGENT_C) == 0 and ran == [] and hold.exists()
     hold.write_text("ID=111111111111\nSINCE=2026-12-06T00:00:00Z\nWHY=a way back\n")      # a pause of its own stands: the hub's is not written over it
     assert agent.upgrade(AGENT_C) == 0 and hold.read_text().startswith("ID=111111111111\n")
@@ -1600,9 +1604,9 @@ def test_the_hubs_pause_of_an_offline_box_holds_it_once_the_hub_reaches_it_and_r
     assert cli.main(["upgrade", "box-004", "--now"]) == 1
     assert f"paused (pause {pid})" in capsys.readouterr().out
     assert not [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
-    fake.hosts["school.example.test"]["run"]["fleet-edition.hold ]; then id="] = (0, "pause=\n")
+    fake.hosts["school.example.test"]["run"]["rm -f /etc/iiab/fleet-edition.hold"] = (0, "")
     assert cli.main(["edition", "resume", "box-004"]) == 0
-    assert not _box004().get("edition_pause") and _box004()["edition_resume"] == pid
+    assert not _box004().get("edition_pause") and not _box004().get("edition_resume")
     assert cli.main(["upgrade", "box-004", "--now"]) == 0
     assert [c for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
 

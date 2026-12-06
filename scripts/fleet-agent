@@ -554,6 +554,13 @@ def upgrade_edition(c: dict, res: dict) -> int:
     standing = ""
     if hold.exists():
         standing = next((ln[3:] for ln in hold.read_text().splitlines() if ln.startswith("ID=")), "") or "held"   # no ID: a pause all the same
+    # a pause the hub put on the box, which the fleet site no longer carries: resumed from the hub (a site that
+    # predates the hub's pause carries no word on it at all, and lifts nothing)
+    if ("pause" in res and re.fullmatch(r"[0-9a-f]{12}", standing) and standing != asked
+            and "WHY=paused from the hub" in hold.read_text().splitlines()):
+        hold.unlink(missing_ok=True)
+        print(f"the hub's pause ({standing}) is lifted from the hub: it moves again, a step at a time")
+        standing = ""
     # written where no pause stands, or over one a person resumed already (it would be lifted in this run)
     if re.fullmatch(r"[0-9a-f]{12}", asked) and asked != str(res.get("resume") or "") and (not standing or standing == str(res.get("resume") or "")):
         hold.parent.mkdir(parents=True, exist_ok=True)
@@ -666,7 +673,8 @@ def resume_editions() -> int:
     from_hub = "WHY=paused from the hub" in hold.read_text()
     hold.unlink(missing_ok=True)
     print("editions resumed: the agent takes the next step of its line at its next run, inside its window"
-          + ("; this pause came from the hub, which puts it back at that run until fleet edition resume on the hub lifts it" if from_hub else ""))
+          + ("; this pause came from the hub, which keeps it: the box takes no edition until fleet edition resume on the hub lifts it"
+             " (an offline box's agent writes it here again at its next run)" if from_hub else ""))
     return 0
 
 
