@@ -1337,16 +1337,41 @@ def test_the_release_notes_never_call_a_stage_a_reached_role(scratch, monkeypatc
     assert "the change reaches the roles kiwix (the stages 3-base-server changed too: a move runs none)" in notes, notes
 
 
-def test_a_patch_after_which_a_role_marked_plus_records_itself_is_refused_until_named_plainly(scratch, fake, bench_less, monkeypatch):
-    """hardening was marked + at the cut; the patch makes it write its installed line: marked, it would be installed
-    on every box. The patch stops; naming it --run (the patch's word is the newest) turns the mark off."""
+def test_a_patch_after_which_a_role_marked_plus_records_itself_runs_it_plainly(scratch, fake, bench_less, monkeypatch, capsys):
+    """hardening was marked + at the cut; the patch makes it write its installed line: marked, it would be installed on
+    every box, so from the patch's commit on it runs where installed, and the patch says so."""
     _edition(scratch, extra="run=+hardening kiwix\n")
     _records_nothing(fake, monkeypatch, set(), reach="hardening\n")                    # hardening now records itself
-    with pytest.raises(SystemExit, match="hardening records itself in the state file"):
-        cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x"])
     assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "x", "--run", "hardening"]) == 0
     run = releases.read_manifest(THIS)["run"].split()
     assert "hardening" in run and "+hardening" not in run, run
+
+
+def test_a_role_marked_plus_left_by_a_newer_edition_is_settled_at_the_commit_a_box_moves_to(scratch, fake, bench_less, monkeypatch):
+    """An older edition marks banner +; the newest leaves it, and at its commit banner records itself: the copy a box
+    further back is sent runs banner plainly. A role marked + the commit no longer carries is dropped."""
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra=f"published={TODAY} current\nprevious=none\nrun=+banner +gone kiwix\n")
+    _edition(scratch, commit=C2, extra=f"published={TODAY} current\nprevious=iiab-2026.06\nrun=kolibri\nleft=banner\n")
+    def run_local(argv):
+        if argv[3:5] == ["cat-file", "-e"] and argv[-1].endswith(":roles/gone/tasks"):
+            return 128, "", ""
+        return 0, "", ""                                                             # banner names the state file now
+    monkeypatch.setattr(fake, "run_local", run_local)
+    _, run, again, left = editions.path_lists(THIS, "")
+    assert "banner" in run and "+banner" not in run and not [r for r in run if "gone" in r], run
+
+
+def test_promote_writes_the_long_jump_its_rehearsal_proved(scratch, fake, bench_less, monkeypatch):
+    """2026.06 marks uv +; this edition names it plainly (it records itself now): the long jump runs it plainly, never both."""
+    _edition(scratch, eid="iiab-2025.06", commit="a" * 40, line="long", extra="published=2025-06-10 current\n")
+    old = (dt.date.today() - dt.timedelta(days=100)).isoformat()
+    _edition(scratch, eid="iiab-2026.06", commit="b" * 40, extra=f"run=+uv kiwix\npublished={old} current\n")
+    _edition(scratch, captured=f"{old}T00:00:00Z", commit=C1, extra=f"run=uv\npublished={old} current\n")
+    _head(scratch, current=THIS, long="iiab-2025.06")
+    monkeypatch.setattr(editions, "proved_for", lambda m, line, prev: None)
+    assert cli.main(["edition", "promote", THIS]) == 0
+    m = releases.read_manifest(THIS)
+    assert m["run.long"].split() == ["uv", "kiwix"] and m["reinstall.long"] == "", m["run.long"]
 
 
 def test_a_roles_last_word_decides_its_mark_over_a_path():

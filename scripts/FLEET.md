@@ -517,9 +517,11 @@ cannot all foresee, and writes its own number as the install's `STAGE`; a stage 
 and the roles in it are named one by one when they change (a fix confined to a stage's own tasks
 reaches a box through a reinstall, or a run of the distribution's play by hand). Over a box's path
 (the hub's copy for one box, the long line's jump, a patch's lists) a role's last word decides its
-mark: the newest edition that names it says whether it is marked `+` or named plainly, never both;
-each patch judges every `+` of its edition again, and one that records itself at the patch's commit
-stops the patch until it is named `--run`. A role the commit does not carry cannot be named; on the
+mark: the newest edition that names it says whether it is marked `+` or named plainly, never both.
+Whatever the hub writes or sends a box (a patch's lists, a promotion's jump, the copy for one box) is
+settled against the commit the box moves to: a role marked `+` that records itself there runs plainly,
+where installed, and one that commit does not carry is dropped, so a mark never installs a role. A
+role the commit does not carry cannot be named; on the
 box, a named role its target does not carry is said and not run, and a way back to a commit that does
 not carry a role runs nothing of it (a role renamed between two commits runs under its own name at
 each, so a way back over the rename runs nothing for it). A change outside the roles (a script, a

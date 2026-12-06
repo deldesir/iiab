@@ -304,6 +304,35 @@ def merged(lists: list[tuple[list[str], list[str]]]) -> tuple[list[str], list[st
     return [f"+{b}" if every[b] else b for b in order_run], [b for b in order_again if not every[b]]
 
 
+_FETCHED: set = set()
+
+
+def settle(run: list[str], commit: str, say: bool = False) -> list[str]:
+    """run= as a box at `commit` must read it: a role marked + that records itself in the state file there runs plainly
+    (marked, it would be installed on every box the move reaches), and one that commit does not carry is dropped. Read
+    in the hub's checkout, fetched first; a commit it cannot read stops the command."""
+    if not any(n.startswith("+") for n in run):
+        return run
+    if IIAB_CHECKOUT not in _FETCHED:
+        run_local(["git", "-C", IIAB_CHECKOUT, "fetch", "-q", "origin", "+refs/heads/master:refs/remotes/origin/master",
+                   "+refs/heads/edition/*:refs/remotes/origin/edition/*"])
+        _FETCHED.add(IIAB_CHECKOUT)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit or "") or run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}^{{commit}}"])[0] != 0:
+        sys.exit(f"fleet: {(commit or '?')[:10]} cannot be read in the hub's checkout ({IIAB_CHECKOUT}), so the roles marked + cannot be settled: fetch it")
+    out = []
+    for n in run:
+        r = n[1:] if n.startswith("+") else n
+        if n.startswith("+") and run_local(["git", "-C", IIAB_CHECKOUT, "cat-file", "-e", f"{commit}:roles/{r}/tasks"])[0] != 0:
+            say and print(f"  {r}, marked +, is not in {commit[:10]}: dropped")
+            continue
+        if n.startswith("+") and not writes_no_installed_line(r, commit):
+            say and print(f"  {r} records itself at {commit[:10]}: run where installed from here on, no longer on every box")
+            n = r
+        if n not in out:
+            out.append(n)
+    return out
+
+
 def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], list[str]] | None:
     """The editions a box on `have` (or on none) passes through to reach `eid`, along the chain each
     edition records (previous=, previous.long= for the long line's jump), and the roles they name;
@@ -325,7 +354,7 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], li
     if cur != (have or "none"):
         return None
     run, again = merged(lists)
-    return path, run, again, list(dict.fromkeys(left))
+    return path, settle(run, edition_target(maybe_edition(eid))), again, list(dict.fromkeys(left))
 
 
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
@@ -337,7 +366,7 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
             lists.append(((e.get("run") or "").split(), (e.get("reinstall") or "").split()))
             left += (e.get("left") or "").split()
     run, again = merged(lists)
-    return [], run, again, list(dict.fromkeys(left))
+    return [], settle(run, edition_target(maybe_edition(eid))), again, list(dict.fromkeys(left))
 
 
 def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
@@ -386,6 +415,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     path, run, again, left = found
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
         run, again = merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)])
+        run = settle(run, edition_target(m))
         left = list(dict.fromkeys((hm.get("left") or "").split() + left))
     if not have:
         if not commit:
@@ -649,15 +679,14 @@ def patch(a, inv):
                             fresh=set(plain_run) | set(add_again), every=set(every), until=a.commit)
         values = {}
         new_run, new_again = merged([((m.get("run") or "").split(), (m.get("reinstall") or "").split()), (add_run, add_again)])
-        # a role the edition marks + that records itself at the patch's commit would be installed wherever a move reaches it
-        refuse_blind([], {r[1:] for r in new_run if r.startswith("+")}, set(), a.commit)
-        if add_run or add_again:
+        new_run = settle(new_run, a.commit, say=True)     # a role marked + that records itself at the patch's commit: run plainly
+        if new_run != (m.get("run") or "").split() or new_again != (m.get("reinstall") or "").split():
             values["run"], values["reinstall"] = " ".join(new_run), " ".join(new_again)
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
             long_run, long_again = merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()), (add_run, add_again)])
-            values["run.long"], values["reinstall.long"] = " ".join(long_run), " ".join(long_again)
+            values["run.long"], values["reinstall.long"] = " ".join(settle(long_run, a.commit)), " ".join(long_again)
             if left:
                 values["left.long"] = " ".join(sorted(set((m.get("left.long") or "").split()) | left))
         if values:
@@ -904,17 +933,10 @@ def promote(a, inv):
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
-    run_long, again_long, left_long = [], [], set()
-    for p in sorted(RELEASES.glob("iiab-*.manifest")):
-        e = maybe_edition(p.stem)
-        if e and e.get("published") and (not prev or p.stem > prev) and p.stem <= a.id:
-            run_long += (e.get("run") or "").split()
-            again_long += (e.get("reinstall") or "").split()
-            left_long |= set((e.get("left") or "").split())
+    _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)       # the jump the long rehearsal proved
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
     _set_keys(a.id, {"line": "long", "until": until, "promoted": _today().isoformat(), "previous.long": prev or "none",
-                     "run.long": " ".join(dict.fromkeys(run_long)), "reinstall.long": " ".join(dict.fromkeys(again_long)),
-                     "left.long": " ".join(sorted(left_long))})
+                     "run.long": " ".join(run_long), "reinstall.long": " ".join(again_long), "left.long": " ".join(sorted(set(left_long)))})
     h["long"] = a.id
     save_inventory(inv)
     log_action(f"edition promote {a.id} until={until}")
