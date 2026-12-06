@@ -65,6 +65,8 @@ class Lab:
         _git(self.seed, "remote", "add", "origin", str(self.origin))
         self.c0 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 1\n", "roles/kolibri/tasks/main.yml": "port: '{{ kolibri_port }}'\n",
                                       "roles/nginx/tasks/main.yml": "nginx: 1\n", "roles/3-base-server/tasks/main.yml": "stage: 1\n",
+                                      # each records itself as IIAB's roles do: a box tells from its state file whether it carries it
+                                      **{f"roles/{r}/tasks/install.yml": f"- lineinfile: {r}_installed: True\n" for r in ("kiwix", "kolibri", "nginx")},
                                       "vars/default_vars.yml": "kolibri_port: 8009\nkiwix_port: 3000\n"}, "c0")
         self.c1 = _commit(self.seed, {"roles/kiwix/tasks/main.yml": "kiwix: 2\n", "roles/nginx/tasks/main.yml": "nginx: 2\n"}, "c1")
         self.c2 = _commit(self.seed, {"vars/default_vars.yml": "kolibri_port: 8010\nkiwix_port: 3000\n"}, "c2")
@@ -233,16 +235,35 @@ def test_a_commit_the_fork_does_not_hold_is_refused(lab):
     assert rc == 1 and "is not on the fork" in verdict and lab.head() == (lab.c0, "master")
 
 
-def test_the_content_set_is_weighed_against_the_room_where_it_would_go(lab):
+def test_the_content_set_counts_the_newer_versions_of_the_boxs_own_files_against_their_room(lab):
+    """The set is the cut box's library: a file counts when the box holds a version of it (the file at
+    another size, or the same name at another date); one it holds no version of is left."""
     shelf = lab.tmp / "library" / "zims"
     shelf.mkdir(parents=True)
     (shelf / "held.zim").write_bytes(b"x" * 10)
-    ok = lab.manifest(extra=f"content.{shelf}/held.zim=2026-11-01 10\ncontent.{shelf}/small.zim=2026-11-01 20\n")
+    (shelf / "ted_en_2025-01.zim").write_bytes(b"x")
+    ok = lab.manifest(extra=f"content.{shelf}/held.zim=2026-11-01 10\ncontent.{shelf}/ted_en_2026-11.zim=2026-11-01 20\n"
+                            f"content.{shelf}/wikipedia_en_2026-11.zim=2026-11-01 {10 ** 18}\ncontent.{shelf}/new/huge.zim=2026-11-01 {10 ** 18}\n")
     rc, verdict, log = lab.run("preflight", ok)
     assert rc == 0 and "content: 1 file(s) of iiab-2026.12's set not on this box yet" in log, log
-    huge = lab.manifest(extra=f"content.{shelf}/new/huge.zim=2026-11-01 {10 ** 18}\n")
+    assert "content: 2 file(s) of iiab-2026.12's set are not part of this box's library" in log, log
+    huge = lab.manifest(extra=f"content.{shelf}/ted_en_2026-12.zim=2026-11-01 {10 ** 18}\n")
     rc, verdict, log = lab.run("upgrade", huge)
     assert rc == 1 and "content set needs" in verdict and lab.head() == (lab.c0, "master")
+
+
+def test_a_patch_of_the_boxs_own_edition_weighs_no_content(lab):
+    """A security patch reaches a box whatever the room its library leaves: the set was weighed when the
+    box took the edition."""
+    shelf = lab.tmp / "library" / "zims"
+    shelf.mkdir(parents=True)
+    (shelf / "ted_en_2025-01.zim").write_bytes(b"x")
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    m = lab.manifest(extra=f"patch.1={lab.c2} 2026-12-20 security a fix\ncontent.{shelf}/ted_en_2026-12.zim=2026-11-01 {10 ** 18}\n",
+                     run="kiwix kolibri")
+    rc, verdict, log = lab.run("upgrade", m)
+    assert rc == 0 and verdict.startswith("EDITION-OK") and lab.head()[0] == lab.c2, log
+    assert "content: a patch of iiab-2026.12, the edition this box runs, carries no content" in log, log
 
 
 def test_the_same_edition_again_keeps_the_way_back(lab):
@@ -783,3 +804,85 @@ def test_a_slot_an_earlier_script_wrote_with_retired_units_brings_them_back_on_t
     slot.write_text(slot.read_text() + "RETIRED=oldsvc.service\n")                      # as the script before this one wrote it
     (lab.units / "oldsvc.service").write_text("disabled stopped\n")                       # as that move left it
     assert lab.run("rollback")[0] == 0 and _unit(lab, "oldsvc.service") == "enabled running"
+
+
+def _hardening_patch(lab):
+    """hardening (fail2ban, an sshd drop-in) applied whole on the box, recording nothing in the state file; a fix to it after."""
+    lab.c0 = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 1\n"}, "hardening as applied")
+    _git(lab.box, "fetch", "-q", "origin")
+    _git(lab.box, "reset", "-q", "--hard", lab.c0)
+    fix = lab.commit({"roles/hardening/tasks/main.yml": "fail2ban: 2\n"}, "fix")
+    lab.stamp.write_text(f"EDITION=iiab-2026.12\nLINE=current\nUNTIL=2027-06-30\nCOMMIT={lab.c0}\nAPPLIED=x\n")
+    return fix
+
+
+def test_a_role_that_writes_no_installed_line_runs_wherever_a_move_reaches_it(lab):
+    fix = _hardening_patch(lab)
+    m = lab.manifest(commit=lab.c0, run="hardening", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
+    rc, verdict, log = lab.run("upgrade", m)
+    assert rc == 0 and verdict.startswith("EDITION-OK") and lab.stamped()["COMMIT"] == fix, log
+    assert lab.ran() == [f"hardening {fix[:7]}"], log
+
+
+def test_a_role_that_writes_no_installed_line_reached_and_not_named_stops_the_move(lab):
+    fix = _hardening_patch(lab)
+    m = lab.manifest(commit=lab.c0, run="kiwix", extra=f"patch.1={fix} 2026-12-20 security sshd fix\n", from_=None)
+    rc, verdict, log = lab.run("upgrade", m)
+    assert rc == 1 and "reaches hardening" in verdict and "nothing was touched" in verdict, log
+    assert lab.head()[0] == lab.c0 and lab.ran() == []
+
+
+def test_a_stage_installs_nothing_the_box_never_installed_and_keeps_the_installs_stage(lab):
+    """A stage includes every role its settings ask for and installs those not installed, and writes its own
+    number as the install's STAGE: run with the roles this box never installed held back, STAGE put back."""
+    (lab.etc / "iiab.env").write_text("IIAB_RELEASE=8.3\nOS_VER=ubuntu-2404\nSTAGE=9\n")
+    rr = lab.tmp / "runrole"
+    rr.write_text(rr.read_text().replace("exit 0\n", "") + 'echo "$1 extra=${RUNROLE_EXTRA_VARS:-}" >> "@EXTRA@"\n'
+                  'case "$1" in [0-9]-*) sed -i "s/^STAGE=.*/STAGE=${1%%-*}/" "@ENV@" ;; esac\nexit 0\n'
+                  .replace("@EXTRA@", str(lab.tmp / "extra")).replace("@ENV@", str(lab.etc / "iiab.env")))
+    stage = lab.commit({"roles/3-base-server/tasks/main.yml": "stage: 2\n"}, "the stage changed")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(commit=stage, run="3-base-server kiwix kolibri"))
+    assert rc == 0 and verdict.startswith("EDITION-OK"), log
+    said = dict(ln.split(" extra=") for ln in (lab.tmp / "extra").read_text().splitlines())
+    assert said["3-base-server"] == '"nginx_install":False,' and said["kiwix"] == "" and said["kolibri"] == "", said   # nginx: never installed here
+    assert "STAGE=9\n" in (lab.etc / "iiab.env").read_text() and "STAGE in iiab.env, 9 when the move started, was set to 3" in log, log
+
+
+def test_a_rollback_keeps_on_a_unit_enabled_before_the_move_and_started_since(lab):
+    """MariaDB enabled but failed when the move started; a person starts it after the move; the way back's
+    roles turn it off: enabled before the move and on when the way back began, it is on again after it."""
+    (lab.units / "mariadb.service").write_text("enabled stopped\n")
+    (lab.units / "kiwix-serve.service").write_text("enabled running\n")
+    assert lab.run("upgrade", lab.manifest())[0] == 0
+    (lab.units / "mariadb.service").write_text("enabled running\n")
+    rc, verdict, log = lab.run("rollback", OFF_ROLES="kiwix:mariadb.service")
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK"), log
+    assert (lab.units / "mariadb.service").read_text().split() == ["enabled", "running"], log
+
+
+def test_a_move_cut_during_its_git_checkout_is_finished_by_the_rollback(lab):
+    """The record written, then git's checkout cut half way by a power cut: some of the edition's files on
+    disk, HEAD still the old commit, git's lock left. The way back puts the checkout back, by force."""
+    moving = Path(str(lab.stamp) + ".moving")
+    moving.write_text(f"DIRECTION=forward\nTO_COMMIT={lab.c1}\nFROM_COMMIT={lab.c0}\nFROM_BRANCH=master\nPOP=0001\nROLES=kiwix\nREINSTALL=\n"
+                      "SERVICES=\nENABLED=\n")
+    (lab.box / "roles/kiwix/tasks/main.yml").write_text("kiwix: 2\n")
+    (lab.box / ".git" / "index.lock").write_text("")
+    rc, verdict, log = lab.run("upgrade", lab.manifest())
+    assert rc == 1 and "stopped half way" in verdict, log                                # every run but the way back refuses
+    rc, verdict, log = lab.run("rollback")
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log
+    assert "put back by the way back" in log and not (lab.box / ".git" / "index.lock").exists()
+    assert _git(lab.box, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_a_move_whose_record_cannot_be_written_ends_as_one_stopped_half_way(lab):
+    """Where the box stood cannot be recorded (a full disk, here a file where the history would go): no OK
+    without the way back. The record of the move stays, and the rollback returns the box."""
+    (lab.tmp / "afile").write_text("")
+    history = str(lab.tmp / "afile" / "history")
+    rc, verdict, log = lab.run("upgrade", lab.manifest(), HISTORY=history)
+    assert rc == 1 and "could not be written" in verdict and Path(str(lab.stamp) + ".moving").exists(), log
+    assert not lab.stamped()                                                            # the stamp still says where it stood: nowhere
+    rc, verdict, log = lab.run("rollback", HISTORY=history)
+    assert rc == 0 and verdict.startswith("EDITION-ROLLBACK-OK") and lab.head() == (lab.c0, "master"), log

@@ -7,8 +7,10 @@
 #   MODE=preflight   every check that can refuse the move; nothing is changed
 #   MODE=upgrade     the box's checkout moved forward to the edition's commit (its newest patch,
 #                    when it has one), fast-forward only, and the roles the edition names run
-#                    (run=, and reinstall= installed again), of the roles this box installed; a role
-#                    that fails returns the box to the commit it started from and runs them again
+#                    (run=, and reinstall= installed again), of the roles this box carries (those it
+#                    installed, and those that write no installed line, as hardening); a stage runs
+#                    with the roles the box never installed held back, and the install's STAGE kept;
+#                    a role that fails returns the box to the commit it started from and runs them again
 #   MODE=rollback    the box returned through the moves it made, one at a time: the checkout back
 #                    to where the last move started and the roles that move ran run again (those it
 #                    installed again, installed again); the apps' data is not restored
@@ -70,6 +72,32 @@ target_of() {
 # runrole's own name for a role's lines in the state file (runrole: calibre-web -> calibreweb, the rest - -> _)
 role_var() { case "$1" in calibre-web) echo calibreweb ;; *) echo "${1//-/_}" ;; esac; }
 installed() { grep -q "^$(role_var "$1")_installed:[[:space:]]*[Tt]rue" "$IIAB_STATE" 2>/dev/null; }
+# A role that writes no installed line in its own files (hardening: applied whole, safe to run again) cannot
+# be told carried or not from the state file. The hub names such a role only on purpose (fleet edition cut
+# and patch --every), and it runs on every box a move reaches.
+records_itself() { git grep -q -e "_installed" "$1" -- "roles/$2/" 2>/dev/null; }
+carried() { installed "$1" && return 0; git cat-file -e "$TARGET:roles/$1/tasks" 2>/dev/null && ! records_itself "$TARGET" "$1"; }
+# every role of the checkout this box never installed, held back for a stage's run: a stage includes each
+# role whose X_install its settings say True, and installs those not installed
+held_back() {
+  local d out=""
+  for d in $(git ls-tree --name-only HEAD roles/ 2>/dev/null </dev/null | sed 's#^roles/##'); do
+    [[ "$d" =~ ^[a-z][a-z0-9_-]*$ ]] || continue          # the stages (a digit first) and odd names left out
+    installed "$d" && continue
+    records_itself HEAD "$d" || continue                  # one that writes no installed line is no stage's to install
+    out+="\"$(role_var "$d")_install\":False,"
+  done
+  printf '%s' "$out"
+}
+# the install's STAGE (iiab.env): a stage's run writes its own number there, which would send the next
+# install back to the stages after it; put back as it was when the move started
+keep_stage() {
+  local now
+  [[ "${STAGE_ON:-}" =~ ^[0-9]+$ ]] || return 0
+  now=$(sval STAGE "$IIAB_ENV")
+  [ "$now" = "$STAGE_ON" ] && return 0
+  sed -i "s/^STAGE=.*/STAGE=$STAGE_ON/" "$IIAB_ENV" && echo "-- STAGE in $(basename "$IIAB_ENV"), $STAGE_ON when the move started, was set to ${now:-nothing} by a stage's run: put back"
+}
 has_state() { grep -q "^$(role_var "$1")_" "$IIAB_STATE" 2>/dev/null; }
 # write a key=value file whole (never sed over it: a value from a manifest is data, not a command)
 write_file() { local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
@@ -123,7 +151,17 @@ else
 fi
 
 cd "$CHECKOUT" 2>/dev/null || fail "no checkout at $CHECKOUT"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "the checkout at $CHECKOUT has local changes: $(git status --porcelain --untracked-files=no | head -3 | tr '\n' ' ')— nothing was touched"
+FORCE=""
+if [ "$MODE" = rollback ] && [ -r "$STAMP.moving" ]; then
+  # a move cut in its own checkout (a power cut while git wrote the files) left them half written, and
+  # git's lock: the move's, not a person's. The way back puts the checkout where the record says, by force
+  lock="$(git rev-parse --git-dir 2>/dev/null)/index.lock"
+  [ -e "$lock" ] && rm -f "$lock" && echo "   (git's lock, left by the run that was cut, removed)"
+  cut=$(git status --porcelain --untracked-files=no | head -5 | tr '\n' ' ')
+  [ -n "$cut" ] && FORCE=1 && echo "   (files the cut run left half written, put back by the way back: $cut)"
+elif [ ! -r "$STAMP.moving" ]; then
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || fail "the checkout at $CHECKOUT has local changes: $(git status --porcelain --untracked-files=no | head -3 | tr '\n' ' ')— nothing was touched"
+fi                                            # a move stopped half way refuses every run but the way back, below
 HEAD_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 # master: a box as installed and kept by hand; fleet-edition: a box on an edition; HEAD: a box
 # installed at an edition's tag (a detached checkout)
@@ -149,10 +187,11 @@ root_floor() {
   [ "${free:-0}" -ge "$ROOT_FLOOR_GB" ] || fail "/ has ${free:-?} GB free; a role run needs $ROOT_FLOOR_GB GB: nothing was touched"
 }
 run_roles() {   # run_roles <reinstall list> role…: every role in turn; the first that fails stops the list
-  local again=" $1 " r flag; shift
+  local again=" $1 " r flag extra; shift
   RAN=()
   for r in "$@"; do
     flag=""; [[ "$again" == *" $r "* ]] && flag=--reinstall
+    extra=""; case "$r" in [0-9]-*) extra=$(held_back) ;; esac   # a stage installs nothing this box never installed
     # runrole --reinstall needs the role's lines in the state file; a reinstall that stopped half way has
     # taken them away, and a plain run then installs the role again (its install runs when nothing says it ran)
     [ -n "$flag" ] && ! has_state "$r" && flag="" && echo "   ($r has no line in the state file: a plain run installs it again)"
@@ -160,7 +199,7 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     RAN+=("$r")
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
-    if ! setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
+    if ! RUNROLE_EXTRA_VARS=$extra setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
       keep_services || true                   # what the roles that ran turned off, on again before anything else
       FAILED_ROLE="role $r"; return 1
     fi
@@ -209,22 +248,23 @@ keep_services() {   # every unit on when the move started, on again (and every e
     $SYSTEMCTL enable -- "$u" >/dev/null 2>&1 </dev/null || bad+=("$u")
   done
   keep_ini
+  keep_stage
   [ ${#bad[@]} -eq 0 ] && return 0
   if [ ${#bad[@]} -eq 1 ]; then FAILED_ROLE="service ${bad[0]} (on when the move started, it would not start again)"
   else FAILED_ROLE="services ${bad[*]} (on when the move started, they would not start again)"; fi
   return 1
 }
 checkout_to() {   # checkout_to <commit> <branch the box was on there>
-  if [ "$2" = master ]; then git checkout -q -B master "$1"   # where the box stood on master (fetched again by its next refresh)
-  elif [ "$2" = HEAD ]; then git checkout -q --detach "$1"
-  else git checkout -q -B "$BRANCH" "$1"; fi
+  if [ "$2" = master ]; then git checkout -q ${FORCE:+-f} -B master "$1"   # where the box stood on master (fetched again by its next refresh)
+  elif [ "$2" = HEAD ]; then git checkout -q ${FORCE:+-f} --detach "$1"
+  else git checkout -q ${FORCE:+-f} -B "$BRANCH" "$1"; fi
 }
 pop() {   # pop <slot>: the stamp the box had before the move recorded in that slot, back in place
   [ -n "$1" ] && [ -r "$HISTORY/$1" ] || return 0
   if [ -n "$(sval EDITION "$HISTORY/$1")" ]; then
-    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
+    grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$HISTORY/$1" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP" || return 1
   else
-    rm -f "$STAMP"                          # back where it was before its first edition
+    rm -f "$STAMP" || return 1              # back where it was before its first edition
   fi
   rm -f "$HISTORY/$1"
 }
@@ -243,6 +283,7 @@ if [ "$MODE" = rollback ]; then
     read -r -a ROLES <<< "$(sval ROLES "$STAMP.moving")"; AGAIN=$(sval REINSTALL "$STAMP.moving")
     SERVICES_ON=$(sval SERVICES "$STAMP.moving")    # those on when the move it finishes started
     ENABLED_ON=$(sval ENABLED "$STAMP.moving")
+    STAGE_ON=$(sval STAGE "$STAMP.moving")
   elif [ -n "$(newest)" ]; then
     POP=$(newest)
     BACK=$(sval AT "$HISTORY/$POP"); BACK=${BACK:-$(sval COMMIT "$HISTORY/$POP")}; BACK_BRANCH=$(sval BRANCH "$HISTORY/$POP")
@@ -251,10 +292,11 @@ if [ "$MODE" = rollback ]; then
     # older roles leave it); a slot an older script wrote records none: those on now
     SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled)
     if grep -q '^SERVICES=' "$HISTORY/$POP"; then
-      before=" $(sval SERVICES "$HISTORY/$POP") "; kept=""
+      # on now, and enabled before the move (running then, or started since by a person: enabled, it was the box's own)
+      before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""
       for u in $SERVICES_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
       # a slot an earlier script wrote may name units its move retired (RETIRED=): on again if on before that move
-      for u in $(sval RETIRED "$HISTORY/$POP"); do [[ "$u" =~ $UNIT_RE && "$before" == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
+      for u in $(sval RETIRED "$HISTORY/$POP"); do [[ "$u" =~ $UNIT_RE && " $(sval SERVICES "$HISTORY/$POP") " == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
       SERVICES_ON=$kept
       # enabled now (not running) and enabled before the move, running or not
       before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""
@@ -265,6 +307,7 @@ if [ "$MODE" = rollback ]; then
     fail "this box records no move to return from ($HISTORY is empty)"
   fi
   role_names "${ROLES[@]}" $AGAIN || fail "the record of the move names a role that is not a role's name"
+  [[ "${STAGE_ON:-}" =~ ^[0-9]+$ ]] || STAGE_ON=$(sval STAGE "$IIAB_ENV")   # a record an older script wrote: the STAGE now
   INI_ON=$(ini_on)
   if [ -z "$(sval DIRECTION "$STAMP.moving" 2>/dev/null)" ] && [ -n "${POP:-}" ] && grep -q '^INI=' "$HISTORY/$POP" 2>/dev/null; then
     before=" $(sval INI "$HISTORY/$POP") "; kept=""   # True now and True before the move it undoes
@@ -273,13 +316,14 @@ if [ "$MODE" = rollback ]; then
   fi
   [[ "$BACK" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BACK^{commit}" 2>/dev/null || fail "the commit to return to (${BACK:-none recorded}) is not in this checkout"
   root_floor
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$BACK" "TO_BRANCH=$BACK_BRANCH" "FROM_COMMIT=$HEAD_NOW" "POP=$POP" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON" \
+    || fail "the record of the way back could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"
   echo "back from $(git rev-parse --short HEAD) to $(git rev-parse --short "$BACK"): roles ${ROLES[*]:-none}"
   checkout_to "$BACK" "$BACK_BRANCH" || fail "git checkout of $BACK failed"
   if ! run_roles "$AGAIN" "${ROLES[@]}"; then
     fail "$FAILED_ROLE failed on the way back: the checkout is at $(git rev-parse --short HEAD) and it did not finish; fleet rollback runs the way back's roles again once the fault is mended"
   fi
-  pop "$POP"
+  pop "$POP" || fail "the way back ended at $(git rev-parse --short HEAD), but the stamp of where it stood could not be put back ($STAMP): the record of the way back stays, so the box takes nothing; free room and run the way back again"
   # the record of the way back stays until its pause is written: without the pause, nothing would keep
   # the box from being moved forward again by its agent
   pause_here "a way back to $(git rev-parse --short HEAD)" || fail "the way back ended at $(git rev-parse --short HEAD), but its pause could not be written ($HOLD): the record of the move stays, so the box takes nothing; free room and run the way back again, which writes it"
@@ -311,7 +355,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
   while read -r a b; do
     [ -n "$a" ] || continue
     if [ "$a" = stage ]; then STAGED+="$b "; [[ "$NAMED" == *" $b "* || "$LEFT" == *" $b "* ]] || LOOSE+=("$b"); continue; fi
-    installed "$a" || continue
+    carried "$a" || continue
     HERE+=("$a")
     [[ "$NAMED" == *" $a "* || "$LEFT" == *" $a "* ]] || LOOSE+=("$a")
   done <<< "$reached"
@@ -327,7 +371,7 @@ elif git merge-base --is-ancestor "$HEAD_NOW" "$TARGET"; then
     case "$r" in [0-9]-*) continue ;; esac
     [[ " ${ROLES[*]:-} " == *" $r "* ]] && continue
     if [[ " ${HERE[*]:-} " == *" $r "* ]]; then ROLES+=("$r")
-    elif installed "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
+    elif carried "$r"; then echo "role $r, named by $EDITION, is not reached by this move: not run"
     else echo "role $r, named by $EDITION, is not installed here: not run"; fi
   done
   for r in "${NAMED_REINSTALL[@]}"; do case "$r" in [0-9]-*) continue ;; esac; [[ " ${ROLES[*]:-} " == *" $r "* ]] && AGAIN+=" $r"; done
@@ -342,20 +386,34 @@ else
 fi
 ALREADY=""; [ "$HEAD_NOW" = "$TARGET" ] && ALREADY=1   # nothing moves: no room and no content to weigh
 [ -n "$ALREADY" ] || root_floor
-# The content set, weighed: what the box does not hold yet (a file missing, or of another size),
-# against the free space where it would go. The run does not fetch content; it refuses an edition
-# the box could not hold.
+# The content set, weighed: what the box does not hold yet, against the free space where it would go.
+# The set is the cut box's library; a box holds its own. So a file counts only when the box holds a
+# version of it (the file itself at another size, or the same name at another date in the same
+# directory, as ZIM files are named: wikipedia_en_all_maxi_2026-10.zim); one it holds no version of is
+# not part of its library and is left. A patch of the box's own edition carries no content: its set was
+# weighed when the box took the edition. The run does not fetch content; it refuses an edition whose
+# newer versions of the box's own files the box could not hold.
+held() {   # held <path>: the box holds a version of this file
+  local base fam
+  [ -e "$1" ] && return 0
+  base=$(basename "$1"); fam=${base%_[0-9][0-9][0-9][0-9]-[0-9][0-9]*}
+  [ "$fam" != "$base" ] && [[ "$fam" =~ ^[A-Za-z0-9._-]+$ ]] && [ -d "$(dirname "$1")" ] || return 1
+  [ -n "$(find "$(dirname "$1")" -maxdepth 1 -name "${fam}_[0-9][0-9][0-9][0-9]-[0-9][0-9]*" -print -quit 2>/dev/null)" ]
+}
 declare -A NEED=() FREE=()
-missing=0
+missing=0 other=0
 while IFS= read -r line; do
   path=${line#content.}; path=${path%=*}; size=${line##*=}; size=${size##* }
   [[ "$size" =~ ^[0-9]+$ ]] && [[ "$path" == /* ]] || continue
   if [ -f "$path" ] && [ "$(stat -c %s "$path")" = "$size" ]; then continue; fi
+  held "$path" || { other=$((other + 1)); continue; }
   dir=$(dirname "$path"); while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
   mnt=$(stat -c %m "$dir")
   NEED[$mnt]=$(( ${NEED[$mnt]:-0} + size )); missing=$((missing + 1))
   [ -n "${FREE[$mnt]:-}" ] || FREE[$mnt]=$(df -B1 --output=avail "$dir" | awk 'NR==2 { print $1 + 0 }')
-done < <([ -n "$ALREADY" ] || grep '^content\./' "$MANIFEST")
+done < <([ -n "$ALREADY" ] || [ "$FROM_EDITION" = "$EDITION" ] || grep '^content\./' "$MANIFEST")
+[ "$FROM_EDITION" = "$EDITION" ] && [ -z "$ALREADY" ] && echo "content: a patch of $EDITION, the edition this box runs, carries no content"
+[ "$other" -gt 0 ] && echo "content: $other file(s) of $EDITION's set are not part of this box's library (it holds no version of them): left"
 for mnt in "${!NEED[@]}"; do
   if [ "${NEED[$mnt]}" -gt "${FREE[$mnt]}" ]; then
     fail "$EDITION's content set needs $(( NEED[$mnt] / 1073741824 )) GB more on $mnt, which has $(( FREE[$mnt] / 1073741824 )) GB free: nothing was touched"
@@ -390,15 +448,16 @@ SLOT=$(printf '%04d' $(( ${last:+10#$last} + 1 )))
 # the record first: a move that stops anywhere after this line is finished by fleet rollback, which
 # puts the stamp back from the slot when the move got as far as filling it, and turns back on the
 # services that were on when it started
-SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on)
-write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
+SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on); STAGE_ON=$(sval STAGE "$IIAB_ENV")
+write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON" \
+  || { rm -f "$STAMP.moving.new"; fail "the record of the move could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"; }
 git checkout -q -B "$BRANCH" "$TARGET" || { rm -f "$STAMP.moving"; fail "git checkout of $TARGET failed: the checkout is where it was"; }
 if ! run_roles "$AGAIN" "${ROLES[@]}"; then
   broke=$FAILED_ROLE; again=("${RAN[@]}")
   echo "$broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
   checkout_to "$HEAD_NOW" "$HEAD_BRANCH"
   # from here the record is a way back: if it stops, fleet rollback runs these roles again
-  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON"
+  write_file "$STAMP.moving" "DIRECTION=back" "TO_COMMIT=$HEAD_NOW" "TO_BRANCH=$HEAD_BRANCH" "FROM_COMMIT=$TARGET" "POP=" "ROLES=${again[*]}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "STAGE=$STAGE_ON"
   if run_roles "$AGAIN" "${again[@]}"; then
     # back where it started, and paused: the same move is not tried again, night after night, before a
     # person has looked (fleet edition resume, or fleet-agent resume, once the fault is mended)
@@ -410,13 +469,15 @@ if ! run_roles "$AGAIN" "${ROLES[@]}"; then
 fi
 # where the box was, kept so that the way back can return to it (the stamp it had, or none), with
 # the roles this move ran: the way back runs them again
-mkdir -p "$HISTORY"
+# a record that cannot be written ends the move as one stopped half way: its record stays, so the box takes
+# nothing more, and fleet rollback returns it to where it started (never an OK without the way back)
+unrecorded() { fail "the move ran, but $1 could not be written (free room on $(dirname "$STAMP")): the record of the move stays, so the box takes nothing more; fleet rollback returns it to where it started"; }
+mkdir -p "$HISTORY" || unrecorded "where the box stood ($HISTORY)"
 if [ -r "$STAMP" ]; then
   { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "INI=$INI_ON"; } > "$HISTORY/$SLOT.new"
 else
   printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON" > "$HISTORY/$SLOT.new"
-fi
-mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT"
-write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)"
+fi && mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT" || { rm -f "$HISTORY/$SLOT.new"; unrecorded "where the box stood ($HISTORY/$SLOT)"; }
+write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)" || unrecorded "the edition it runs ($STAMP)"
 rm -f "$STAMP.moving" "$HOLD"
 echo "EDITION-OK: $EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10}; roles run: ${ROLES[*]:-none}"
