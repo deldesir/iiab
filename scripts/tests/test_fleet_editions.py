@@ -1694,3 +1694,42 @@ def test_list_says_when_a_rehearsal_did_not_record_the_roles_it_ran(scratch, fak
     assert cli.main(["edition", "list"]) == 0
     row = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(THIS))
     assert "which roles it ran not recorded" in row, row
+
+
+def test_an_edition_and_its_security_patch_name_the_units_their_roles_turn_off(scratch, fake, bench_less, capsys, monkeypatch):
+    _catalog_with_rows(scratch)
+    fake.hosts["school.example.test"]["run"]["echo dirty=yes"] = CUT_READ
+    with pytest.raises(SystemExit, match="--off takes units' names"):
+        cli.main(["edition", "cut", THIS, "--from", "box-004", "--off", "mariadb"])
+    assert cli.main(["edition", "cut", THIS, "--from", "box-004", "--off", "mariadb.service"]) == 0
+    assert releases.read_manifest(THIS)["off"] == "mariadb.service"
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, "  origin/edition/" + THIS + "\n", "") if "--contains" in argv else (0, "", ""))
+    assert cli.main(["edition", "patch", THIS, "--kind", "security", "--commit", C2, "--note", "a fix", "--off", "apache2.service"]) == 0
+    assert releases.read_manifest(THIS)["off"] == "mariadb.service apache2.service"
+
+
+def test_a_box_further_back_is_sent_the_units_every_edition_on_its_path_turns_off(scratch, fake, bench_less):
+    _edition(scratch, eid="iiab-2026.06", commit="a" * 40, extra="run=kolibri\nprevious=none\noff=one.service\n", published=True)
+    _edition(scratch, eid="iiab-2026.09", commit="b" * 40, extra="run=calibre-web\nprevious=iiab-2026.06\noff=two.service\n", published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\noff=three.service\n", published=True)
+    _checked(edition="iiab-2026.06", commit="a" * 40)
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    sent, how = editions.plan_move(box, inv, THIS)
+    keys = dict(ln.split("=", 1) for ln in sent.read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert keys["off"] == "two.service three.service" and keys["from"] == "iiab-2026.06", (keys["off"], how)   # not the one it stands on
+    _checked(edition="iiab-2026.09", commit="b" * 40)
+    assert editions.plan_move(box, inv, THIS)[0].name == f"{THIS}.manifest"                 # the edition before: the manifest itself, its own off=
+
+
+def test_a_promotion_records_the_units_its_jump_turns_off_and_the_digest_holds_them(scratch, fake, bench_less):
+    old = (dt.date.today() - dt.timedelta(days=100)).isoformat()
+    assert editions.lists_digest(["kiwix"], [], []) == editions.lists_digest(["kiwix"], [], [], [])   # a digest from before stays as it was
+    assert editions.lists_digest(["kiwix"], [], []) != editions.lists_digest(["kiwix"], [], [], ["one.service"])
+    _edition(scratch, eid="iiab-2026.09", commit="b" * 40, captured=f"{old}T00:00:00Z", extra=f"published={old} current\nprevious=none\noff=two.service\n")
+    _edition(scratch, captured=f"{old}T00:00:00Z", extra=f"published={old} current\nprevious=iiab-2026.09\noff=three.service\n")
+    with open(scratch / "releases" / f"{THIS}.manifest", "a") as fh:
+        fh.write(f"rehearsed.long=box-004 none - {TODAY} ok {C1}\n")
+    _prove(scratch, line="long")
+    assert cli.main(["edition", "promote", THIS]) == 0
+    assert releases.read_manifest(THIS)["off.long"] == "two.service three.service"

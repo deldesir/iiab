@@ -175,10 +175,13 @@ def unrun_said(r: dict) -> str:
     return ""
 
 
-def lists_digest(run, again, left) -> str:
-    """The lists a move runs, in twelve hex digits: what a rehearsal proved, compared when it is published."""
+def lists_digest(run, again, left, off=()) -> str:
+    """The lists a move runs, in twelve hex digits: what a rehearsal proved, compared when it is published
+    (the units it leaves off, off=, only when it names any: a digest from before stays as it was)."""
     import hashlib
     text = f"run={' '.join(run)}\nreinstall={' '.join(again)}\nleft={' '.join(sorted(set(left)))}\n"
+    if off:
+        text += f"off={' '.join(sorted(set(off)))}\n"
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -187,9 +190,10 @@ def rehearsed_lists(m: dict, line: str, prev: str) -> str:
     or before a promotion the long line's jump over every current edition since `prev`."""
     if line == m.get("line", "current") or "run.long" in m:
         s = ".long" if line == "long" and "run.long" in m else ""
-        return lists_digest((m.get("run" + s) or "").split(), (m.get("reinstall" + s) or "").split(), (m.get("left" + s) or "").split())
+        return lists_digest((m.get("run" + s) or "").split(), (m.get("reinstall" + s) or "").split(), (m.get("left" + s) or "").split(),
+                            (m.get("off" + s) or "").split())
     _, run, again, left = path_lists_for_long(m.get("release") or "", prev)
-    return lists_digest(run, again, left)
+    return lists_digest(run, again, left, long_off(m.get("release") or "", prev))
 
 
 def proved_for(m: dict, line: str, prev: str) -> str | None:
@@ -316,6 +320,34 @@ def path_lists(eid: str, have: str) -> tuple[list[str], list[str], list[str], li
     return path, run, again, list(dict.fromkeys(left))
 
 
+def path_off(eid: str, have: str) -> list[str]:
+    """The units every edition a box on `have` passes through to reach `eid` turns off (off=, off.long=
+    on the long line's jump), along the chain path_lists follows; the edition's own when no chain leads there."""
+    off: list[str] = []
+    cur, seen = eid, set()
+    while cur and cur != (have or "none") and cur not in seen:
+        seen.add(cur)
+        m = maybe_edition(cur)
+        if not m:
+            break
+        jump_long = m.get("line") == "long" and m.get("previous.long") and m.get("previous.long") == (have or "none")
+        off = (m.get("off.long" if jump_long else "off") or "").split() + off
+        cur = m.get("previous.long") if jump_long else m.get("previous")
+    if cur != (have or "none"):
+        return (maybe_edition(eid).get("off") or "").split()
+    return list(dict.fromkeys(off))
+
+
+def long_off(eid: str, prev: str) -> list[str]:
+    """The units a promotion's jump leaves off: those of every current edition published after the long head."""
+    off: list[str] = []
+    for p in sorted(RELEASES.glob("iiab-*.manifest")):
+        e = maybe_edition(p.stem)
+        if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
+            off += (e.get("off") or "").split()
+    return list(dict.fromkeys(off))
+
+
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     """The roles a promotion's jump would name: every current edition published after the long head."""
     lists, left = [], []
@@ -328,14 +360,19 @@ def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     return [], run, again, list(dict.fromkeys(left))
 
 
-def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None) -> Path:
+def copy_for(box: dict, eid: str, have: str, run: list[str], again: list[str], left: list[str] | None = None,
+             off: list[str] | None = None) -> Path:
     """A copy of the edition's manifest for one box: the edition it must stand on (from=) and the roles
-    of its whole path, so that one move carries it as far as the steps would."""
+    of its whole path, and the units the editions on it turn off, so that one move carries it as far as
+    the steps would."""
     from .config import STATE
-    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left="))]
+    lines = [ln for ln in manifest_path(eid).read_text().splitlines() if not ln.startswith(("run=", "reinstall=", "from=", "left=", "off="))]
     if left is None:
         left = (maybe_edition(eid).get("left") or "").split()
-    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}"]
+    if off is None:
+        off = path_off(eid, have)
+    lines += [f"from={have or 'none'}", f"run={' '.join(run)}", f"reinstall={' '.join(again)}", f"left={' '.join(dict.fromkeys(left))}",
+              f"off={' '.join(dict.fromkeys(off))}"]
     p = STATE / f"edition-{box['id']}-{eid}.manifest"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n")
@@ -372,9 +409,11 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
     if not found:
         return None, f"no recorded path from {have or 'no edition'} to {eid}: it is installed again at the edition's tag"
     path, run, again, left = found
+    off = path_off(eid, have)
     if behind_its_own:                            # the patches of its own edition it never took: their roles too
         run, again = merged([((hm.get("run") or "").split(), (hm.get("reinstall") or "").split()), (run, again)])
         left = list(dict.fromkeys((hm.get("left") or "").split() + left))
+        off = list(dict.fromkeys((hm.get("off") or "").split() + off))
     if not have:
         if not commit:
             return None, f"on no edition and its checkout's commit is not known yet (fleet check {box['id']})"
@@ -383,7 +422,7 @@ def plan_move(box: dict, inv: dict, eid: str) -> tuple[Path | None, str]:
                  if changed is not None else ["(unreadable)"])
         if loose:
             return None, f"its jump from {commit[:10]} reaches roles no edition on its path names ({', '.join(loose)}): it is installed again at the edition's tag"
-    return copy_for(box, eid, have, run, again, left), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
+    return copy_for(box, eid, have, run, again, left, off), f"from {have or 'no edition'} over {', '.join(reversed(path))}"
 
 
 def run_edition(box: dict, eid: str | None, mode: str, manifest: Path | None = None, resume: str | None = None,
@@ -485,6 +524,18 @@ def cmd_edition(a, inv):
             "promote": promote, "follow": follow, "resume": resume}[a.action](a, inv)
 
 
+UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._:-]*\.(service|socket|timer)")   # as edition-run.sh reads a unit's name
+
+
+def units_off(a) -> list[str]:
+    """--off: the units an edition's (or a patch's) roles turn off, which a move that ends leaves off."""
+    off = list(dict.fromkeys(getattr(a, "off", None) or []))
+    bad = [u for u in off if not UNIT_RE.fullmatch(u)]
+    if bad:
+        sys.exit(f"fleet: --off takes units' names (a .service, .socket or .timer), not {', '.join(bad)}")
+    return off
+
+
 def cut(a, inv):
     eid = a.id
     if not is_edition_id(eid):
@@ -545,7 +596,7 @@ def cut(a, inv):
              "# kind=edition: edition-run.sh moves a box without a bench to `commit` (or its newest patch) and runs the roles the edition names",
              f"release={eid}", "kind=edition", f"line={line}", f"captured={stamp}", f"cut_from={box['id']}", f"commit={kv['commit']}",
              f"base={kv['base']}", f"revision={kv.get('revision', '')}", f"os={kv['os']}", f"until={until}", f"reinstall={' '.join(reinstall)}",
-             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}"]
+             f"run={' '.join(run_also)}", f"left={' '.join(sorted(left))}", f"off={' '.join(units_off(a))}"]
     if a.notes:
         lines.append(f"notes={a.notes}")
     for _sid, row in sorted(rows.items()):
@@ -622,6 +673,7 @@ def patch(a, inv):
             if rc != 0:
                 sys.exit(f"fleet: {nxt} is published after {a.id} and does not carry {a.commit[:10]}: the boxes that took the patch could not move on to it."
                          f" Merge the fix into {nxt} first and patch {nxt} with that merge, then patch {a.id}")
+        add_off = units_off(a)
         add_run = list(dict.fromkeys(getattr(a, "run", None) or []))
         add_again = list(dict.fromkeys(getattr(a, "reinstall", None) or []))
         left = set(getattr(a, "leave", None) or [])
@@ -637,6 +689,10 @@ def patch(a, inv):
             values["run"], values["reinstall"] = " ".join(new_run), " ".join(new_again)
         if left:
             values["left"] = " ".join(sorted(set((m.get("left") or "").split()) | left))
+        if add_off:
+            values["off"] = " ".join(dict.fromkeys((m.get("off") or "").split() + add_off))
+            if "run.long" in m:
+                values["off.long"] = " ".join(dict.fromkeys((m.get("off.long") or "").split() + add_off))
         if "run.long" in m:                       # promoted: the long line's jump carries the patch's roles as well
             long_run, long_again = merged([((m.get("run.long") or "").split(), (m.get("reinstall.long") or "").split()), (add_run, add_again)])
             values["run.long"], values["reinstall.long"] = " ".join(long_run), " ".join(long_again)
@@ -732,7 +788,7 @@ def rehearse(a, inv):
     else:                                         # before a promotion: the long line's jump, with what every edition since its head names
         _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)
         named = run_long + again_long
-        sent = copy_for(box, a.id, prev, run_long, again_long, left_long)
+        sent = copy_for(box, a.id, prev, run_long, again_long, left_long, long_off(a.id, prev))
     named = list(dict.fromkeys(named))
     proved = rehearsed_lists(m, line, prev)       # the lists sent, as they are now: a patch during the rehearsal is not proved by it
     before = _data_listing(box, catalog)
@@ -831,6 +887,7 @@ def _notes(eid: str, m: dict, prev: str) -> str:
           " edition names. If a role fails, the box returns to where it started and waits until someone resumes it. Its people's data"
           " stays in place and is copied nightly."
           + (f" The roles {m['reinstall']} are installed again." if m.get("reinstall") else "")
+          + (f" Its roles turn off {', '.join(m['off'].split())}, which the move leaves off." if m.get("off") else "")
           + f" The content set is {len(files)} library file(s), {gb:.1f} GB; a box makes room only for newer versions of what it holds.")
     return f"# {eid}\n\n{p1}\n\n{p2}\n"
 
@@ -901,7 +958,8 @@ def promote(a, inv):
     _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)       # the jump the long rehearsal proved
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
     _set_keys(a.id, {"line": "long", "until": until, "promoted": _today().isoformat(), "previous.long": prev or "none",
-                     "run.long": " ".join(run_long), "reinstall.long": " ".join(again_long), "left.long": " ".join(sorted(set(left_long)))})
+                     "run.long": " ".join(run_long), "reinstall.long": " ".join(again_long), "left.long": " ".join(sorted(set(left_long))),
+                     "off.long": " ".join(long_off(a.id, prev))})
     h["long"] = a.id
     save_inventory(inv)
     log_action(f"edition promote {a.id} until={until}")

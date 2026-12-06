@@ -849,3 +849,37 @@ def test_a_role_the_box_does_not_record_is_not_run(lab):
     rc, verdict, log = lab.run("upgrade", m)
     assert rc == 0 and verdict.startswith("EDITION-OK") and lab.ran() == [], log
     assert "role hardening, named by iiab-2026.12, is not installed here: not run" in log
+
+
+def test_a_unit_the_edition_turns_off_is_left_off_forward_and_on_again_on_every_way_back(lab):
+    _units(lab, **{"mariadb.service": "enabled running", "nginx.service": "enabled running"})
+    m = lab.manifest(extra="off=mariadb.service\n")
+    rc, verdict, log = lab.run("upgrade", m, OFF_ROLES="kiwix:mariadb.service kiwix:nginx.service")
+    assert rc == 0 and verdict.startswith("EDITION-OK"), log
+    assert _unit(lab, "mariadb.service") == "disabled stopped" and "mariadb.service, on when the move started, was turned off by its roles, as" in log
+    assert _unit(lab, "nginx.service") == "enabled running"                                # not named: kept on, as ever
+    rc, verdict, log = lab.run("rollback")                                                   # back: on again, as it was before the move
+    assert rc == 0 and _unit(lab, "mariadb.service") == "enabled running", log
+
+
+def test_a_failed_move_brings_back_a_unit_the_edition_turns_off(lab):
+    _units(lab, **{"mariadb.service": "enabled running"})
+    rc, verdict, log = lab.run("upgrade", lab.manifest(run="kiwix kolibri", commit=lab.c2, extra="off=mariadb.service\n"),
+                               OFF_ROLES="kiwix:mariadb.service", FAIL_ROLES=f"kolibri@{lab.c2[:7]}")
+    assert rc == 1 and "failed under iiab-2026.12" in verdict, log
+    assert _unit(lab, "mariadb.service") == "enabled running" and lab.head()[0] == lab.c0, log
+
+
+def test_the_long_lines_jump_leaves_off_the_units_of_its_own_list(lab):
+    _units(lab, **{"mariadb.service": "enabled running", "nginx.service": "enabled running"})
+    assert lab.run("upgrade", lab.manifest("iiab-2025.06", line="long"))[0] == 0
+    jump = lab.manifest(commit=lab.c2, line="long", previous="iiab-2026.09", from_=None, run="nginx",
+                        extra="previous.long=iiab-2025.06\nrun.long=kiwix kolibri\nreinstall.long=\noff=nginx.service\noff.long=mariadb.service\n")
+    rc, verdict, log = lab.run("upgrade", jump, OFF_ROLES="kolibri:mariadb.service kolibri:nginx.service")
+    assert rc == 0, log
+    assert _unit(lab, "mariadb.service") == "disabled stopped" and _unit(lab, "nginx.service") == "enabled running"   # off.long, not off=
+
+
+def test_an_off_list_naming_something_that_is_not_a_unit_is_refused(lab):
+    rc, verdict, log = lab.run("upgrade", lab.manifest(extra="off=--now\n"))
+    assert rc == 1 and "not a unit's name" in verdict and lab.head()[0] == lab.c0, log

@@ -123,6 +123,10 @@ else
   fi
   read -r -a NAMED_RUN <<< "$(mval "run$LISTS")"; read -r -a NAMED_REINSTALL <<< "$(mval "reinstall$LISTS")"
   role_names "${NAMED_RUN[@]}" "${NAMED_REINSTALL[@]}" || fail "the manifest names a role that is not a role's name"
+  read -r -a NAMED_OFF <<< "$(mval "off$LISTS")"   # units the edition's roles turn off: a move that ends leaves them off
+  for u in "${NAMED_OFF[@]}"; do
+    [[ "$u" =~ $UNIT_RE ]] || fail "the manifest's off= names '$u', which is not a unit's name (a .service, .socket or .timer)"
+  done
   want_os=$(mval os); have_os=$(sval OS_VER "$IIAB_ENV" | tr -d '"')
   [ -n "$want_os" ] && [ "$want_os" != "$have_os" ] && fail "$EDITION was cut for $want_os; this box runs ${have_os:-an operating system it does not record}. Nothing was touched"
 fi
@@ -179,7 +183,7 @@ run_roles() {   # run_roles <reinstall list> role…: every role in turn; the fi
     # runrole asks on the terminal for a role already installed: without a terminal of its own (a new
     # session) the question falls through, so a run started at a console never waits on a prompt nobody sees
     if ! setsid -w $RUNROLE $flag "$r" "$LOG.ansible" </dev/null; then
-      keep_services || true                   # what the roles that ran turned off, on again before anything else
+      KEEP_OFF="" keep_services || true        # what the roles that ran turned off, on again before anything else (all of it: the box goes back)
       FAILED_ROLE="role $r"; return 1
     fi
   done
@@ -211,11 +215,13 @@ kind_of() { case "$1" in *.service) echo service ;; *) echo unit ;; esac; }
 # a person resumes it (fleet edition resume, which names the ID; or fleet-agent resume on the box)
 pause_here() { write_file "$HOLD" "ID=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" "SINCE=$(TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T' -1)" ${1:+"WHY=$1"}; }
 keep_services() {   # every unit on when the move started, on again (and every enabled one enabled); each is tried, and those that will not start fail the list
+  # (a move forward that ends leaves off the units its edition names in off=, KEEP_OFF; a way back brings back everything)
   local u bad=()
   for u in ${SERVICES_ON:-}; do
     [[ "$u" =~ $UNIT_RE ]] || continue
     $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || { echo "   ($(kind_of "$u") $u, on when the move started, is gone: its role removed it)"; continue; }
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && $SYSTEMCTL is-active --quiet -- "$u" </dev/null 2>/dev/null && continue
+    if [[ "${KEEP_OFF:-}" == *" $u "* ]]; then echo "-- $(kind_of "$u") $u, on when the move started, was turned off by its roles, as $EDITION names (off=): left off"; LEFT_OFF+=("$u"); continue; fi
     echo "-- $(kind_of "$u") $u, on when the move started, was turned off by its roles: turned back on"
     $SYSTEMCTL enable --now -- "$u" >/dev/null 2>&1 </dev/null || bad+=("$u")
   done
@@ -223,6 +229,7 @@ keep_services() {   # every unit on when the move started, on again (and every e
     [[ "$u" =~ $UNIT_RE ]] || continue
     $SYSTEMCTL cat -- "$u" >/dev/null 2>&1 </dev/null || continue
     $SYSTEMCTL is-enabled --quiet -- "$u" </dev/null 2>/dev/null && continue
+    if [[ "${KEEP_OFF:-}" == *" $u "* ]]; then echo "-- $(kind_of "$u") $u, enabled when the move started, was disabled by its roles, as $EDITION names (off=): left so"; LEFT_OFF+=("$u"); continue; fi
     echo "-- $(kind_of "$u") $u, enabled when the move started (not running), was disabled by its roles: enabled again, not started"
     $SYSTEMCTL enable -- "$u" >/dev/null 2>&1 </dev/null || bad+=("$u")
   done
@@ -273,12 +280,13 @@ if [ "$MODE" = rollback ]; then
       # on now, and enabled before the move (running then, or started since by a person: enabled, it was the box's own)
       before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""
       for u in $SERVICES_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
-      # a slot an earlier script wrote may name units its move retired (RETIRED=): on again if on before that move
+      # units the move left off (RETIRED=: those its edition names in off=, or an earlier script's retired ones): on again if on before that move
       for u in $(sval RETIRED "$HISTORY/$POP"); do [[ "$u" =~ $UNIT_RE && " $(sval SERVICES "$HISTORY/$POP") " == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
       SERVICES_ON=$kept
       # enabled now (not running) and enabled before the move, running or not
       before=" $(sval SERVICES "$HISTORY/$POP") $(sval ENABLED "$HISTORY/$POP") "; kept=""
       for u in $ENABLED_ON; do [[ "$before" == *" $u "* ]] && kept+="$u "; done
+      for u in $(sval RETIRED "$HISTORY/$POP"); do [[ "$u" =~ $UNIT_RE && " $(sval ENABLED "$HISTORY/$POP") " == *" $u "* && " $kept " != *" $u "* ]] && kept+="$u "; done
       ENABLED_ON=$kept
     fi
   else
@@ -410,7 +418,7 @@ grep '^apt\.' "$MANIFEST" | while IFS= read -r line; do
   have=$(dpkg-query -W -f '${Version}' "$pkg" 2>/dev/null)
   [ "$have" = "$want" ] || echo "apt: $pkg ${have:-absent} here, $want in $EDITION's rehearsal"
 done
-echo "$EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10}: roles that would run: ${ROLES[*]:-none}"
+echo "$EDITION ($LINE line, patched until $UNTIL) at ${TARGET:0:10}: roles that would run: ${ROLES[*]:-none}${NAMED_OFF[*]:+; units its roles turn off, left off: ${NAMED_OFF[*]}}"
 if [ "$MODE" = preflight ]; then
   echo "EDITION-PREFLIGHT-OK"
   exit 0
@@ -436,7 +444,9 @@ SERVICES_ON=$(services_on); ENABLED_ON=$(services_enabled); INI_ON=$(ini_on)
 write_file "$STAMP.moving" "DIRECTION=forward" "TO_COMMIT=$TARGET" "FROM_COMMIT=$HEAD_NOW" "FROM_BRANCH=$HEAD_BRANCH" "POP=$SLOT" "ROLES=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" \
   || { rm -f "$STAMP.moving.new"; fail "the record of the move could not be written ($STAMP.moving; free room on $(dirname "$STAMP")): nothing was touched"; }
 git checkout -q -B "$BRANCH" "$TARGET" || { rm -f "$STAMP.moving"; fail "git checkout of $TARGET failed: the checkout is where it was"; }
+KEEP_OFF=" ${NAMED_OFF[*]:-} "; LEFT_OFF=()
 if ! run_roles "$AGAIN" "${ROLES[@]}"; then
+  KEEP_OFF=""                                  # the way back brings back every unit that was on
   broke=$FAILED_ROLE; again=("${RAN[@]}")
   echo "$broke failed under $EDITION: returning the box to $(git rev-parse --short "$HEAD_NOW")"
   checkout_to "$HEAD_NOW" "$HEAD_BRANCH"
@@ -458,9 +468,10 @@ fi
 unrecorded() { fail "the move ran, but $1 could not be written (free room on $(dirname "$STAMP")): the record of the move stays, so the box takes nothing more; fleet rollback returns it to where it started"; }
 mkdir -p "$HISTORY" || unrecorded "where the box stood ($HISTORY)"
 if [ -r "$STAMP" ]; then
-  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "INI=$INI_ON"; } > "$HISTORY/$SLOT.new"
+  { grep -v -e '^BRANCH=' -e '^RUN=' -e '^REINSTALL=' -e '^AT=' -e '^SERVICES=' -e '^ENABLED=' -e '^RETIRED=' -e '^INI=' "$STAMP"; echo "AT=$HEAD_NOW"; echo "BRANCH=$HEAD_BRANCH"; echo "RUN=${ROLES[*]:-}"; echo "REINSTALL=$AGAIN"; echo "SERVICES=$SERVICES_ON"; echo "ENABLED=$ENABLED_ON"; echo "INI=$INI_ON"; [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"; } > "$HISTORY/$SLOT.new"
 else
-  printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON" > "$HISTORY/$SLOT.new"
+  { printf '%s\n' "EDITION=" "COMMIT=$HEAD_NOW" "BRANCH=$HEAD_BRANCH" "RUN=${ROLES[*]:-}" "REINSTALL=$AGAIN" "SERVICES=$SERVICES_ON" "ENABLED=$ENABLED_ON" "INI=$INI_ON"
+    [ ${#LEFT_OFF[@]} -eq 0 ] || echo "RETIRED=${LEFT_OFF[*]}"; } > "$HISTORY/$SLOT.new"
 fi && mv -f "$HISTORY/$SLOT.new" "$HISTORY/$SLOT" || { rm -f "$HISTORY/$SLOT.new"; unrecorded "where the box stood ($HISTORY/$SLOT)"; }
 write_file "$STAMP" "EDITION=$EDITION" "LINE=$LINE" "UNTIL=$UNTIL" "COMMIT=$TARGET" "APPLIED=$(date -u +%FT%TZ)" || unrecorded "the edition it runs ($STAMP)"
 rm -f "$STAMP.moving" "$HOLD"
