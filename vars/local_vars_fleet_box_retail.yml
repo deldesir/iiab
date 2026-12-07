@@ -142,6 +142,10 @@ wuzapi_enabled: True
 wuzapi_admintoken: "{{ lookup('password', iiab_etc_path ~ '/wuzapi_admintoken chars=ascii_letters,digits length=40') }}"
 ai_gateway_install: True
 ai_gateway_enabled: True
+
+# The fleet's agent: its scripts come with IIAB's install; nothing runs until the hub has spoken to the box
+fleet_agent_install: True
+fleet_agent_enabled: True
 # The line's units come from the public release mirrors (releases only, no history): the box holds no credential.
 ai_gateway_repo: "https://github.com/deldesir/gateway-release.git"
 rivebot_repo: "https://github.com/deldesir/rivebot-release.git"

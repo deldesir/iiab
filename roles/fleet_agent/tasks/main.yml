@@ -1,0 +1,49 @@
+# We assume 0-init/tasks/validate_vars.yml has been run, so the vars are defined.
+
+- name: Assert that "fleet_agent_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: fleet_agent_install is sameas true
+    fail_msg: "PLEASE SET 'fleet_agent_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "fleet_agent_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: fleet_agent_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'fleet_agent_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Install, then enable or disable the fleet's agent
+  block:
+    - name: Install the fleet's agent if 'fleet_agent_installed' not defined, e.g. in {{ iiab_state_file }}    # /etc/iiab/iiab_state.yml
+      ansible.builtin.include_tasks: install.yml
+      when: fleet_agent_installed is undefined
+
+    - name: Enable or disable the fleet's agent (its scripts, units, configuration and timers)
+      ansible.builtin.include_tasks: enable-or-disable.yml
+
+    - name: Add 'fleet_agent' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+        section: fleet_agent
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: fleet-agent
+        - option: description
+          value: '"The fleet agent reports to the hub, applies the lease, takes the nightly upgrade and, on a box without a bench, the nightly backup."'
+        - option: fleet_agent_install
+          value: "{{ fleet_agent_install }}"
+        - option: fleet_agent_enabled
+          value: "{{ fleet_agent_enabled }}"
+        - option: fleet_agent_report
+          value: "{{ fleet_agent_report }}"
+        - option: fleet_agent_lease
+          value: "{{ fleet_agent_lease }}"
+
+  rescue:
+    - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error

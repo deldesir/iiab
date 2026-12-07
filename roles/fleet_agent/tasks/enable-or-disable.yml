@@ -1,0 +1,121 @@
+- name: Look for a move between editions that stopped half way (/etc/iiab/fleet-edition.moving)
+  ansible.builtin.stat:
+    path: /etc/iiab/fleet-edition.moving
+  register: fleet_agent_moving
+
+- name: Stop while a move between editions stands half done (the box's scripts are never replaced under it)
+  ansible.builtin.fail:
+    msg: "A move between editions stands half done on this box (/etc/iiab/fleet-edition.moving): roll it back or finish it first (fleet rollback, fleet check)."
+  when: fleet_agent_moving.stat.exists
+
+- name: What the box runs (its report and upgrade, its lease, its backup) and the units each needs
+  ansible.builtin.set_fact:
+    fleet_agent_backup: "{{ (fleet_agent_report or fleet_agent_lease) and fleet_agent_platform != 'frappe' }}"
+    fleet_agent_unit_files: "{{ (['fleet-agent.service', 'fleet-agent.timer', 'fleet-agent-upgrade.service', 'fleet-agent-upgrade.timer'] if fleet_agent_report else [])
+                                + (['fleet-lease.service', 'fleet-lease.timer'] if fleet_agent_lease else [])
+                                + (['fleet-agent-backup.service', 'fleet-agent-backup.timer']
+                                   if (fleet_agent_report or fleet_agent_lease) and fleet_agent_platform != 'frappe' else []) }}"
+
+- name: Install the agent and its probe in /usr/local/sbin, from the box's checkout
+  ansible.builtin.copy:
+    src: "{{ fleet_agent_scripts }}/{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    remote_src: true
+    mode: "0755"
+  with_items:
+    - fleet-agent
+    - fleet-probe
+
+# The copy is written beside the file and renamed over it, so a run that is reading the old one keeps it
+# (bash reads a script as it goes): the same as the hub's .new and mv. Only a box that takes its upgrade
+# by its agent needs it; one the hub upgrades is sent its script by the hub at each upgrade.
+- name: Install the box's way to its release, a box with a bench that takes its upgrade by its agent (/root/bench-upgrade.sh)
+  ansible.builtin.copy:
+    src: "{{ fleet_agent_scripts }}/bench-upgrade.sh"
+    dest: /root/bench-upgrade.sh
+    remote_src: true
+    mode: "0755"
+  when: fleet_agent_report and fleet_agent_platform == 'frappe'
+
+- name: Install the box's way to its release, a box without a bench that takes it by its agent (/root/edition-run.sh, /root/edition-reach.py)
+  ansible.builtin.copy:
+    src: "{{ fleet_agent_scripts }}/{{ item }}"
+    dest: "/root/{{ item }}"
+    remote_src: true
+    mode: "0755"
+  with_items:
+    - edition-run.sh
+    - edition-reach.py
+  when: fleet_agent_report and fleet_agent_platform != 'frappe'
+
+- name: Install the units the box runs in /etc/systemd/system
+  ansible.builtin.copy:
+    src: "{{ fleet_agent_scripts }}/fleet-units/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    remote_src: true
+    mode: "0644"
+  with_items: "{{ fleet_agent_unit_files }}"
+  register: fleet_agent_units
+
+- name: Reload systemd when a unit file changed
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: fleet_agent_units.changed
+
+- name: Look for the hub's secrets and the lease's day-code secret, {{ fleet_agent_secret_file }}
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  with_items:
+    - "{{ fleet_agent_secret_file }}"
+    - "{{ fleet_agent_lease_code }}"
+  register: fleet_agent_secret_files
+
+- name: Whether the hub has spoken to this box (its settings in local_vars.yml, its secrets on disk)
+  ansible.builtin.set_fact:
+    fleet_agent_spoken: "{{ fleet_agent_secret_files.results[0].stat.exists and fleet_agent_settings.FLEET_BOX_ID is defined }}"
+
+- name: Read the hub's secrets for the configuration
+  ansible.builtin.slurp:
+    src: "{{ fleet_agent_secret_file }}"
+  register: fleet_agent_secret_read
+  no_log: true
+  when: fleet_agent_spoken
+
+- name: "Keep the secrets as KEY: value, for the configuration's template only"
+  ansible.builtin.set_fact:
+    fleet_agent_secrets: "{{ dict((fleet_agent_secret_read.content | b64decode).splitlines() | select('match', '^[A-Z_]+=')
+                                  | map('regex_search', '^([A-Z_]+)=(.*)$', '\\1', '\\2')) }}"
+  no_log: true
+  when: fleet_agent_spoken
+
+- name: Install the agent's configuration from template (0600) once the hub has spoken to the box, {{ fleet_agent_conf_file }}
+  ansible.builtin.template:
+    src: fleet-agent.conf.j2
+    dest: "{{ fleet_agent_conf_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: fleet_agent_spoken
+
+# A box installed from a fleet profile has the agent's scripts from IIAB's own install; nothing runs until the
+# hub has spoken to it (fleet deploy-agent, fleet lease deploy), so it never reports half configured.
+- name: Enable & (Re)Start the timers the box runs
+  ansible.builtin.systemd:
+    name: "{{ item.timer }}"
+    enabled: true
+    state: started
+  with_items:
+    - { timer: fleet-agent.timer, wanted: "{{ fleet_agent_report and fleet_agent_spoken }}" }
+    - { timer: fleet-agent-upgrade.timer, wanted: "{{ fleet_agent_report and fleet_agent_spoken }}" }
+    - { timer: fleet-agent-backup.timer, wanted: "{{ fleet_agent_backup and fleet_agent_spoken }}" }
+    - { timer: fleet-lease.timer, wanted: "{{ fleet_agent_lease and fleet_agent_secret_files.results[1].stat.exists }}" }
+  when: fleet_agent_enabled and item.wanted | bool
+
+- name: Disable & Stop the agent's timers, when fleet_agent_enabled is False
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  with_items: "{{ fleet_agent_unit_files | select('match', '.*[.]timer$') | list }}"
+  when: not fleet_agent_enabled

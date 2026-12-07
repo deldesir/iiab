@@ -575,6 +575,10 @@ snipeit_enabled: False
 olivetin_install: False
 olivetin_enabled: False
 
+# The fleet's agent on a box (its report, its lease, its nightly upgrade and backup), set up by the hub -- see roles/fleet_agent
+fleet_agent_install: False
+fleet_agent_enabled: False
+
 # SSL/HTTPS Configuration
 ssl_install: True
 ssl_enabled: True

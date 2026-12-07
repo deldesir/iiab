@@ -150,6 +150,7 @@
       - ai_update
       - snipeit
       - olivetin
+      - fleet_agent
 
 - name: Set vars_deprecated_list for 4 deprecated vars ("XYZ_install") to be checked
   set_fact:

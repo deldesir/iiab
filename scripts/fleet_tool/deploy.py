@@ -1,6 +1,7 @@
 """What the hub installs on a box: the agent, a key, a hostname; the private copies of each box's local_vars."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -16,8 +17,8 @@ def freeze_windows_text(box: dict) -> str:
     return " ".join(f"{w['from']}..{w['to']}" for w in box.get("freeze_windows") or [])
 
 
-def agent_conf_text(box: dict) -> str:
-    """The agent's configuration on a box. A push-mode box reports to the fleet site, so the hub's
+def agent_conf_pairs(box: dict) -> list[tuple[str, object]]:
+    """The agent's configuration on a box, line by line. A push-mode box reports to the fleet site, so the hub's
     public address is required for it; a box the hub reaches needs the agent for its lease and
     its backup only, and may carry no address. DATA and DBS are what `fleet-agent backup` copies,
     from the catalog rows of the services the box carries."""
@@ -28,14 +29,114 @@ def agent_conf_text(box: dict) -> str:
     kuma = f"{conf['KUMA_URL'].rstrip('/')}/api/push/{push_token_for(box['id'], conf['KUMA_PUSH_TOKEN'])}" if conf.get("KUMA_URL") and conf.get("KUMA_PUSH_TOKEN") else ""
     catalog = load_catalog()
     data, dbs = data_of(box, catalog)
-    return (f"# fleet-agent configuration for {box['id']} (0600). Reports go to the fleet site on the hub.\n"
-            f"FLEET_BOX_ID={box['id']}\nFLEET_HUB_URL={hub}\nFLEET_AGENT_TOKEN={agent_token_for(box['id']) if hub else ''}\n"
-            f"KUMA_PUSH_URL={kuma}\nPLATFORM={box.get('platform', 'frappe')}\nSITE={box['site']}\nBENCH={box['bench']}\n"
-            f"UNITS={' '.join(monitored_units(box, catalog))}\nDATA={' '.join(data)}\nDBS={' '.join(dbs)}\n"
-            f"MAINTENANCE_WINDOW={box.get('maintenance_window', '')}\nTIMEZONE={box.get('timezone', 'UTC')}\n"
-            f"FREEZE_WINDOWS={freeze_windows_text(box)}\n"
+    return [("FLEET_BOX_ID", box["id"]), ("FLEET_HUB_URL", hub), ("FLEET_AGENT_TOKEN", agent_token_for(box["id"]) if hub else ""),
+            ("KUMA_PUSH_URL", kuma), ("PLATFORM", box.get("platform", "frappe")), ("SITE", box["site"]), ("BENCH", box["bench"]),
+            ("UNITS", " ".join(monitored_units(box, catalog))), ("DATA", " ".join(data)), ("DBS", " ".join(dbs)),
+            ("MAINTENANCE_WINDOW", box.get("maintenance_window", "")), ("TIMEZONE", box.get("timezone", "UTC")),
+            ("FREEZE_WINDOWS", freeze_windows_text(box)),
             # a box without a bench the hub cannot reach takes its editions by its agent; one the hub reaches is moved by the hub only
-            f"EDITION_BY_AGENT={'1' if box['mode'] == 'push' and not is_frappe(box) else ''}\n")
+            ("EDITION_BY_AGENT", "1" if box["mode"] == "push" and not is_frappe(box) else "")]
+
+
+AGENT_CONF_HEADER = "# fleet-agent configuration for {box_id} (0600). Reports go to the fleet site on the hub.\n"
+
+
+def agent_conf_text(box: dict) -> str:
+    """The agent's configuration on a box, as roles/fleet_agent/templates/fleet-agent.conf.j2 writes it
+    from the box's block and its secret file (the tests hold the two together)."""
+    return AGENT_CONF_HEADER.format(box_id=box["id"]) + "".join(f"{k}={v}\n" for k, v in agent_conf_pairs(box))
+
+
+# The role that installs the agent on a box (roles/fleet_agent): the hub writes the box's settings in one
+# marked block of its local_vars.yml and its secrets in a root-only file, then runs the role on the box.
+AGENT_SECRET_KEYS = ("FLEET_AGENT_TOKEN", "KUMA_PUSH_URL")        # never in local_vars.yml, which the hub copies
+AGENT_SECRET_FILE = "/etc/iiab/fleet-agent.secret"
+AGENT_BLOCK_FILE = "/etc/iiab/fleet-agent.block"
+BLOCK_BEGIN = "# BEGIN fleet_agent: written by the hub (fleet deploy-agent, fleet lease deploy); change it there"
+BLOCK_END = "# END fleet_agent"
+ROLE_PROBE = ("test -d /opt/iiab/iiab/roles/fleet_agent/tasks && echo FLEET-AGENT-ROLE; "
+              "test -f /etc/iiab/fleet-lease.code && echo FLEET-AGENT-LEASE; "
+              "systemctl is-enabled fleet-agent.timer >/dev/null 2>&1 && echo FLEET-AGENT-REPORT; exit 0")
+# runrole asks on the terminal for a role already installed: without a terminal of its own (a new session)
+# the question falls through, as edition-run.sh runs its roles
+RUNROLE_CMD = ("cd /opt/iiab/iiab && setsid -w ./runrole fleet_agent /var/log/fleet-agent-role.log </dev/null >/dev/null 2>&1; "
+               "rc=$?; tail -n 3 /var/log/fleet-agent-role.log 2>/dev/null; echo FLEET-AGENT-ROLE-RC=$rc; exit $rc")
+# The box's side of the block: replace the marked block in local_vars.yml (or add it at the end), keep the
+# rest and the file's mode, write it beside and rename it over, and say whether anything changed.
+SPLICE_PY = r"""
+import os, sys
+lv, blk, begin, end = os.environ.get("FLEET_LOCAL_VARS", "/etc/iiab/local_vars.yml"), sys.argv[1], sys.argv[2], sys.argv[3]
+block = open(blk).read().rstrip("\n") + "\n"
+text = open(lv).read() if os.path.exists(lv) else ""
+out, inside, done = [], False, False
+for line in text.splitlines(keepends=True):
+    s = line.rstrip("\n")
+    if s == begin:
+        inside = True
+        if not done:
+            out.append(block)
+            done = True
+        continue
+    if inside:
+        inside = s != end
+        continue
+    out.append(line)
+if inside:
+    sys.exit("local_vars.yml holds a fleet_agent block with no end line: nothing was changed")
+if not done:
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.append(("\n" if out else "") + block)
+new = "".join(out)
+if new != text:
+    tmp = lv + ".fleet-agent.tmp"
+    with open(tmp, "w") as f:
+        f.write(new)
+    if os.path.exists(lv):
+        os.chmod(tmp, os.stat(lv).st_mode & 0o7777)
+    os.replace(tmp, lv)
+os.remove(blk)
+print("FLEET-AGENT-BLOCK " + ("changed" if new != text else "unchanged"))
+"""
+
+
+def agent_block_text(box: dict, report: bool, lease: bool) -> str:
+    """The box's settings as the role reads them: its switches, and the plain half of its configuration."""
+    lines = [BLOCK_BEGIN, "fleet_agent_install: True", "fleet_agent_enabled: True",
+             f"fleet_agent_report: {report}", f"fleet_agent_lease: {lease}", "fleet_agent_settings:"]
+    lines += [f"  {k}: {json.dumps(f'{v}')}" for k, v in agent_conf_pairs(box) if k not in AGENT_SECRET_KEYS]
+    return "\n".join(lines + [BLOCK_END]) + "\n"
+
+
+def agent_secret_text(box: dict) -> str:
+    return (f"# fleet-agent secrets for {box['id']} (0600), written by the hub, read by roles/fleet_agent\n"
+            + "".join(f"{k}={v}\n" for k, v in agent_conf_pairs(box) if k in AGENT_SECRET_KEYS))
+
+
+def role_on_box(box: dict) -> tuple[bool, bool, bool]:
+    """Whether the box's checkout carries roles/fleet_agent, whether it has a lease, whether its agent reports."""
+    _rc, out = run_on(box, ROLE_PROBE, timeout=60)
+    return "FLEET-AGENT-ROLE" in out, "FLEET-AGENT-LEASE" in out, "FLEET-AGENT-REPORT" in out
+
+
+def install_by_role(box: dict, report: bool, lease: bool) -> tuple[int, str]:
+    """Write the box's secrets and its block, then run roles/fleet_agent on it."""
+    sec, blk = STATE / f"agent-{box['id']}.secret", STATE / f"agent-{box['id']}.block"
+    write_private(sec, agent_secret_text(box))
+    write_private(blk, agent_block_text(box, report, lease))
+    try:
+        scp_to(box, sec, AGENT_SECRET_FILE, "0600")
+        scp_to(box, blk, AGENT_BLOCK_FILE, "0600")
+    finally:
+        sec.unlink(missing_ok=True)
+        blk.unlink(missing_ok=True)
+    splice = (f"python3 - {shlex.quote(AGENT_BLOCK_FILE)} {shlex.quote(BLOCK_BEGIN)} {shlex.quote(BLOCK_END)}"
+              f" <<'FLEET_AGENT_PY'\n{SPLICE_PY}\nFLEET_AGENT_PY")
+    rc, out = run_on(box, splice, timeout=60)
+    if rc != 0 or "FLEET-AGENT-BLOCK" not in out:
+        return rc or 1, f"the box's local_vars.yml did not take its fleet_agent block: {out.strip()[-300:]}"
+    rc, ran = run_on(box, RUNROLE_CMD, timeout=1800)
+    return rc, out.strip() + "\n" + ran.strip()
 
 
 def cmd_agent_token(a, inv):
@@ -46,6 +147,19 @@ def cmd_agent_token(a, inv):
 
 def cmd_deploy_agent(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
+    has_role, has_lease, _reports = role_on_box(box)
+    if has_role:                                  # the IIAB way: the box's role installs what this command sets
+        rc, out = install_by_role(box, True, has_lease)
+        if rc == 0:
+            rc, said = run_on(box, "/usr/local/sbin/fleet-agent report")
+            out += "\n" + said
+        print(out[-800:])
+        log_action(f"deploy-agent {box['id']} by=role rc={rc}")
+        push(inv, quiet=True)
+        if rc == 0:
+            print(f"Check: fleet status  ({label(box)} reports within the hour; its push monitor in Uptime Kuma turns up)")
+        return 0 if rc == 0 else 1
+    print(f"{label(box)}: its checkout carries no roles/fleet_agent yet, so the agent is copied as before")
     units = SCRIPTS / "fleet-units"
     tmp = STATE / f"agent-{box['id']}.conf"
     write_private(tmp, agent_conf_text(box))
