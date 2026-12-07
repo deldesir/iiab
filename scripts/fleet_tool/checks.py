@@ -112,11 +112,13 @@ def collect_pull(box: dict, catalog: dict) -> dict:
         raw["unreachable"] = True
         raw["unreachable_why"] = ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:160]
         if box.get("vm"):
+            from .editions import left_on_mark
             from .vm import OFF_STATES, vm_state
             raw["vm_state"] = vm_state(box)
             if raw["vm_state"] in OFF_STATES:     # stopped since: the record of why it was left on has served
-                from .editions import left_on_mark
                 left_on_mark(box).unlink(missing_ok=True)
+            elif left_on_mark(box).exists():      # suspended, or not to be read: the record still says why it was left
+                raw["practice_left_on"] = left_on_mark(box).read_text().strip()[:300]
         return raw
     raw.update(parse_probe(out, units))
     if box.get("vm"):                             # a rehearsal that did not finish left it on: said while it runs
@@ -189,7 +191,7 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if mine is not None:
         res["owner_keys"] = mine                     # names only, for the console
     from .vm import vm_host, vm_of, where
-    if raw.get("unreachable") and box.get("vm") and raw.get("vm_state") in ("Stopped", "Suspended"):
+    if raw.get("unreachable") and box.get("vm") and raw.get("vm_state") == "Stopped":
         f("INFO", "practice", f"a practice box, off between rehearsals (its VM {vm_of(box)} is {raw['vm_state'].lower()} {where(box)}):"
                               " fleet edition rehearse starts it")
     elif raw.get("unreachable") and box.get("vm") and raw.get("vm_state") == "Suspended":
@@ -204,7 +206,8 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if raw.get("practice_left_on"):
         from .vm import vm_of, where
         f("WARN", "practice", f"left on by a rehearsal that did not finish ({raw['practice_left_on']}): look at it, then"
-                              f" multipass stop {vm_of(box)} {where(box)}")
+                              f" multipass stop {vm_of(box)} {where(box)}" if not raw.get("unreachable") else
+          f"left on by a rehearsal that did not finish ({raw['practice_left_on']}), and not answering now: start it and look at it")
     if raw.get("bench_unreadable"):
         f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
     if box["mode"] == "push" and raw.get("checked_at") and not raw.get("platform") and not is_frappe(box):

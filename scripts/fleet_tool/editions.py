@@ -871,6 +871,8 @@ def _stop_practice_box(box: dict, power: dict, may_stop: bool = True) -> None:
         why = "the rehearsal did not finish after it began to move the box, so where the box stands is not known"
     if not why:
         if not may_stop:                          # it was on when the rehearsal began: left as found
+            if power.get("done"):                 # ran to its end with nothing to hold it: an older reason no longer holds
+                left_on_mark(box).unlink(missing_ok=True)
             return
         stopped = vm_power(box, False)            # first: a terminal that hung up must not keep the VM on
         if stopped:
@@ -893,6 +895,11 @@ def _stop_practice_box(box: dict, power: dict, may_stop: bool = True) -> None:
          f" its pause, a move stopped half way); then {stop}")
 
 
+def _and(held: str | None, more: str) -> str:
+    """A further reason the VM stays on, kept with the ones before it."""
+    return f"{held}; {more}" if held else more
+
+
 def _half_way(box: dict, inv: dict, catalog: dict) -> str:
     """After an upgrade that failed: why the box must stay on (a move stopped half way on it, or it cannot be read), or ""."""
     from .checks import check_box
@@ -903,6 +910,8 @@ def _half_way(box: dict, inv: dict, catalog: dict) -> str:
         return "the box could not be read after its move failed"
     if r.get("edition_moving"):
         return f"a move between editions stopped half way on it, and fleet rollback {box['id']} needs it on"
+    if _blocking(box, r):
+        return f"after its move failed it reads {'; '.join(_blocking(box, r))}"
     return ""
 
 
@@ -977,7 +986,10 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         write_check(r)
         print(f"   check after {step}: " + ("the box does not answer" if r.get("unreachable") else r["status"])
               + (f" ({'; '.join(r['problems'])})" if r["problems"] and not r.get("unreachable") else ""))
-        return f"CRIT after {step}" if _blocking(box, r) else None
+        bad = _blocking(box, r)
+        if bad and power is not None and box.get("vm"):   # a box read CRIT, or not read, after a step: its VM stays on unless a step back mends it
+            power["keep_on"] = f"after {step} it reads {'; '.join(bad)}"
+        return f"CRIT after {step}" if bad else None
 
     print(f"== rehearsal of {a.id} on {label(box)}, from {prev or 'no edition'}")
     why, on_new, said = None, False, []
@@ -1031,10 +1043,14 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             rb = check_box(box, inv, catalog)
             write_check(rb)
             print("   check after the step back: " + ("the box does not answer" if rb.get("unreachable") else rb["status"]))
-            if _blocking(box, rb) and power is not None:
-                power["keep_on"] = f"after the step back it reads {'; '.join(_blocking(box, rb))}"
+            if power is not None and box.get("vm"):   # read well after the step back: what held it on is mended
+                power["keep_on"] = f"after the step back it reads {'; '.join(_blocking(box, rb))}" if _blocking(box, rb) else ""
     if why and back:                              # the pause its own moves wrote is lifted: a rehearsal holds no customer's patch back
-        rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+        # no pause file is no pause (rc 0); only a read that did not happen (ssh, a timeout) is a reason to keep the VM on
+        rc, own = run_on(box, "if [ -e /etc/iiab/fleet-edition.hold ]; then"
+                              " sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null; fi")
+        if rc != 0 and power is not None and box.get("vm"):   # not read: its own pause may stand, for a person to look at
+            power["keep_on"] = _and(power.get("keep_on"), f"the rehearsal's own pause could not be read (rc={rc})")
         own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""
         if own and own != (word or ""):
             run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold")
@@ -1044,7 +1060,7 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             else:
                 print(f"   the pause its own moves wrote ({own}) could not be lifted: fleet edition resume {box['id']}")
                 if power is not None:
-                    power["keep_on"] = f"the rehearsal's own pause ({own}) is still on it, for fleet edition resume {box['id']}"
+                    power["keep_on"] = _and(power.get("keep_on"), f"the rehearsal's own pause ({own}) is still on it, for fleet edition resume {box['id']}")
     ran = said[0].rsplit("roles run: ", 1)[-1].split() if said and "roles run: " in said[0] else []
     unrun = [r for r in named if r not in ran]    # named, and not run: the practice box does not record them
     if power is not None:

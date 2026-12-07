@@ -73,6 +73,8 @@ def cmd_onboard(a, inv):
         unknown = [s for s in box["services"] if s not in (load_catalog().get("services") or {})]
         if unknown:
             sys.exit(f"fleet: not in the catalog: {', '.join(unknown)} (nothing is offered that is not in it; see fleet-catalog.yml)")
+    elif getattr(a, "platform", "frappe") != "frappe":   # the inventory's defaults name a bench's services: none, until named
+        box["services"] = []
     if a.timezone:
         box["timezone"] = a.timezone
     if a.window:
