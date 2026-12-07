@@ -13,10 +13,10 @@ def _on_the_head_without_its_patch(scratch, fake, monkeypatch, **probe):
     _no_sleep(monkeypatch)
     _practice(scratch)
     seen, now = _vm(fake, monkeypatch, "Running")
-    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
-    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, eid="edition-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current="edition-2026.09")
     run = fake.hosts["school.example.test"]["run"]
-    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1,
+    run["targets="] = _probe_with(iiab_edition="edition-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1,
                                   iiab_commit=C1, **probe)
     run["true"] = (0, "")
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
@@ -52,10 +52,10 @@ def test_an_off_practice_box_named_first_does_not_hold_a_customer_named_after_it
     p = scratch / "fleet.yml"
     p.write_text(p.read_text() + "  - id: box-005\n    alias: clinic\n    host: clinic.example.test\n    business: A clinic\n    role: customer\n"
                  "    owner: customer\n    platform: iiab\n    connectivity: public\n    canary_rank: 5\n    services: [library]\n")
-    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
-    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, eid="edition-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current="edition-2026.09")
     fake.hosts["school.example.test"]["run"]["targets="] = (255, "ssh: connect to host: No route to host")
-    fake.hosts["clinic.example.test"] = {"run": {"targets=": _probe_with(iiab_edition="iiab-2026.09", edition_line="current", edition_until="2027-03-31",
+    fake.hosts["clinic.example.test"] = {"run": {"targets=": _probe_with(iiab_edition="edition-2026.09", edition_line="current", edition_until="2027-03-31",
                                                                          edition_commit=C1, iiab_commit=C1)},
                                          "http": {"https://clinic.example.test/kiwix/": "200"}, "tls": 90}
     _script_bench_run(fake, "clinic.example.test", "edition-run", "EDITION-OK: moved")

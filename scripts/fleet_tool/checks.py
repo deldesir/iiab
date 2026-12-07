@@ -93,6 +93,8 @@ def parse_probe(out: str, units: list[str]) -> dict:
         kv[k.strip()] = v.strip()
     raw = {k: kv.get(k, PROBE_DEFAULTS.get(k, "?")) or PROBE_DEFAULTS.get(k, "?") for k in PROBE_KEYS}
     raw["monitor_units"] = dict(zip(units, [u for u in kv.get("units", "").split(",") if u])) if units else {}
+    from .editions import edition_name           # a box stamped before the rename reports iiab-YYYY.MM: read under its current name
+    raw["iiab_edition"] = edition_name(raw["iiab_edition"])
     return raw
 
 

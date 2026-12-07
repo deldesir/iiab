@@ -31,7 +31,7 @@ def test_a_role_named_plainly_runs_only_where_the_box_installed_it(lab, role, te
     cb = _role_changed(lab, role, text)
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run=f"{role} kiwix kolibri nginx"))
     assert rc == 0 and verdict.startswith("EDITION-OK") and not any(c.startswith(role) for c in lab.ran()), log
-    assert f"role {role}, named by iiab-2026.12, is not installed here: not run" in log
+    assert f"role {role}, named by edition-2026.12, is not installed here: not run" in log
 
 
 
@@ -41,7 +41,7 @@ def test_a_stage_is_never_run_and_never_stops_a_move(lab):
     cb = lab.commit({"roles/3-base-server/tasks/main.yml": "- include_role:\n    name: nginx\n"}, "the stage changed")
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="3-base-server kiwix kolibri"))
     assert rc == 0 and verdict.startswith("EDITION-OK") and not any(c.startswith("3-base-server") for c in lab.ran()), log
-    assert "stage 3-base-server, named by iiab-2026.12: a move never runs a stage, not run" in log
+    assert "stage 3-base-server, named by edition-2026.12: a move never runs a stage, not run" in log
     assert "stages changed (a move runs none): 3-base-server" in log
 
 
@@ -82,7 +82,7 @@ def test_a_named_role_its_target_does_not_carry_is_not_run_and_not_said_run(lab)
     cb = lab.commit({}, "kolibri goes")
     rc, verdict, log = lab.run("upgrade", lab.manifest(commit=cb, run="kiwix kolibri nginx"))
     assert rc == 0 and verdict.startswith("EDITION-OK") and "roles run: kiwix" in verdict and "kolibri" not in verdict.split("roles run:")[1], log
-    assert "role kolibri, named by iiab-2026.12, is not in its commit: not run" in log and lab.history()[-1]["RUN"] == "kiwix"
+    assert "role kolibri, named by edition-2026.12, is not in its commit: not run" in log and lab.history()[-1]["RUN"] == "kiwix"
 
 
 def test_a_mark_in_a_manifest_is_not_a_roles_name(lab):
