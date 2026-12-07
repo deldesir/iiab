@@ -135,14 +135,14 @@ def _userns() -> bool:
 
 def _full_disk_sequence(lab, script):
     """Inside a private mount namespace: the stamp's directory is a 64k tmpfs. The box moves to
-    iiab-2026.09 (c1); then to iiab-2026.12 (c2), during which a role fills the disk; space is freed and
-    `fleet rollback` finishes the stopped move. The box must be back on iiab-2026.09."""
+    edition-2026.09 (c1); then to edition-2026.12 (c2), during which a role fills the disk; space is freed and
+    `fleet rollback` finishes the stopped move. The box must be back on edition-2026.09."""
     t = lab.tmp / "state"
     t.mkdir()
     stamp = t / "fleet-edition"
     _extend_runrole(lab, '[ -n "${FILL:-}" ] && cat /dev/zero > "$FILL" 2>/dev/null\n')
-    m1 = lab.manifest("iiab-2026.09")                                                       # from=none copy, at c1
-    m2 = lab.manifest(commit=lab.c2, run="kolibri", previous="iiab-2026.09", from_=None)    # the edition after, at c2
+    m1 = lab.manifest("edition-2026.09")                                                       # from=none copy, at c1
+    m2 = lab.manifest(commit=lab.c2, run="kolibri", previous="edition-2026.09", from_=None)    # the edition after, at c2
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(lab.tmp), "T": str(t), "SCRIPT": str(script), "M1": str(m1), "M2": str(m2),
            "CHECKOUT": str(lab.box), "STAMP": str(stamp), "IIAB_ENV": str(lab.etc / "iiab.env"),
            "IIAB_STATE": str(lab.etc / "iiab_state.yml"), "RUNROLE": str(lab.tmp / "runrole"), "LOG": str(lab.log),
@@ -158,7 +158,7 @@ def _full_disk_sequence(lab, script):
 def test_a_full_disk_while_the_slot_is_written_keeps_the_stamp_through_the_rollback(lab):
     out = _full_disk_sequence(lab, SCRIPT)
     assert "MOUNT-FAILED" not in out, out
-    assert "STAMP-AFTER-ROLLBACK: EDITION=iiab-2026.09" in out, out
+    assert "STAMP-AFTER-ROLLBACK: EDITION=edition-2026.09" in out, out
 
 
 def test_box_further_back_over_several_editions_via_copy(lab):

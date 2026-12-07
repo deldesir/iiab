@@ -58,7 +58,7 @@ def heads_of(box: dict) -> dict[str, str]:
 
 def cmd_manifest(a, inv):
     RELEASES.mkdir(parents=True, exist_ok=True)
-    if a.action in ("capture", "set-current") and re.fullmatch(r"iiab-\d{4}\.\d{2}", a.id or ""):
+    if a.action in ("capture", "set-current") and re.fullmatch(r"(?:edition|iiab)-\d{4}\.\d{2}", a.id or ""):
         sys.exit(f"fleet: {a.id} is an edition's name: editions are cut and published with fleet edition, not fleet manifest")
     if a.action == "capture":
         if a.from_box:

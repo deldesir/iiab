@@ -1,7 +1,7 @@
 """Editions of the distribution (D-035): the second shape of release manifest, for the boxes that
 carry the distribution without a bench.
 
-An edition is named for the month it is cut in (`iiab-2026.12`) and holds the install checkout's
+An edition is named for the month it is cut in (`edition-2026.12`) and holds the install checkout's
 commit, the base version and operating system it was cut from, the roles the box ran with their
 switches, the packages it was rehearsed with, and its content set (each library file or pack with
 its date and size). It lives beside the shops' manifests, in the same directory, under the same
@@ -27,7 +27,10 @@ from .config import EDITION_REACH, EDITION_SCRIPT, RELEASES, frozen, in_window, 
 from .releases import manifest_path, read_manifest
 from .transport import IIAB_CHECKOUT, run_local, run_on, scp_to
 
-EDITION_RE = re.compile(r"iiab-(\d{4})\.(0[1-9]|1[0-2])")
+EDITION_RE = re.compile(r"edition-(\d{4})\.(0[1-9]|1[0-2])")
+# The name editions had before they were renamed: still read from a box's stamp and from the hub's
+# older files, and turned into the current name (edition_name, migrate_old_edition_names).
+OLD_EDITION_RE = re.compile(r"\biiab-(\d{4}\.(?:0[1-9]|1[0-2]))\b")
 LINES = ("current", "long")
 CURRENT_MONTHS, LONG_MONTHS = 6, 18           # how long each line is patched: a quarter beside the next current edition; eighteen months
 PROMOTE_AFTER_DAYS = 90                       # a long edition is a current one that has run a quarter
@@ -44,13 +47,55 @@ def is_edition_id(rid: str | None) -> bool:
     return bool(rid) and bool(EDITION_RE.fullmatch(rid))
 
 
+def edition_name(rid: str | None) -> str:
+    """An edition's current name: an older iiab-YYYY.MM (a box's stamp written before the rename) becomes
+    edition-YYYY.MM; anything else is returned as it is."""
+    rid = rid or ""
+    m = OLD_EDITION_RE.fullmatch(rid)
+    return f"edition-{m.group(1)}" if m else rid
+
+
+def patch_branch(eid: str) -> str:
+    """The fork's branch an edition's patches land on: edition/YYYY.MM."""
+    return "edition/" + edition_name(eid).removeprefix("edition-")
+
+
+def migrate_old_edition_names(inv: dict) -> list[str]:
+    """Rename the hub's editions from iiab-YYYY.MM to edition-YYYY.MM, once: their files in the releases
+    directory (the edition's name inside them too) and the line heads in the inventory. A file whose new
+    name exists already is left for a person. Returns what it renamed; nothing when there is nothing to do."""
+    done: list[str] = []
+    for p in sorted(RELEASES.glob("iiab-*")) if RELEASES.exists() else []:
+        m = re.match(r"iiab-(\d{4}\.(?:0[1-9]|1[0-2]))(\..+)$", p.name)
+        if not m or not p.is_file():
+            continue
+        new = p.with_name(f"edition-{m.group(1)}{m.group(2)}")
+        if new.exists():
+            print(f"fleet: {p.name} and {new.name} both exist; {p.name} is left for a person to look at", file=sys.stderr)
+            continue
+        tmp = new.with_name(new.name + ".tmp")
+        tmp.write_text(OLD_EDITION_RE.sub(lambda x: f"edition-{x.group(1)}", p.read_text()))
+        tmp.replace(new)
+        p.unlink()
+        done.append(f"{p.name} -> {new.name}")
+    heads_now = inv.get("editions") or {}
+    renamed = {line: edition_name(eid) for line, eid in heads_now.items()}
+    if renamed != heads_now:
+        inv["editions"] = renamed
+        save_inventory(inv)
+        done += [f"head of {line}: {heads_now[line]} -> {renamed[line]}" for line in renamed if renamed[line] != heads_now[line]]
+    if done:
+        log_action("editions renamed: " + "; ".join(done))
+    return done
+
+
 def is_edition(m: dict) -> bool:
     return m.get("kind") == "edition"
 
 
 def read_edition(eid: str) -> dict[str, str]:
     if not is_edition_id(eid):
-        sys.exit(f"fleet: {eid} is not an edition's name (iiab-YYYY.MM)")
+        sys.exit(f"fleet: {eid} is not an edition's name (edition-YYYY.MM)")
     m = read_manifest(eid)
     if not is_edition(m):
         sys.exit(f"fleet: {manifest_path(eid)} is not an edition's manifest (no kind=edition)")
@@ -341,7 +386,7 @@ def path_off(eid: str, have: str) -> list[str]:
 def long_off(eid: str, prev: str) -> list[str]:
     """The units a promotion's jump leaves off: those of every current edition published after the long head."""
     off: list[str] = []
-    for p in sorted(RELEASES.glob("iiab-*.manifest")):
+    for p in sorted(RELEASES.glob("edition-*.manifest")):
         e = maybe_edition(p.stem)
         if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
             off += (e.get("off") or "").split()
@@ -351,7 +396,7 @@ def long_off(eid: str, prev: str) -> list[str]:
 def path_lists_for_long(eid: str, prev: str) -> tuple | None:
     """The roles a promotion's jump would name: every current edition published after the long head."""
     lists, left = [], []
-    for p in sorted(RELEASES.glob("iiab-*.manifest")):
+    for p in sorted(RELEASES.glob("edition-*.manifest")):
         e = maybe_edition(p.stem)
         if e and (e.get("published") or p.stem == eid) and (not prev or p.stem > prev) and p.stem <= eid:
             lists.append(((e.get("run") or "").split(), (e.get("reinstall") or "").split()))
@@ -556,10 +601,10 @@ def units_off(a) -> list[str]:
 def cut(a, inv):
     eid = a.id
     if not is_edition_id(eid):
-        sys.exit("fleet: an edition is named iiab-YYYY.MM, for the month it is cut in")
+        sys.exit("fleet: an edition is named edition-YYYY.MM, for the month it is cut in")
     today = _today()
-    if eid != f"iiab-{today:%Y.%m}":
-        sys.exit(f"fleet: an edition is named for the month it is cut in: iiab-{today:%Y.%m} today (the date is the name, D-035)")
+    if eid != f"edition-{today:%Y.%m}":
+        sys.exit(f"fleet: an edition is named for the month it is cut in: edition-{today:%Y.%m} today (the date is the name)")
     box = select_boxes(inv, [a.from_box], False)[0]
     if is_frappe(box):
         sys.exit(f"fleet: an edition is cut from a box without a bench, and {label(box)} carries one")
@@ -636,7 +681,7 @@ def cut(a, inv):
 def list_editions(a, inv):
     h = heads(inv)
     rows = []
-    for p in sorted(RELEASES.glob("iiab-*.manifest")):
+    for p in sorted(RELEASES.glob("edition-*.manifest")):
         m = maybe_edition(p.stem)
         if not m:
             continue
@@ -647,7 +692,7 @@ def list_editions(a, inv):
         rows.append(f"{p.stem:<14} {m.get('line', '?'):<8} cut {m.get('captured', '?')[:10]}  patched to {m.get('until', '?')}  "
                     f"{len(patches(m))} patch(es)  " + ("; ".join(said) or "not rehearsed")
                     + (f"  (head of {' and '.join(head)})" if head else ""))
-    print("\n".join(rows) if rows else "no edition cut yet: fleet edition cut iiab-YYYY.MM --from <a box without a bench>")
+    print("\n".join(rows) if rows else "no edition cut yet: fleet edition cut edition-YYYY.MM --from <a box without a bench>")
     print(f"lines: current {h.get('current') or 'none'}, long {h.get('long') or 'none'}")
     return 0
 
@@ -684,8 +729,8 @@ def patch(a, inv):
         rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(m, a.id), a.commit])
         if rc != 0:
             sys.exit(f"fleet: {a.commit[:10]} does not descend from {a.id}'s {cur[:10]}: a box on the edition could not fast-forward to it"
-                     f" (a patch is a commit on the edition's own branch, edition/{a.id}, on top of what it carries)")
-        later = [p.stem for p in sorted(RELEASES.glob("iiab-*.manifest")) if (s := maybe_edition(p.stem)).get("published")
+                     f" (a patch is a commit on the edition's own branch, {patch_branch(a.id)}, on top of what it carries)")
+        later = [p.stem for p in sorted(RELEASES.glob("edition-*.manifest")) if (s := maybe_edition(p.stem)).get("published")
                  and a.id in (s.get("previous"), s.get("previous.long"))]
         for nxt in later:
             rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", a.commit, commit_of(maybe_edition(nxt), nxt)])
@@ -1123,7 +1168,7 @@ def publish(a, inv):
         rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(maybe_edition(prev), prev), commit_of(m, m.get("release") or "the edition")])
         if rc != 0:
             sys.exit(f"fleet: {a.id} does not carry what {prev}'s boxes run (its newest patch): they could not move forward to it."
-                     f" Merge edition/{prev} into master, cut again and rehearse")
+                     f" Merge {patch_branch(prev)} into master, cut again and rehearse")
     why = proved_for(m, line, prev)
     if why:
         sys.exit(f"fleet: {a.id} is not published: {why}. fleet edition rehearse {a.id} --on <a box of our own at {prev or 'no edition'}>;"
@@ -1168,7 +1213,7 @@ def promote(a, inv):
     if prev:
         rc, _, _ = run_local(["git", "-C", IIAB_CHECKOUT, "merge-base", "--is-ancestor", commit_of(maybe_edition(prev), prev), commit_of(m, m.get("release") or "the edition")])
         if rc != 0:
-            sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge edition/{prev} into master first")
+            sys.exit(f"fleet: {a.id} does not carry what the long line's boxes run ({prev}, its newest patch): merge {patch_branch(prev)} into master first")
     # the long line's boxes jump from its head over every current edition published since: what each named runs
     _, run_long, again_long, left_long = path_lists_for_long(a.id, prev)       # the jump the long rehearsal proved
     until = end_of_month(_today(), LONG_MONTHS).isoformat()
@@ -1398,7 +1443,7 @@ def own_patch(box: dict, raw: dict, eid: str) -> str | None:
 def edition_commits() -> set[str]:
     """Every commit an edition was cut at or patched to: where a box on no edition can take one."""
     out = set()
-    for p in RELEASES.glob("iiab-*.manifest"):
+    for p in RELEASES.glob("edition-*.manifest"):
         m = maybe_edition(p.stem)
         if m:
             out |= {m.get("commit") or ""} | {c for _, c, *_ in patches(m)}

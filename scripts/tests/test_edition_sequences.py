@@ -50,14 +50,14 @@ def test_a_canary_unreachable_since_its_move_does_not_let_the_rollout_pass_it(sc
 
 def test_a_box_that_follows_the_long_line_from_a_newer_current_edition_still_takes_its_own_editions_security_patch(scratch, fake, bench_less, monkeypatch, capsys):
     """box-004 ran the current line to THIS (at C1), then was set to follow the long line, whose head is
-    iiab-2026.06. THIS then takes a security patch (C2). The box's own edition's patch is a sound move
+    edition-2026.06. THIS then takes a security patch (C2). The box's own edition's patch is a sound move
     (the box script takes a patch of its own edition; the fleet site answers it to an offline box), but the
     hub leaves the reachable box on C1, and the check says nothing about the patch."""
     _no_sleep(monkeypatch)
-    _edition(scratch, eid="iiab-2026.06", commit="b" * 40, line="long",
+    _edition(scratch, eid="edition-2026.06", commit="b" * 40, line="long",
              extra="published=2026-06-10 current\nprevious=none\nrun.long=\nreinstall.long=\nprevious.long=none\n")
-    _edition(scratch, commit=C1, extra=f"run=kiwix\npublished={TODAY} current\nprevious=iiab-2026.06\npatch.1={C2} {TODAY} security a fix\n")
-    _head(scratch, current=THIS, long="iiab-2026.06")
+    _edition(scratch, commit=C1, extra=f"run=kiwix\npublished={TODAY} current\nprevious=edition-2026.06\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current=THIS, long="edition-2026.06")
     p = scratch / "fleet.yml"
     p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    edition_line: long\n"))
     _checked(edition=THIS, commit=C1, edition_commit=C1)
@@ -97,9 +97,9 @@ def test_a_rehearsal_whose_first_data_listing_could_not_be_read_does_not_record_
 def test_a_commit_read_from_a_manifest_reaches_git_only_as_a_commit(scratch, fake, bench_less, monkeypatch):
     """changed_roles() hands git only 40-hex commits ('from a box's report or a manifest'); publish hands git
     the head's commit= as it stands in its manifest, an option included."""
-    _edition(scratch, eid="iiab-2026.09", commit="--all", published=True)
+    _edition(scratch, eid="edition-2026.09", commit="--all", published=True)
     _edition(scratch, commit=C1)
-    _head(scratch, current="iiab-2026.09")
+    _head(scratch, current="edition-2026.09")
     argvs = []
     monkeypatch.setattr(fake, "run_local", lambda argv: argvs.append(list(argv)) or (1, "", ""))
     with pytest.raises(SystemExit):
@@ -144,12 +144,12 @@ def test_a_failed_rehearsal_of_the_next_edition_does_not_hold_the_heads_security
     _catalog_with_rows(scratch)
     _our_own(scratch)
     _second_box(scratch, fake, rank=5)
-    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, extra=f"run=kiwix\npatch.1={'e' * 40} {TODAY} security a fix\n", published=True)
+    _edition(scratch, eid="edition-2026.09", commit="a" * 40, extra=f"run=kiwix\npatch.1={'e' * 40} {TODAY} security a fix\n", published=True)
     _edition(scratch, commit=C1, extra="run=kiwix\n")                                        # the next edition, not published
-    _head(scratch, current="iiab-2026.09")
+    _head(scratch, current="edition-2026.09")
     run = fake.hosts["school.example.test"]["run"]
     run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
-    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="e" * 40, iiab_commit="e" * 40)
+    run["targets="] = _probe_with(iiab_edition="edition-2026.09", edition_commit="e" * 40, iiab_commit="e" * 40)
     run["fleet-edition.hold 2>/dev/null"] = (0, "0123456789ab\n")                       # the pause its failed move wrote
     real = editions.run_edition
     def run_edition(box, eid, mode, manifest=None, resume=None, said=None):                          # preflight passes; the upgrade's role fails and the box returns, paused
@@ -158,9 +158,9 @@ def test_a_failed_rehearsal_of_the_next_edition_does_not_hold_the_heads_security
     assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
     monkeypatch.setattr(editions, "run_edition", real)
     assert any(c[0] == "run_on" and "= 0123456789ab ] && rm -f /etc/iiab/fleet-edition.hold" in c[2] for c in fake.calls)   # lifted by the rehearsal
-    _checked(box="box-004", edition="iiab-2026.09", commit="e" * 40, edition_commit="e" * 40)  # so the nightly check reads no pause
-    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: at iiab-2026.09 already")
-    _checked(box="box-005", edition="iiab-2026.09", commit="a" * 40, edition_commit="a" * 40)
+    _checked(box="box-004", edition="edition-2026.09", commit="e" * 40, edition_commit="e" * 40)  # so the nightly check reads no pause
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: at edition-2026.09 already")
+    _checked(box="box-005", edition="edition-2026.09", commit="a" * 40, edition_commit="a" * 40)
     _script_bench_run(fake, "school2.example.test", "edition-run", "EDITION-OK: moved")
     fake.calls.clear()
     cli.main(["upgrade", "box-004", "box-005", "--now"])
@@ -173,17 +173,17 @@ def test_a_canary_paused_resumed_failing_again_and_resumed_again_moves_as_its_re
     move). The person resumes it again, as told; resume says 'fleet upgrade box-004 moves it past that pause'.
     That upgrade must carry P2, not stop on P1 from the check written before the failed move."""
     _no_sleep(monkeypatch)
-    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, published=True)
-    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=iiab-2026.09\n", published=True)
+    _edition(scratch, eid="edition-2026.09", commit="a" * 40, published=True)
+    _edition(scratch, commit=C1, extra="run=kiwix\nprevious=edition-2026.09\n", published=True)
     _head(scratch, current=THIS)
-    _checked(edition="iiab-2026.09", commit="a" * 40, edition_commit="a" * 40, edition_hold="111111111111")
+    _checked(edition="edition-2026.09", commit="a" * 40, edition_commit="a" * 40, edition_hold="111111111111")
     hold = fake.hosts["school.example.test"]["run"]
-    hold["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="111111111111")   # what the box reports
+    hold["targets="] = _probe_with(iiab_edition="edition-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="111111111111")   # what the box reports
     hold["fleet-edition.hold ]; then id="] = (0, "pause=111111111111\n")
     assert cli.main(["edition", "resume", "box-004"]) == 0
-    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-FAILED: role kiwix failed under iiab-2026.12; the box is back at aaaaaaa (iiab-2026.09) with kiwix run again, and paused")
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-FAILED: role kiwix failed under edition-2026.12; the box is back at aaaaaaa (edition-2026.09) with kiwix run again, and paused")
     assert cli.main(["upgrade", "box-004", "--now"]) == 1                                 # failed again: the box wrote P2
-    hold["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="222222222222")   # what it reports since
+    hold["targets="] = _probe_with(iiab_edition="edition-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_hold="222222222222")   # what it reports since
     first = [c[2] for c in fake.calls if c[0] == "run_on" and "MODE=upgrade" in c[2]]
     assert first and "--setenv=RESUME=111111111111" in first[0]                           # the first resume was carried and the move ran
     hold["fleet-edition.hold ]; then id="] = (0, "pause=222222222222\n")

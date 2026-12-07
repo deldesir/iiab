@@ -95,18 +95,18 @@ def test_the_check_with_a_hub_pause_says_the_end_and_the_boxs_own_pause(scratch,
     inv = config.load_inventory()
     box = next(b for b in inv["boxes"] if b["id"] == "box-004")
     box["connectivity"], box["mode"], box["edition_pause"] = "offline", "push", "fedcba987654"
-    _edition(scratch, eid="iiab-2026.09", commit="a" * 40, until="2026-09-30", extra="previous=none\n", published=True)
-    _edition(scratch, commit=C1, extra="previous=iiab-2026.09\n", published=True)
+    _edition(scratch, eid="edition-2026.09", commit="a" * 40, until="2026-09-30", extra="previous=none\n", published=True)
+    _edition(scratch, commit=C1, extra="previous=edition-2026.09\n", published=True)
     inv["editions"] = {"current": THIS}
     from fleet_tool import checks
     said = []
-    raw = checks.parse_probe(_probe_with(iiab_edition="iiab-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_line="current",
+    raw = checks.parse_probe(_probe_with(iiab_edition="edition-2026.09", edition_commit="a" * 40, iiab_commit="a" * 40, edition_line="current",
                                          edition_hold="111111111111")[1], [])          # a way back's pause stands, not resumed
     editions.judge_edition(box, raw, inv, editions._today(), lambda level, code, msg: said.append((level, msg)))
     msgs = [m for _, m in said]
     problems = []
     if not any("stopped being patched on 2026-09-30" in m for m in msgs):
-        problems.append("no word that iiab-2026.09 stopped being patched")
+        problems.append("no word that edition-2026.09 stopped being patched")
     if not any("111111111111" in m for m in msgs):
         problems.append("the box's own pause 111111111111 is not named")
     if any("its agent writes it at its next run" in m for m in msgs):
@@ -131,10 +131,10 @@ def test_resuming_the_hubs_pause_keeps_the_word_for_the_boxs_own(scratch, fake, 
     assert cli.main(["edition", "resume", "box-004"]) == 0 and site_row["edition_resume"] == "111111111111"   # its way back's pause, resumed
     assert cli.main(["edition", "pause", "box-004"]) == 0                                    # then held from the hub
     assert cli.main(["edition", "resume", "box-004"]) == 0                                   # and lifted again, before the agent ran
-    answer = {"release": "iiab-2026.12", "kind": "edition", "manifest": E12, "resume": site_row["edition_resume"], "pause": site_row["edition_pause"]}
+    answer = {"release": "edition-2026.12", "kind": "edition", "manifest": E12, "resume": site_row["edition_resume"], "pause": site_row["edition_pause"]}
     agent, ran = _agent_edition(tmp_path / "box", monkeypatch, answer)
-    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: iiab-2026.12" if "tail" in cmd else "")
-    agent.EDITION_STAMP.write_text(f"EDITION=iiab-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
+    monkeypatch.setattr(agent, "sh", lambda cmd: "EDITION-OK: edition-2026.12" if "tail" in cmd else "")
+    agent.EDITION_STAMP.write_text(f"EDITION=edition-2026.09\nLINE=current\nUNTIL=2027-03-31\nCOMMIT={'a' * 40}\n")
     agent.EDITION_STAMP.with_name("fleet-edition.hold").write_text("ID=111111111111\nSINCE=2026-12-05T00:00:00Z\nWHY=a way back\n")
     agent.upgrade(AGENT_C)
     assert len(ran) == 1, (f"every pause was resumed, yet the box took nothing: the site's word is now {site_row['edition_resume']},"

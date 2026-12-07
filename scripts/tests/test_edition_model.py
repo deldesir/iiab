@@ -452,7 +452,7 @@ class Fleet:
 
         def push(inv, quiet=False):               # fleet push: the hub's editions and the box's words, on the site
             heads = inv.get("editions") or {}
-            for p in config.RELEASES.glob("iiab-*.manifest"):
+            for p in config.RELEASES.glob("edition-*.manifest"):
                 self.site.tables["Fleet Release"][p.stem] = self.Row(name=p.stem, release=p.stem, kind="Edition", manifest_text=p.read_text(),
                                                                      head_of=" ".join(k for k, v in sorted(heads.items()) if v == p.stem))
             row = self.site.tables["Managed Box"][b.id]
@@ -587,7 +587,7 @@ class Fleet:
         since = editions.edition_target(editions.maybe_edition(prev)) if prev else self.c0
         commit = self._new_commit(rng, roles)
         self.month += 1
-        eid = f"iiab-2027.{self.month:02d}" if self.month <= 12 else f"iiab-2028.{self.month - 12:02d}"
+        eid = f"edition-2027.{self.month:02d}" if self.month <= 12 else f"iiab-2028.{self.month - 12:02d}"
         run, left = edition_lists(editions.changed_roles(since, commit) or [])
         (config.RELEASES / f"{eid}.manifest").write_text(
             f"release={eid}\nkind=edition\nline=current\ncaptured={dt.date.today()}T00:00:00Z\ncut_from=box-101\ncommit={commit}\nbase=8.3\n"

@@ -63,17 +63,17 @@ editions.rehearse(types.SimpleNamespace(id="x", on="box-004", now=True), {{}})
 
 
 def test_a_practice_box_can_take_the_heads_patch_before_its_next_rehearsal(scratch, fake, bench_less, monkeypatch, capsys):
-    """The head (iiab-2026.09) took a security patch; the practice box is on it at the cut (C1), its VM on.
+    """The head (edition-2026.09) took a security patch; the practice box is on it at the cut (C1), its VM on.
     A rehearsal of the next edition is refused until the box runs the patch (C2), and the check's own
     advice (fleet upgrade box-004) must then move it there."""
     _no_sleep(monkeypatch)
     _practice(scratch)
     _vm(fake, monkeypatch, "Running")
-    _edition(scratch, eid="iiab-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
-    _head(scratch, current="iiab-2026.09")
+    _edition(scratch, eid="edition-2026.09", commit=C1, extra=f"published={TODAY} current\nprevious=none\npatch.1={C2} {TODAY} security a fix\n")
+    _head(scratch, current="edition-2026.09")
     _edition(scratch, commit="f" * 40)
     run = fake.hosts["school.example.test"]["run"]
-    run["targets="] = _probe_with(iiab_edition="iiab-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1,
+    run["targets="] = _probe_with(iiab_edition="edition-2026.09", edition_line="current", edition_until="2027-03-31", edition_commit=C1,
                                   iiab_commit=C1)
     run["true"] = (0, "")
     _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")

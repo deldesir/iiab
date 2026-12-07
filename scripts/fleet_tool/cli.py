@@ -147,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = ps.add_parser("deploy", help="install the agent, the public key, the box's day-code secret and the daily lease timer on a reachable box"); c.add_argument("id")
     p = sub.add_parser("edition", help="the distribution's dated editions for the boxes without a bench: cut, rehearse, publish, patch, promote, follow")
     ps = p.add_subparsers(dest="action", required=True, metavar="ACTION")
-    c = ps.add_parser("cut", help="record what a box without a bench runs as the edition of this month"); c.add_argument("id", help="iiab-YYYY.MM, this month")
+    c = ps.add_parser("cut", help="record what a box without a bench runs as the edition of this month"); c.add_argument("id", help="edition-YYYY.MM, this month")
     c.add_argument("--from", dest="from_box", required=True, help="the box to read: a box without a bench the hub reaches")
     c.add_argument("--until", help="the day it stops being patched (default: six months; a long edition is a current one promoted)")
     c.add_argument("--reinstall", nargs="*", metavar="ROLE", help="roles a box installs again when it moves to this edition (default: none)")
@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = ps.add_parser("resume", help="lift the pause a rollback, or fleet edition pause, left on a box without a bench"); c.add_argument("id")
     p = sub.add_parser("upgrade", help="upgrade boxes in canary order, each followed and checked; stops at the first failure")
     p.add_argument("ids", nargs="*"); p.add_argument("--all", action="store_true")
-    p.add_argument("--release", help="a manifest to pin every app to (default: the current release); an edition (iiab-YYYY.MM) for the boxes without a bench")
+    p.add_argument("--release", help="a manifest to pin every app to (default: the current release); an edition (edition-YYYY.MM) for the boxes without a bench")
     p.add_argument("--preflight", action="store_true", help="only the checks bench-upgrade.sh runs before touching anything")
     p.add_argument("--now", action="store_true", help="outside the maintenance window, or a suspended box")
     p.add_argument("--allow-discard", metavar="ERE", help="apps whose local modifications may be discarded")
@@ -234,4 +234,7 @@ def main(argv=None) -> int:
     if a.cmd in MUTATING:
         _HELD.append(acquire_lock())   # held until exit: the nightly check and a console command never interleave their writes
     inv = load_inventory()
+    if a.cmd in MUTATING:                 # under the lock: the hub's editions take their current name once
+        from .editions import migrate_old_edition_names
+        migrate_old_edition_names(inv)
     return COMMANDS[a.cmd](a, inv)

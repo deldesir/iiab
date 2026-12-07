@@ -80,12 +80,20 @@ has_state() { grep -q "^$(role_var "$1")_" "$IIAB_STATE" 2>/dev/null; }
 write_file() { local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
 newest() { ls "$HISTORY" 2>/dev/null | grep -E '^[0-9]{4}$' | sort | tail -1; }
 role_names() { local r; for r in "$@"; do [[ "$r" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1; done; }
+# An edition's current name: a stamp written before the rename says iiab-YYYY.MM, read as edition-YYYY.MM
+edition_name() { local v=$1; [[ "$v" =~ ^iiab-([0-9]{4}\.(0[1-9]|1[0-2]))$ ]] && v="edition-${BASH_REMATCH[1]}"; printf '%s' "$v"; }
 
 case "$MODE" in preflight|upgrade|rollback) ;; *) fail "MODE must be preflight, upgrade or rollback (got $MODE)" ;; esac
 echo "== $(date -Is) edition-run $MODE${MANIFEST:+ $MANIFEST}"
 if [ "$MODE" != preflight ]; then
   exec 9>"$LOCK" || fail "the lock $LOCK cannot be opened"
   flock -n 9 || fail "another upgrade or rollback is running on this box. Nothing was touched"
+  # the stamp and the moves behind it take the editions' current name once (iiab-YYYY.MM -> edition-YYYY.MM)
+  for f in "$STAMP" "$HISTORY"/*; do
+    [ -f "$f" ] && grep -qE '^EDITION=iiab-[0-9]{4}\.(0[1-9]|1[0-2])$' "$f" || continue
+    sed -E 's/^EDITION=iiab-([0-9]{4}\.(0[1-9]|1[0-2]))$/EDITION=edition-\1/' "$f" > "$f.new" && mv -f "$f.new" "$f" \
+      || fail "$f could not take the editions' current name (free room on $(dirname "$f")): nothing else changed"
+  done
 fi
 
 EDITION="" LINE="" UNTIL="" TARGET="" NAMED_RUN=() NAMED_REINSTALL=()
@@ -99,11 +107,11 @@ else
   MANIFEST=$OWN                                 # read from here on: a manifest put in place by a later run is not this run's
   [ "$(mval kind)" = edition ] || fail "$MANIFEST is not an edition's manifest (no kind=edition)"
   EDITION=$(mval release); LINE=$(mval line); UNTIL=$(mval until); TARGET=$(target_of "$MANIFEST")
-  [[ "$EDITION" =~ ^iiab-[0-9]{4}\.(0[1-9]|1[0-2])$ ]] || fail "edition name '$EDITION' is not iiab-YYYY.MM"
+  [[ "$EDITION" =~ ^edition-[0-9]{4}\.(0[1-9]|1[0-2])$ ]] || fail "edition name '$EDITION' is not edition-YYYY.MM"
   [[ "$LINE" =~ ^(current|long)$ ]] || fail "the manifest's line is neither current nor long"
   [[ "$UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "the manifest names no end of patching (until=YYYY-MM-DD) for $EDITION"
   [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || fail "the manifest names no full commit for $EDITION"
-  FROM_EDITION=$(sval EDITION "$STAMP")
+  FROM_EDITION=$(edition_name "$(sval EDITION "$STAMP")")
   if grep -q '^from=' "$MANIFEST"; then          # a copy the hub made for this box: the lists cover its whole path
     WANT_FROM=$(mval from); LISTS=""
     [ "$WANT_FROM" = "${FROM_EDITION:-none}" ] || [ "$FROM_EDITION" = "$EDITION" ] \
@@ -338,7 +346,7 @@ fi
 
 # ---------------------------------------------------------------- preflight (and the upgrade's first half)
 git fetch -q origin "+refs/heads/master:refs/remotes/origin/master" "+refs/heads/edition/*:refs/remotes/origin/edition/*" \
-  "+refs/tags/iiab-*:refs/tags/iiab-*" 2>&1 | tail -3
+  "+refs/tags/edition-*:refs/tags/edition-*" 2>&1 | tail -3
 git cat-file -e "$TARGET^{commit}" 2>/dev/null || fail "$EDITION's commit ${TARGET:0:10} is not on the fork (or the fork could not be reached): nothing was touched"
 ROLES=() AGAIN=""
 if [ "$HEAD_NOW" = "$TARGET" ]; then
@@ -437,7 +445,7 @@ if [ "$MODE" = preflight ]; then
 fi
 
 # ---------------------------------------------------------------- upgrade
-FROM_EDITION=$(sval EDITION "$STAMP")
+FROM_EDITION=$(edition_name "$(sval EDITION "$STAMP")")
 if [ "$HEAD_NOW" = "$TARGET" ] && [ "$FROM_EDITION" = "$EDITION" ] && [ "$(sval COMMIT "$STAMP")" = "$TARGET" ]; then
   # the same edition at the same commit: only its line and its end of patching can have moved (a
   # promotion to the long line); the moves behind it are kept

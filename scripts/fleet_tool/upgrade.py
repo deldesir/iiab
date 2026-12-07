@@ -89,7 +89,7 @@ def cmd_upgrade(a, inv):
     if len(boxes) == 1 and named_edition and is_frappe(boxes[0]):
         sys.exit(f"fleet: {a.release} is an edition of the distribution: a box with a bench takes a bench release")
     if len(boxes) == 1 and a.release and not named_edition and not is_frappe(boxes[0]):
-        sys.exit("fleet: a bench release is not an edition: name an edition (iiab-YYYY.MM), or none and the box takes its line's")
+        sys.exit("fleet: a bench release is not an edition: name an edition (edition-YYYY.MM), or none and the box takes its line's")
     rid = None if named_edition else (a.release or inv.get("current_release") or None)
     if rid:
         read_manifest(rid)
