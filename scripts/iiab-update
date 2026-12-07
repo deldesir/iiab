@@ -58,7 +58,7 @@
     fi
 
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
-        if [[ $1 == "-f" || $1 == "--fast" ]]; then
+        if [[ ( $1 == "-f" || $1 == "--fast" ) && -x /usr/local/calibre-web-py3/venv/bin/pip ]]; then    # Older installs, with the venv not yet in venv/, take the ./runrole path below, which moves it there
             echo -e "\e[4mChecking if an older version of 'library' (formerly 'xklb') exists...\e[0m"
             if pipx list | grep -q 'xklb'; then
                 echo -e "\e[4mOlder version 'xklb' detected. Now running: pipx uninstall xklb\e[0m"
@@ -77,7 +77,7 @@
             # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
             # https://pypi.org/project/yt-dlp/#history
             cd /usr/local/calibre-web-py3
-            if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then    # Permit venv detritus, e.g. untracked files like these 5: bin/ include/ lib/ lib64 pyvenv.cfg
+            if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then    # Permit detritus, e.g. untracked files
                 echo -e "\n\e[41;1mIn /usr/local/calibre-web-py3, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
                 exit 1
             fi
@@ -85,8 +85,8 @@
             systemctl stop calibre-web
             echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
             git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
-            echo -e "\n\e[4mNow running: bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
-            bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
+            echo -e "\n\e[4mNow running: venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
+            venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
             echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
             systemctl restart calibre-web
         else
