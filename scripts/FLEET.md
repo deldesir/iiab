@@ -660,10 +660,17 @@ newest patch before its next rehearsal, which starts from there; the check after
 expired lease aside, as the rehearsal does; named while its VM is off, it is skipped with a line and
 the boxes after it are moved; it is listed with the boxes waiting. A suspended one stops the editions'
 rollout there, as a box with a move under way does. `fleet onboard --vm` refuses a
-record that is not a box of our own without a bench before writing anything. It carries every
+record that is not a box of our own the hub reaches before writing anything. It carries every
 role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
 named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
 is on (`multipass start NAME`, then `fleet deploy-agent`, `fleet runrole`).
+
+A practice box can also carry a bench (`fleet onboard … --owner self --vm NAME`, the platform left at
+frappe): a box of our own in a VM where the shop's side of a change is tried before any shop takes it,
+the agent installed through its role for one. No rehearsal runs on it. What is said above of a practice
+box's check, monitors, backup, reboots and leases holds for it too, and a rollout over every box skips
+it: named, `fleet upgrade` moves it while it is on. No rehearsal renews its lease, so
+`fleet lease renew ID` does, by name, while it is on.
 
 `fleet edition rehearse` is the compatibility rule proved rather than asserted: on a box of the
 fleet's own (`owner: self`) at the head of the line rehearsed for as its boxes run it, its newest

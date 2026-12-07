@@ -102,6 +102,10 @@ def cmd_upgrade(a, inv):
     frozen_boxes, editions_stopped, failed, waiting, past = [], "", False, [], []
     for b in boxes:
         eid = ""
+        if is_frappe(b) and b.get("vm") and (a.all or not a.ids):
+            print(f"== {b['id']}: skipped (a practice box with a bench: fleet upgrade {b['id']} by name while it is on);"
+                  " the rollout goes on without it")
+            continue
         if not is_frappe(b):
             if a.release and not named_edition:
                 print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")

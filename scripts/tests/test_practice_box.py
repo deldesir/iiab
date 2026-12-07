@@ -16,7 +16,7 @@ from test_fleet_tool import _script_bench_run, lease_key  # noqa: F401  (fixture
 def test_onboard_with_vm_and_the_default_owner_does_not_leave_an_unloadable_inventory(scratch, fake, bench_less):
     fake.hosts["vm.example.test"] = {"run": {}, "http": {}}
     with pytest.raises(SystemExit):
-        # --owner defaults to customer and --platform to frappe: an easy slip
+        # --owner defaults to customer: an easy slip
         cli.main(["onboard", "--host", "vm.example.test", "--business", "Practice", "--alias", "practice", "--vm", "practice"])
     config.load_inventory()          # every later fleet command (the nightly check included) starts here
 

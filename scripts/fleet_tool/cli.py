@@ -214,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", help="the box's preset (default: retail for a box with a bench, none without)"); p.add_argument("--plan"); p.add_argument("--connectivity", choices=["public", "tailnet", "offline"])
     p.add_argument("--services", help="catalog service ids, comma-separated"); p.add_argument("--billing"); p.add_argument("--technical"); p.add_argument("--timezone"); p.add_argument("--window")
     p.add_argument("--rank", type=int, help="canary rank (default: last)"); p.add_argument("--id", help="box-NNN (default: the next free number)")
-    p.add_argument("--vm", help="a practice box kept as this multipass VM, stopped between rehearsals (owner self, platform iiab)")
+    p.add_argument("--vm", help="a practice box kept as this multipass VM, stopped between rehearsals (owner self; with or without a bench)")
     p.add_argument("--vm-host", help="the machine that VM runs on, as the hub reaches it over ssh ([user@]host; default: the hub)")
     p = sub.add_parser("rename", help="rename a box everywhere: inventory, history, vars copy, fleet site, monitors")
     p.add_argument("id"); p.add_argument("new_id", nargs="?"); p.add_argument("--alias")

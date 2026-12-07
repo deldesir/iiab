@@ -144,8 +144,8 @@ def load_inventory() -> dict:
             from .vm import valid
             if (why := valid(b["vm"])):
                 sys.exit(f"fleet: {b['id']}: {why}")
-            if b["platform"] == "frappe" or b.get("owner") != "self" or b["mode"] == "push":
-                sys.exit(f"fleet: {b['id']}: only a box of our own without a bench, reached by the hub, is kept in a VM (vm:)")
+            if b.get("owner") != "self" or b["mode"] == "push":   # with a bench or without one
+                sys.exit(f"fleet: {b['id']}: only a box of our own, reached by the hub, is kept in a VM (vm:)")
     return inv
 
 

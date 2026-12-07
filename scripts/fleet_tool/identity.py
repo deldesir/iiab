@@ -45,8 +45,10 @@ def cmd_onboard(a, inv):
         why = valid({"name": a.vm, "host": a.vm_host} if getattr(a, "vm_host", None) else a.vm)
         if why:
             sys.exit(f"fleet: {why}")
-        if a.owner != "self" or getattr(a, "platform", "frappe") != "iiab" or a.connectivity == "offline":
-            sys.exit("fleet: a practice box (--vm) is a box of our own without a bench, reached by the hub: --owner self --platform iiab")
+        # a practice box is a box of our own the hub reaches, with a bench (where a shop's side is rehearsed)
+        # or without one (where an edition is)
+        if a.owner != "self" or a.connectivity == "offline":
+            sys.exit("fleet: a practice box (--vm) is a box of our own, reached by the hub: --owner self")
     if not ALIAS_RE.match(a.alias):
         sys.exit("fleet: alias must be a short lowercase slug (letters, digits, dashes), e.g. corner-shop")
     if a.id and not ID_RE.match(a.id):
