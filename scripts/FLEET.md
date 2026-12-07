@@ -631,15 +631,14 @@ the distribution on it does, given the OpenSSH server with the hub's key, multip
 on the tailnet (multipass hides it behind the host's NAT otherwise). The hub runs the same multipass
 commands there, each bounded in time. `rehearse` starts the VM when it is off, waits up to three
 minutes for the box to answer over ssh and up to two more for it to stop reading CRIT while it boots,
-renews its lease when the fleet renews leases by itself, and stops the VM again when it ends,
-rehearsal passed, failed, refused, interrupted or terminated (a hang-up that `nohup` ignores stays
-ignored); it leaves the VM running when an edition run may still be going on the box (a start whose
-answer was lost counts as one), when the box is not back where the rehearsal found it, when an
-upgrade failed and the box then reads a move stopped half way (or cannot be read), or when the
-rehearsal stopped with the box on the new edition, and says so; the VM is stopped first and said
-after, so a terminal that hung up does not keep it on, and once a terminate or a hang-up has ended the
-rehearsal the next one is ignored until the cleanup is done (a dropped session sends two). A pause
-the rehearsal's own way back wrote is lifted by the cleanup when the rehearsal stops before lifting it. A box that stops answering during the
+renews its lease when the fleet renews leases by itself. When it ends, one rule decides the VM: it is
+stopped when the rehearsal had not yet begun to move the box (still starting it, or its preflight), or
+ran to its end with no edition run still going there and nothing to hold it on (a move stopped half
+way, a box not back where it began); otherwise it is left on, the hub records why, and the check warns
+while it runs, so whoever looks next finds the box reachable and the check says what it needs. The VM
+is stopped first and said after, so a terminal that hung up does not keep it on, and once a terminate
+or a hang-up has ended the rehearsal the next one is ignored until the cleanup is done (a dropped
+session sends two; a hang-up `nohup` ignores stays ignored). A box that stops answering during the
 rehearsal fails it, whatever its VM reads. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
 host that cannot be asked, is refused with the advice to start the VM there first. A practice box holds
 a rehearsal's data, so no backup is owed (the check says so instead of judging a backup's age), and an

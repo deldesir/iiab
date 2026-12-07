@@ -112,10 +112,18 @@ def collect_pull(box: dict, catalog: dict) -> dict:
         raw["unreachable"] = True
         raw["unreachable_why"] = ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:160]
         if box.get("vm"):
-            from .vm import vm_state
+            from .vm import OFF_STATES, vm_state
             raw["vm_state"] = vm_state(box)
+            if raw["vm_state"] in OFF_STATES:     # stopped since: the record of why it was left on has served
+                from .editions import left_on_mark
+                left_on_mark(box).unlink(missing_ok=True)
         return raw
     raw.update(parse_probe(out, units))
+    if box.get("vm"):                             # a rehearsal that did not finish left it on: said while it runs
+        from .editions import left_on_mark
+        mark = left_on_mark(box)
+        if mark.exists():
+            raw["practice_left_on"] = mark.read_text().strip()[:300]
     if is_frappe(box):
         raw["heads"] = heads_of(box)
         if not raw["heads"]:
@@ -190,6 +198,10 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     elif raw.get("unreachable"):
         f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh")
           + (f" (its VM {vm_of(box)} {where(box)} is {raw.get('vm_state') or 'in a state the hub cannot read'})" if box.get("vm") else ""))
+    if raw.get("practice_left_on"):
+        from .vm import vm_of, where
+        f("WARN", "practice", f"left on by a rehearsal that did not finish ({raw['practice_left_on']}): look at it, then"
+                              f" multipass stop {vm_of(box)} {where(box)}")
     if raw.get("bench_unreadable"):
         f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
     if box["mode"] == "push" and raw.get("checked_at") and not raw.get("platform") and not is_frappe(box):
