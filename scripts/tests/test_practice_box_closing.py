@@ -138,3 +138,76 @@ def test_onboarding_a_box_without_a_bench_names_no_services(scratch, fake):
     assert written["lib-two"].get("services") == [] and "services" not in written["shop-three"]
     loaded = {b["alias"]: b for b in config.load_inventory()["boxes"]}
     assert loaded["lib-two"]["services"] == [] and loaded["shop-three"]["services"] == ["erp", "pos"]
+
+
+# what the read of the rehearsal's own pause gives on a box with no pause file (the read tests the file first)
+NO_HOLD = (0, "")
+
+
+def test_a_failed_preflight_with_no_pause_file_stops_the_vm(scratch, fake, bench_less, monkeypatch, capsys):
+    """A preflight that fails writes no pause file: nothing holds the VM on, and it is stopped."""
+    seen, now, run = _setup(scratch, fake, monkeypatch, "Stopped")
+    run[HOLD_READ] = NO_HOLD
+    _runs(monkeypatch, run, {1: ("failed", None, None)})
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
+    out = capsys.readouterr().out
+    assert _stops(seen) and now["state"] == "Stopped", out
+    assert not editions.left_on_mark(_box()[1]).exists(), out
+
+
+def test_a_failed_preflight_on_a_vm_found_on_writes_no_left_on_record(scratch, fake, bench_less, monkeypatch, capsys):
+    seen, now, run = _setup(scratch, fake, monkeypatch, "Running")
+    run[HOLD_READ] = NO_HOLD
+    _runs(monkeypatch, run, {1: ("failed", None, None)})
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
+    out = capsys.readouterr().out
+    mark = editions.left_on_mark(_box()[1])
+    assert not mark.exists(), f"record: {mark.read_text()!r}\n{out}"
+
+
+def test_an_upgrade_refused_before_it_touched_anything_and_reading_well_stops_the_vm(scratch, fake, bench_less, monkeypatch, capsys):
+    """An upgrade refused before it touched anything leaves no pause and a box that reads well: the VM is stopped."""
+    seen, now, run = _setup(scratch, fake, monkeypatch, "Stopped")
+    run[HOLD_READ] = NO_HOLD
+    _runs(monkeypatch, run, {2: ("failed", _probe_with(iiab_commit="0" * 40), None)})
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 1
+    out = capsys.readouterr().out
+    assert _stops(seen) and now["state"] == "Stopped", out
+
+
+def test_a_stale_suspended_practice_box_does_not_rename_where_the_rollout_stopped(scratch, fake, bench_less, monkeypatch, capsys):
+    """A rollout already stopped at another box is not said to stop at a practice box read suspended before."""
+    from fleet_tool import config
+    seen, now, run = _setup(scratch, fake, monkeypatch, "Suspended")
+    _second_box(scratch, fake, rank=3)
+    _edition(scratch, published=True)
+    _head(scratch, current=THIS)
+    run["targets="] = (255, "ssh: connect to host school.example.test port 22: No route to host")
+    from fleet_tool import checks, state
+    inv = config.load_inventory()
+    b4 = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    state.write_check(checks.check_box(b4, inv, config.load_catalog()))          # a nightly check: unreachable, VM suspended
+    assert state.latest_check("box-004")["vm_state"] == "Suspended"
+    monkeypatch.setattr(editions, "run_edition", lambda *a, **k: "failed")      # box-005's move fails
+    monkeypatch.setattr(editions, "plan_move", lambda b, inv, eid: (scratch / "releases" / f"{eid}.manifest", ""))
+    rc = cli.main(["upgrade", "box-005", "box-004", "--now"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "the editions' rollout stopped at box-005" in out.splitlines()[-1], out
+
+
+
+def test_the_read_of_its_own_pause_tells_no_file_from_a_failed_read(scratch, fake, bench_less, monkeypatch, tmp_path):
+    import subprocess
+    seen, now, run = _setup(scratch, fake, monkeypatch)
+    ok = _probe_with(iiab_commit="0" * 40)
+    _runs(monkeypatch, run, {2: ("ok", _crit(), None), 3: ("ok", ok, None)})
+    cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+    cmd = next(c[2] for c in fake.calls if c[0] == "run_on" and "if [ -e /etc/iiab/fleet-edition.hold ]" in c[2])   # the read after the step back
+    hold = tmp_path / "fleet-edition.hold"
+    real = cmd.replace("/etc/iiab/fleet-edition.hold", str(hold))
+    r = subprocess.run(["bash", "-c", real], capture_output=True, text=True)
+    assert (r.returncode, r.stdout) == (0, ""), r                                            # no file: no pause, and read well
+    hold.write_text("ID=0123456789ab\nWHY=a way back\n")
+    r = subprocess.run(["bash", "-c", real], capture_output=True, text=True)
+    assert (r.returncode, r.stdout.strip()) == (0, "0123456789ab"), r

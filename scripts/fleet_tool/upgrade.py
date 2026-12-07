@@ -117,15 +117,6 @@ def cmd_upgrade(a, inv):
             if b["mode"] != "push" and not editions_stopped and (eid or last.get("iiab_edition")):
                 write_check(check_box(b, inv, catalog))   # its move is planned from a reading taken now: a box rolled back, resumed
                 last = latest_check(b["id"]) or {}        # or cut short on site since its last check is moved as it stands
-            if b.get("vm") and last.get("unreachable") and last.get("vm_state") == "Stopped":
-                print(f"== {b['id']}: not moved (a practice box, its VM off: start it, then fleet upgrade {b['id']}); the rollout goes on without it")
-                waiting.append(b["id"])
-                continue
-            if b.get("vm") and last.get("unreachable") and last.get("vm_state") == "Suspended":
-                print(f"== {b['id']}: its VM is suspended, a run inside it frozen, not ended (multipass start, then fleet check {b['id']})"
-                      " — the editions' rollout stops here; the shops' goes on")
-                editions_stopped, failed = b["id"], True
-                continue
             if not eid:                               # its line has nothing published yet: its own edition's newest patch still reaches it (D-009)
                 eid = own_patch(b, last, "") or ""
             trouble = (f"paused (pause {pause_named(b, last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
@@ -139,6 +130,16 @@ def cmd_upgrade(a, inv):
                 else:
                     print(f"== {b['id']}: offline box: its agent follows its line's head by itself, and the stop at {editions_stopped} does not hold it"
                           f" (as an offline shop takes the shops' release); fleet edition pause {b['id']} keeps it back")
+                continue
+            # a practice box, read now (once the rollout has stopped, it is skipped as any box above)
+            if b.get("vm") and last.get("unreachable") and last.get("vm_state") == "Stopped":
+                print(f"== {b['id']}: not moved (a practice box, its VM off: start it, then fleet upgrade {b['id']}); the rollout goes on without it")
+                waiting.append(b["id"])
+                continue
+            if b.get("vm") and last.get("unreachable") and last.get("vm_state") == "Suspended":
+                print(f"== {b['id']}: its VM is suspended, a run inside it frozen, not ended (multipass start, then fleet check {b['id']})"
+                      " — the editions' rollout stops here; the shops' goes on")
+                editions_stopped, failed = b["id"], True
                 continue
             if trouble:                               # those after it in canary order wait, as after a failed move (one with nothing to take too)
                 print(f"== {b['id']}: {trouble} — the editions' rollout stops here; the shops' goes on")

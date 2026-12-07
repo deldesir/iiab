@@ -1046,7 +1046,9 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
             if power is not None and box.get("vm"):   # read well after the step back: what held it on is mended
                 power["keep_on"] = f"after the step back it reads {'; '.join(_blocking(box, rb))}" if _blocking(box, rb) else ""
     if why and back:                              # the pause its own moves wrote is lifted: a rehearsal holds no customer's patch back
-        rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+        # no pause file is no pause (rc 0); only a read that did not happen (ssh, a timeout) is a reason to keep the VM on
+        rc, own = run_on(box, "if [ -e /etc/iiab/fleet-edition.hold ]; then"
+                              " sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null; fi")
         if rc != 0 and power is not None and box.get("vm"):   # not read: its own pause may stand, for a person to look at
             power["keep_on"] = _and(power.get("keep_on"), f"the rehearsal's own pause could not be read (rc={rc})")
         own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""
