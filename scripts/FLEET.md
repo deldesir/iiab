@@ -397,7 +397,8 @@ blueprint's pilot, not yet an offer; it joins the VPN at install and is managed 
 
 ### A box that carries the distribution without a bench
 
-`fleet onboard … --platform iiab --services library,courses`, and the record carries it from then
+`fleet onboard … --platform iiab --services library,courses` (without `--services` it carries none, the
+inventory's defaults naming a bench's), and the record carries it from then
 on (`fleet list`, `fleet status`, the push payload, the Managed Box, every check). Its monitors are
 its home page and one per service it carries, from the catalog; a record that declares no services
 is watched at its home page alone. What serves such a box the day it joins: the
@@ -634,11 +635,12 @@ minutes for the box to answer over ssh and up to two more for it to stop reading
 renews its lease when the fleet renews leases by itself. When it ends, one rule decides the VM: it is
 stopped when the rehearsal had not yet begun to move the box (still starting it, or its preflight), or
 ran to its end with no edition run still going there and nothing to hold it on (a move stopped half
-way, a box not back where it began or reading CRIT after the step back, its own pause not lifted);
+way, a box not back where it began, a box read CRIT or not answering after any of its steps unless a
+step back then reads it well, its own pause not lifted or not read);
 otherwise it is left on, the hub records why (before anything else in the cleanup), and the check warns
 while it runs, so whoever looks next finds the box reachable and the check says what it needs; the
 record goes when the VM is stopped. A VM found on when the rehearsal began is never stopped by it, and
-an unfinished end is recorded all the same. A suspended VM is not off: a run inside it is frozen, so
+an unfinished end is recorded all the same, while a clean end clears an older record. A suspended VM is not off: a run inside it is frozen, so
 the check warns, and a rehearsal refuses it, as it refuses a box that reports a move under way (and
 leaves that VM on). The VM
 is stopped first and said after, so a terminal that hung up does not keep it on, and once a terminate
@@ -656,7 +658,8 @@ it is off; the seed prunes the rest), `fleet reboot --all` passes over it, and a
 skips it. Named (by its id, alias or host), `fleet upgrade` moves it while it is on, onto its line's
 newest patch before its next rehearsal, which starts from there; the check after that move sets an
 expired lease aside, as the rehearsal does; named while its VM is off, it is skipped with a line and
-the boxes after it are moved. `fleet onboard --vm` refuses a
+the boxes after it are moved; it is listed with the boxes waiting. A suspended one stops the editions'
+rollout there, as a box with a move under way does. `fleet onboard --vm` refuses a
 record that is not a box of our own without a bench before writing anything. It carries every
 role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
 named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
