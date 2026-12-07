@@ -101,6 +101,10 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "edition": cmd_edition}
 
 
+BY_ROLE_HELP = ("move the box onto the agent's IIAB role: its checkout brought to master first (a box on an edition "
+                "stays where it stands), then the role run; refused, with nothing written, when the checkout still lacks it")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="fleet", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -145,6 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = ps.add_parser("daycode", help="the emergency code of a box for one day, to read over the phone (on the box: fleet-agent lease --unlock CODE)"); c.add_argument("id")
     c.add_argument("--date", help="the day the code is for (default: today in the box's time zone)")
     c = ps.add_parser("deploy", help="install the agent, the public key, the box's day-code secret and the daily lease timer on a reachable box"); c.add_argument("id")
+    c.add_argument("--by-role", action="store_true", help=BY_ROLE_HELP)
     p = sub.add_parser("edition", help="the distribution's dated editions for the boxes without a bench: cut, rehearse, publish, patch, promote, follow")
     ps = p.add_subparsers(dest="action", required=True, metavar="ACTION")
     c = ps.add_parser("cut", help="record what a box without a bench runs as the edition of this month"); c.add_argument("id", help="edition-YYYY.MM, this month")
@@ -188,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("push", help="mirror inventory, catalog, checks and releases into the fleet site")
     p = sub.add_parser("agent-token", help="the fleet-agent configuration stanza for an offline box"); p.add_argument("id")
     p = sub.add_parser("deploy-agent", help="install fleet-agent and its units on a box over ssh"); p.add_argument("id")
+    p.add_argument("--by-role", action="store_true", help=BY_ROLE_HELP)
     p = sub.add_parser("runrole", help="run an IIAB role on a box through its own runrole, following the log")
     p.add_argument("id"); p.add_argument("role"); p.add_argument("--tags")
     p.add_argument("--vars", help="a JSON or YAML file of variables for this run (a mapping of plain names; kept with the run's record)")

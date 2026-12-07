@@ -387,8 +387,8 @@ def cmd_lease(a, inv):
             sys.exit(f"fleet: offline box: install the agent on site (fleet deploy-agent over the LAN), carry {codes_dir() / (box['id'] + '.code')} to {BOX_CODE} (0600), and hand the lease over")
         if not pub_path().exists():
             sys.exit("fleet: no key yet: fleet lease keygen")
-        from .deploy import install_by_role, role_on_box
-        has_role, _lease, reports = role_on_box(box)
+        from .deploy import install_by_role, role_for
+        has_role, _lease, reports = role_for(box, getattr(a, "by_role", False))
         if has_role:                              # the IIAB way: the box's role installs what this command sets
             if not (box.get("local") and str(pub_path()) == BOX_PUB):
                 scp_to(box, pub_path(), BOX_PUB, "0644")

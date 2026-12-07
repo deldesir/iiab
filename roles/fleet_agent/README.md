@@ -46,5 +46,11 @@ The hub runs it: `fleet deploy-agent <box>` and `fleet lease deploy <box>` write
 secrets, then run `./runrole fleet_agent` on the box. On a box whose checkout does not carry this role
 yet, both commands copy the agent as they did before.
 
+A box moves onto the role with `--by-role` on either command, one box at a time: its checkout is first
+brought to the published master, fast-forward only, as before any `fleet runrole` (a box on an
+edition stays where it stands and takes the role with its next edition), and a checkout that still
+lacks the role is refused before anything is written. Without `--by-role` the checkout is left as it
+is, so a lease deploy for another reason never moves a box onto the role.
+
 The role refuses to run while a move between editions stands half done (`/etc/iiab/fleet-edition.moving`):
 the box's scripts are never replaced under a running move.
