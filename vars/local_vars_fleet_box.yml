@@ -134,6 +134,10 @@ wuzapi_install: False
 wuzapi_enabled: False
 ai_gateway_install: False
 ai_gateway_enabled: False
+
+# The fleet's agent: its scripts come with IIAB's install; nothing runs until the hub has spoken to the box
+fleet_agent_install: True
+fleet_agent_enabled: True
 rivebot_install: False
 rivebot_enabled: False
 siyuan_install: False

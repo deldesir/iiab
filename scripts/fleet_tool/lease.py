@@ -387,6 +387,22 @@ def cmd_lease(a, inv):
             sys.exit(f"fleet: offline box: install the agent on site (fleet deploy-agent over the LAN), carry {codes_dir() / (box['id'] + '.code')} to {BOX_CODE} (0600), and hand the lease over")
         if not pub_path().exists():
             sys.exit("fleet: no key yet: fleet lease keygen")
+        from .deploy import install_by_role, role_on_box
+        has_role, _lease, reports = role_on_box(box)
+        if has_role:                              # the IIAB way: the box's role installs what this command sets
+            if not (box.get("local") and str(pub_path()) == BOX_PUB):
+                scp_to(box, pub_path(), BOX_PUB, "0644")
+            code_secret(box["id"])
+            scp_to(box, codes_dir() / f"{box['id']}.code", BOX_CODE, "0600")
+            rc, out = install_by_role(box, reports, True)
+            if rc == 0:
+                rc, said = run_on(box, "/usr/local/sbin/fleet-agent lease", timeout=120)
+                out += "\n" + said
+            log_action(f"lease deploy {box['id']} by=role rc={rc}")
+            print(out.strip()[-400:])
+            if rc == 0:
+                print(f"Check: fleet lease status; the box re-reads its lease daily (fleet-lease.timer). Next: fleet lease issue {box['id']}")
+            return 0 if rc == 0 else 1
         units = config.SCRIPTS / "fleet-units"
         scp_to(box, config.SCRIPTS / "fleet-agent", "/usr/local/sbin/fleet-agent")
         scp_to(box, config.SCRIPTS / "fleet-probe", "/usr/local/sbin/fleet-probe")

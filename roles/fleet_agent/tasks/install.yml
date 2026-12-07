@@ -1,0 +1,15 @@
+- name: Create /var/lib/fleet, the agent's state (its last report, its lease reading, its backups' marks)
+  ansible.builtin.file:
+    path: /var/lib/fleet
+    state: directory
+    mode: "0755"
+
+# The scripts, units, configuration and timers are put in place by enable-or-disable.yml, on every
+# run: the agent comes with the box's checkout, so a run after the checkout moved brings it along.
+
+- name: Add 'fleet_agent_installed' variable values to {{ iiab_state_file }}
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: '^fleet_agent_installed'
+    line: 'fleet_agent_installed: True'
+    state: present

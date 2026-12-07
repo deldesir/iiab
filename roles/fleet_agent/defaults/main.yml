@@ -1,0 +1,27 @@
+# fleet_agent: the fleet's agent on a box: its report to the hub, its nightly upgrade, its lease and,
+# on a box without a bench, its nightly backup.  See roles/fleet_agent/README.md
+
+# fleet_agent_install: False
+# fleet_agent_enabled: False
+
+# All above are set in: vars/default_vars.yml
+# The hub (fleet deploy-agent, fleet lease deploy) writes a marked block with the variables below into
+# /etc/iiab/local_vars.yml, and the box's secrets into fleet_agent_secret_file. Change them there.
+
+fleet_agent_settings: {}      # the plain half of the agent's configuration, KEY: value, as the hub writes it
+# What the box runs, each as its own command set it up, so a move to this role changes neither:
+fleet_agent_report: False     # its report to the hub and its nightly upgrade (fleet deploy-agent sets it)
+fleet_agent_lease: False      # its lease's daily reading (fleet lease deploy sets it)
+# A box without a bench also takes its nightly backup when either is set.
+
+# A box installed from a fleet profile before the hub has written its block: a box with ERPNext carries a bench
+fleet_agent_platform: "{{ fleet_agent_settings.PLATFORM | default('frappe' if erpnext_install | default(False) else 'iiab') }}"
+
+fleet_agent_scripts: "{{ iiab_dir }}/scripts"                    # the box's own checkout: the agent comes with its commit
+fleet_agent_conf_file: /etc/iiab/fleet-agent.conf
+fleet_agent_secret_file: /etc/iiab/fleet-agent.secret           # written by the hub (0600), read here, never a variable
+fleet_agent_lease_code: /etc/iiab/fleet-lease.code              # the lease's day-code secret, written by the hub (0600)
+
+# The configuration's lines in the order the hub's own text has them (scripts/fleet_tool/deploy.py)
+fleet_agent_conf_keys: [FLEET_BOX_ID, FLEET_HUB_URL, FLEET_AGENT_TOKEN, KUMA_PUSH_URL, PLATFORM, SITE, BENCH, UNITS, DATA, DBS,
+                        MAINTENANCE_WINDOW, TIMEZONE, FREEZE_WINDOWS, EDITION_BY_AGENT]

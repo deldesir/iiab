@@ -1,0 +1,4 @@
+# fleet-agent configuration for {{ fleet_agent_settings.FLEET_BOX_ID }} (0600). Reports go to the fleet site on the hub.
+{% for key in fleet_agent_conf_keys %}
+{{ key }}={{ fleet_agent_secrets[key] if key in fleet_agent_secrets else fleet_agent_settings[key] | default('') }}
+{% endfor %}

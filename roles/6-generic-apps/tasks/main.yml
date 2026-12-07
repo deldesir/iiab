@@ -114,6 +114,11 @@
     name: erpnext
   when: erpnext_install and not is_proot
 
+- name: FLEET AGENT
+  include_role:
+    name: fleet_agent
+  when: fleet_agent_install and not is_proot
+
 - name: ORGANIZED
   include_role:
     name: organized
