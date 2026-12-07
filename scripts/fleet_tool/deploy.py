@@ -119,6 +119,27 @@ def role_on_box(box: dict) -> tuple[bool, bool, bool]:
     return "FLEET-AGENT-ROLE" in out, "FLEET-AGENT-LEASE" in out, "FLEET-AGENT-REPORT" in out
 
 
+def role_for(box: dict, by_role: bool) -> tuple[bool, bool, bool]:
+    """role_on_box, for a command. With --by-role (a box moved onto the role, one at a time) the box's
+    checkout is first brought to the published master as before any role run (a box on an edition
+    stays where it stands), and a checkout that still carries no role is refused before anything is
+    written. Without it the checkout is left as it is, and a box whose checkout lacks the role gets
+    the agent copied as before."""
+    if by_role:
+        from .transport import refresh_checkout
+        from .upgrade import refuse_while_moving
+        refuse_while_moving(box)
+        ok, note = refresh_checkout(box)
+        if not ok:
+            sys.exit(f"fleet: {note}")
+        print(f"== {box['id']}: {note}")
+    found = role_on_box(box)
+    if by_role and not found[0]:
+        later = "" if is_frappe(box) else " (a box on an edition takes it with its next edition)"
+        sys.exit(f"fleet: {label(box)}: its checkout carries no roles/fleet_agent{later}; nothing was written")
+    return found
+
+
 def install_by_role(box: dict, report: bool, lease: bool) -> tuple[int, str]:
     """Write the box's secrets and its block, then run roles/fleet_agent on it."""
     sec, blk = STATE / f"agent-{box['id']}.secret", STATE / f"agent-{box['id']}.block"
@@ -147,7 +168,7 @@ def cmd_agent_token(a, inv):
 
 def cmd_deploy_agent(a, inv):
     box = select_boxes(inv, [a.id], False)[0]
-    has_role, has_lease, _reports = role_on_box(box)
+    has_role, has_lease, _reports = role_for(box, getattr(a, "by_role", False))
     if has_role:                                  # the IIAB way: the box's role installs what this command sets
         rc, out = install_by_role(box, True, has_lease)
         if rc == 0:

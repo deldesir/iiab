@@ -184,3 +184,64 @@ def test_the_role_is_wired_into_iiab_off_by_default_and_on_in_the_fleet_profiles
     for p in sorted((REPO / "vars").glob("local_vars_fleet_box*.yml")):
         v = yaml.safe_load(p.read_text())
         assert v["fleet_agent_install"] is True and v["fleet_agent_enabled"] is True, p.name
+
+
+REFRESH = "git fetch -q origin master"                  # in the command that brings a box's checkout to master
+
+
+def _ran(fake, box_id):
+    return [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == box_id]
+
+
+def test_by_role_brings_the_checkout_to_master_before_it_looks_for_the_role(scratch, fake, monkeypatch):
+    _conf(scratch, monkeypatch)
+    _role_answers(fake, "shop.example.test")
+    fake.hosts["shop.example.test"]["run"][REFRESH] = (0, "IIAB-OK 73a75f9")
+    assert cli.main(["deploy-agent", "box-002", "--by-role"]) == 0
+    ran = _ran(fake, "box-002")
+    refreshed = next(i for i, r in enumerate(ran) if REFRESH in r)
+    looked = next(i for i, r in enumerate(ran) if "roles/fleet_agent/tasks" in r)
+    assert refreshed < looked and any("runrole fleet_agent" in r for r in ran)
+
+
+def test_without_by_role_the_checkout_is_left_as_it_is(scratch, fake, monkeypatch):
+    _conf(scratch, monkeypatch)
+    _role_answers(fake, "shop.example.test")
+    assert cli.main(["deploy-agent", "box-002"]) == 0
+    assert not [r for r in _ran(fake, "box-002") if REFRESH in r]
+
+
+def test_by_role_refuses_a_checkout_it_cannot_bring_to_master_and_writes_nothing(scratch, fake, monkeypatch):
+    _conf(scratch, monkeypatch)
+    _role_answers(fake, "shop.example.test")
+    fake.hosts["shop.example.test"]["run"][REFRESH] = (1, "IIAB-DIRTY")
+    with pytest.raises(SystemExit, match="not brought to master"):
+        cli.main(["deploy-agent", "box-002", "--by-role"])
+    assert not [c for c in fake.calls if c[0] == "scp_to" and c[1] == "box-002"]
+    assert not [r for r in _ran(fake, "box-002") if "runrole" in r]
+
+
+def test_by_role_refuses_a_box_on_an_edition_that_lacks_the_role_and_writes_nothing(scratch, fake, bench_less, monkeypatch):
+    _conf(scratch, monkeypatch)
+    run = fake.hosts["school.example.test"]["run"]
+    run["fleet-edition.moving"] = (0, "still")
+    run[REFRESH] = (0, "IIAB-EDITION 48a1f21 edition-2026.12")          # an edition's checkout is not moved
+    with pytest.raises(SystemExit, match=r"next edition\); nothing was written"):
+        cli.main(["deploy-agent", "box-004", "--by-role"])
+    assert not [c for c in fake.calls if c[0] == "scp_to" and c[1] == "box-004"]
+
+
+def test_lease_deploy_by_role_brings_the_checkout_to_master_too(scratch, fake, monkeypatch):
+    from fleet_tool import lease
+    _conf(scratch, monkeypatch)
+    monkeypatch.setattr(lease, "pub_path", lambda: scratch / "fleet-lease.pub")
+    monkeypatch.setattr(lease, "codes_dir", lambda: scratch)
+    (scratch / "fleet-lease.pub").write_text("pub\n")
+    (scratch / "box-002.code").write_text("code\n")
+    monkeypatch.setattr(lease, "code_secret", lambda box_id: "code")
+    _role_answers(fake, "shop.example.test", lease=True)
+    fake.hosts["shop.example.test"]["run"][REFRESH] = (0, "IIAB-OK 73a75f9")
+    monkeypatch.setattr(lease, "scp_to", lambda box, src, dest, mode="0755": fake.scp_to(box, src, dest, mode))
+    assert cli.main(["lease", "deploy", "box-002", "--by-role"]) == 0
+    ran = _ran(fake, "box-002")
+    assert [r for r in ran if REFRESH in r] and any("runrole fleet_agent" in r for r in ran)

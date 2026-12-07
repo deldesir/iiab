@@ -11,6 +11,7 @@ and contacts live in the hub's private inventory, never in this repository.
 |---|---|---|
 | Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), platform (frappe / iiab), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
+| Agent role | `roles/fleet_agent` (its README) | installs the agent on a box the IIAB way, from a marked block of the box's `local_vars.yml` and a root-only secret file the hub writes; `fleet deploy-agent` and `fleet lease deploy` run it where the box's checkout carries it, and move a box onto it with `--by-role` |
 | Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
 | Editions | `/etc/iiab/fleet-releases/edition-YYYY.MM.manifest` (`kind=edition`) and `scripts/edition-run.sh` | the distribution's dated release for a box without a bench: cut, rehearsed, published to a line; the script moves a box to it, checks first, returns it |
