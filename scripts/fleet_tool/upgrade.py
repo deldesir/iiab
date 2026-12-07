@@ -106,6 +106,10 @@ def cmd_upgrade(a, inv):
             if a.release and not named_edition:
                 print(f"== {b['id']}: skipped (no bench: a bench release is not an edition); the rollout goes on without it")
                 continue
+            if b.get("vm") and (a.all or not a.ids):
+                print(f"== {b['id']}: skipped (a practice box: fleet edition rehearse moves it, or fleet upgrade {b['id']} by name"
+                      " while it is on); the rollout goes on without it")
+                continue
             eid = a.release if named_edition else edition_for(b, inv)
             from .editions import own_patch, pause_named, paused
             from .state import latest_check
@@ -113,6 +117,9 @@ def cmd_upgrade(a, inv):
             if b["mode"] != "push" and not editions_stopped and (eid or last.get("iiab_edition")):
                 write_check(check_box(b, inv, catalog))   # its move is planned from a reading taken now: a box rolled back, resumed
                 last = latest_check(b["id"]) or {}        # or cut short on site since its last check is moved as it stands
+            if b.get("vm") and last.get("unreachable") and last.get("vm_state") in ("Stopped", "Suspended"):
+                print(f"== {b['id']}: skipped (a practice box, its VM off: start it, then fleet upgrade {b['id']}); the rollout goes on without it")
+                continue
             if not eid:                               # its line has nothing published yet: its own edition's newest patch still reaches it (D-009)
                 eid = own_patch(b, last, "") or ""
             trouble = (f"paused (pause {pause_named(b, last)}): fleet edition resume {b['id']} once a person has looked" if paused(b, last) else
@@ -196,6 +203,15 @@ def cmd_upgrade(a, inv):
         if not a.preflight:
             r = check_box(b, inv, catalog)
             write_check(r)
+            if b.get("vm"):                           # a practice box: an expired lease does not fail its move (as in its rehearsal)
+                from .editions import _blocking
+                bad = _blocking(b, r)
+                if bad:
+                    print(f"   post-upgrade check: {'; '.join(bad)} — the editions' rollout stops here; the shops' goes on")
+                    editions_stopped, failed = b["id"], True
+                    continue
+                print(f"   post-upgrade check {r['status']}")
+                continue
             if r["status"] in ("CRIT", "STALE") and eid:
                 print(f"   post-upgrade check {r['status']}: {'; '.join(r['problems'])} — the editions' rollout stops here; the shops' goes on")
                 editions_stopped, failed = b["id"], True
@@ -315,8 +331,8 @@ def cmd_reboot(a, inv):
     if getattr(a, "all", False):
         rc = 0
         for b in select_boxes(inv, [], True):
-            if b.get("local") or b["mode"] == "push" or b["status"] in ("suspended", "offboarded"):
-                continue
+            if b.get("local") or b["mode"] == "push" or b["status"] in ("suspended", "offboarded") or b.get("vm"):
+                continue                          # (a practice box is off between rehearsals: reboot it by name when it is on)
             sub = argparse.Namespace(id=b["id"], now=a.now, all=False)
             rc = cmd_reboot(sub, inv)
             if rc:

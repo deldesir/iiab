@@ -61,13 +61,14 @@ def planned_monitors(box: dict, catalog: dict, inv: dict, fleet_public: str = ""
       when the mark names one, HTTP otherwise. The two shop monitors keep the names, intervals
       and legacy names they always had, so a seeded fleet is unchanged by this planning.
     - The hub's control plane is watched at the fleet site, not at a shop.
-    An offline box is never polled: nothing but the push monitor (made by the seed itself)."""
+    An offline box is never polled: nothing but the push monitor (made by the seed itself). A practice
+    box kept in a VM on the hub (`vm:`) is off between rehearsals: nothing."""
     conn = box.get("connectivity") or inv.get("defaults", {}).get("connectivity") or "public"
     alias = box.get("alias") or box["id"]
     on_bench = (box.get("platform") or inv.get("defaults", {}).get("platform") or "frappe") == "frappe"
     services = list(box.get("services") or (["erp", "storefront"] if on_bench else []))
     out: list[dict] = []
-    if conn == "offline":
+    if conn == "offline" or box.get("vm"):
         return out
     base = http_base(box, inv)
     public = conn == "public"

@@ -1744,6 +1744,164 @@ def test_a_promotion_records_the_units_its_jump_turns_off_and_the_digest_holds_t
     assert releases.read_manifest(THIS)["off.long"] == "two.service three.service"
 
 
+def _practice(scratch, vm="demo-school"):
+    """box-004 as a box of our own kept in a VM on the hub."""
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    owner: customer\n    platform: iiab\n", f"    owner: self\n    platform: iiab\n    vm: {vm}\n"))
+
+
+def _vm(fake, monkeypatch, state):
+    """multipass on the hub, answering for demo-school; start and stop change its state."""
+    import json
+    seen = []
+    now = {"state": state}
+
+    def run_local(argv):
+        assert argv[0] == "timeout" and argv[1].isdigit(), argv          # every call on the VM is bounded in time
+        argv = argv[2:]
+        seen.append(list(argv))
+        if argv[:2] == ["multipass", "info"]:
+            return 0, json.dumps({"info": {"demo-school": {"state": now["state"]}}}), ""
+        if argv[:2] == ["multipass", "start"]:
+            now["state"] = "Running"
+            return 0, "", ""
+        if argv[:2] == ["multipass", "stop"]:
+            now["state"] = "Stopped"
+            return 0, "", ""
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", run_local)
+    return seen, now
+
+
+def test_only_a_box_of_our_own_without_a_bench_is_kept_in_a_vm(scratch, fake, bench_less):
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    platform: iiab\n", "    platform: iiab\n    vm: demo-school\n"))
+    with pytest.raises(SystemExit, match="only a box of our own"):
+        config.load_inventory()
+    _our_own(scratch)
+    assert config.load_inventory()["boxes"][-1]["vm"] == "demo-school"
+    p.write_text(p.read_text().replace("vm: demo-school", "vm: Demo_School"))
+    with pytest.raises(SystemExit, match="is not a VM's name"):
+        config.load_inventory()
+
+
+def test_a_practice_box_off_between_rehearsals_is_said_by_the_check_and_left_by_monitors_and_rollouts(scratch, fake, bench_less, monkeypatch, capsys):
+    from fleet_tool import checks
+    from fleet_tool.monitors import planned_monitors
+    _practice(scratch)
+    _vm(fake, monkeypatch, "Stopped")
+    fake.hosts["school.example.test"]["run"]["targets="] = (255, "ssh: connect to host: No route to host")
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    r = checks.check_box(box, inv, config.load_catalog())
+    assert r["status"] == "OK" and any(x["code"] == "practice" and "off between rehearsals" in x["message"] for x in r["findings"]), r["findings"]
+    _vm(fake, monkeypatch, "Running")                                                       # on, and not answering: as any box
+    r = checks.check_box(box, inv, config.load_catalog())
+    assert r["status"] == "CRIT" and "its VM demo-school on the hub is Running" in "; ".join(x["message"] for x in r["findings"])
+    assert planned_monitors(box, config.load_catalog(), inv) == []
+    _edition(scratch, published=True)
+    _head(scratch, current=THIS)
+    assert cli.main(["upgrade", "box-004", "--now"]) == 1                                  # named: tried, and it does not answer
+    assert "unreachable" in capsys.readouterr().out
+    assert not [c for c in fake.calls if c[0] == "run_on" and "systemd-run" in c[2]]
+
+
+def test_a_rehearsal_starts_a_practice_box_that_is_off_and_stops_it_again(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _catalog_with_rows(scratch)
+    _edition(scratch)
+    _practice(scratch)
+    seen, now = _vm(fake, monkeypatch, "Stopped")
+    run = fake.hosts["school.example.test"]["run"]
+    run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_commit="0" * 40)
+    run["fleet-edition.hold 2>/dev/null"] = (0, "0123456789ab\n")
+    run["true"] = (0, "")
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 0
+    out = capsys.readouterr().out
+    assert "REHEARSAL-OK" in out and "-- starting box-004 school" in out and "box-004 school's VM stopped again" in out
+    assert [a[1] for a in seen if a[0] == "multipass" and a[1] in ("start", "stop")] == ["start", "stop"] and now["state"] == "Stopped"
+    seen.clear()
+    run["targets="] = _probe_with(iiab_commit=C1)                                          # at the edition already: refused after the start
+    with pytest.raises(SystemExit, match="moves nothing proves nothing"):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+    assert [a[1] for a in seen if a[0] == "multipass" and a[1] in ("start", "stop")] == ["start", "stop"] and now["state"] == "Stopped"
+    seen.clear()
+    now["state"] = "Running"                                                               # on already: left on
+    with pytest.raises(SystemExit):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+    assert not [a for a in seen if a[0] == "multipass" and a[1] in ("start", "stop")]
+
+
+def _vm_elsewhere(fake, monkeypatch, state, host_up=True):
+    """multipass on another machine the hub reaches over ssh (a Windows host will do); start and stop change its state."""
+    import json
+    seen = []
+    now = {"state": state}
+
+    def run_local(argv):
+        if argv[:1] == ["timeout"]:
+            argv = argv[2:]
+        seen.append(list(argv))
+        if argv[:1] != ["ssh"]:
+            return 0, "", ""
+        if not host_up:
+            return 255, "", "ssh: connect to host winhost port 22: Connection timed out"
+        cmd = argv[argv.index("multipass"):]
+        if cmd[1] == "info":
+            return 0, json.dumps({"info": {"demo-school": {"state": now["state"]}}}), ""
+        now["state"] = "Running" if cmd[1] == "start" else "Stopped"
+        return 0, "", ""
+    monkeypatch.setattr(fake, "run_local", run_local)
+    return seen, now
+
+
+def test_a_practice_box_vm_on_another_host_is_asked_over_ssh(scratch, fake, bench_less, monkeypatch, capsys):
+    from fleet_tool import checks
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    owner: customer\n    platform: iiab\n",
+                                       "    owner: self\n    platform: iiab\n    vm: {name: demo-school, host: admin@winhost}\n"))
+    assert config.load_inventory()["boxes"][-1]["vm"] == {"name": "demo-school", "host": "admin@winhost"}
+    fake.hosts["school.example.test"]["run"]["targets="] = (255, "ssh: connect to host: No route to host")
+    seen, now = _vm_elsewhere(fake, monkeypatch, "Stopped")
+    inv = config.load_inventory()
+    box = next(b for b in inv["boxes"] if b["id"] == "box-004")
+    r = checks.check_box(box, inv, config.load_catalog())
+    assert r["status"] == "OK" and "is stopped on admin@winhost" in "; ".join(x["message"] for x in r["findings"]), r["findings"]
+    assert seen[-1][:3] == ["ssh", "-o", "BatchMode=yes"] and seen[-1][5:] == ["admin@winhost", "multipass", "info", "--format", "json", "demo-school"]
+    _vm_elsewhere(fake, monkeypatch, "Stopped", host_up=False)                               # the host asleep: not known, not CRIT
+    r = checks.check_box(box, inv, config.load_catalog())
+    assert r["status"] == "WARN" and "could not be asked either" in "; ".join(x["message"] for x in r["findings"]), r["findings"]
+    _edition(scratch)
+    with pytest.raises(SystemExit, match="start demo-school on its host first"):
+        cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"])
+    for bad, why in (("{name: demo-school, host: 'a b'}", "is not a host"), ("{name: demo-school, port: 22}", "takes name and host")):
+        p.write_text(re.sub(r"vm: \{.*\}", f"vm: {bad}", p.read_text()))
+        with pytest.raises(SystemExit, match=why):
+            config.load_inventory()
+
+
+def test_a_rehearsal_starts_a_practice_box_on_another_host_and_stops_it_again(scratch, fake, bench_less, monkeypatch, capsys):
+    _no_sleep(monkeypatch)
+    _catalog_with_rows(scratch)
+    _edition(scratch)
+    p = scratch / "fleet.yml"
+    p.write_text(p.read_text().replace("    owner: customer\n    platform: iiab\n",
+                                       "    owner: self\n    platform: iiab\n    vm: {name: demo-school, host: winhost}\n"))
+    seen, now = _vm_elsewhere(fake, monkeypatch, "Stopped")
+    run = fake.hosts["school.example.test"]["run"]
+    run["for p in"] = (0, "/library/zims/library.xml present 10\n/library/zims present 99")
+    run["targets="] = _probe_with(iiab_commit="0" * 40)
+    run["fleet-edition.hold 2>/dev/null"] = (0, "0123456789ab\n")
+    run["true"] = (0, "")
+    _script_bench_run(fake, "school.example.test", "edition-run", "EDITION-OK: moved")
+    assert cli.main(["edition", "rehearse", THIS, "--on", "box-004", "--now"]) == 0
+    assert [a[a.index("multipass") + 1] for a in seen if a[0] == "ssh" and a[a.index("multipass") + 1] in ("start", "stop")] == ["start", "stop"]
+    assert all("winhost" in a for a in seen if a[0] == "ssh") and now["state"] == "Stopped"
+    assert "its VM demo-school on winhost" in capsys.readouterr().out
+
+
 
 def test_a_hub_pause_kept_behind_the_boxs_own_holds_once_that_one_is_lifted(scratch, fake, bench_less, monkeypatch, capsys):
     _no_sleep(monkeypatch)

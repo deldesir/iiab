@@ -333,7 +333,7 @@ def main() -> int:
             elif mid and want.get("group") == "site":
                 site_ids.append(mid)
         conn = b.get("connectivity") or inv.get("defaults", {}).get("connectivity") or "public"
-        if plan or conn == "offline":
+        if plan or conn == "offline" or b.get("vm"):      # a practice box plans nothing: what it had is pruned
             prune(b["id"], keep, alias, known)
         elif args.prune:
             print(f"nothing planned for {b['id']}: its monitors are left as they are (not pruned)")

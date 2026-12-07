@@ -282,7 +282,7 @@ def renew_due(inv: dict, boxes: list[dict] | None = None, days: int | None = Non
     third of whose term has run, so that a lease that renews itself never reaches its notice.
     One line per box touched."""
     out = []
-    for b in boxes or sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
+    for b in boxes if boxes is not None else [x for x in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])) if not x.get("vm")]:
         doc, st, left = due(b)
         if doc and b.get("status") not in ("suspended", "offboarded") and (st != "valid" or (ahead and ahead_of_the_notice(b, doc, left))):
             out.append(renew(b, inv, days, anyway)[0])
@@ -294,6 +294,8 @@ def digest_lines(inv: dict) -> list[str]:
     line naming the boxes inside their notice (with the days left) and the expired ones."""
     rows = []
     for b in sorted(inv["boxes"], key=lambda b: (b["canary_rank"], b["id"])):
+        if b.get("vm"):                             # a practice box: renewed by its rehearsals, off between them
+            continue
         doc, st, left = due(b)
         if doc and st != "valid":
             what = {"notice": f"ends {doc['lease']['expires']} ({left} d)", "restricted": f"EXPIRED {doc['lease']['expires']}, paused",
@@ -332,6 +334,9 @@ def cmd_lease(a, inv):
             sys.exit("fleet: name the box(es), or --all for every lease inside its notice or beyond")
         lines = ([renew(b, inv, a.days, a.anyway)[0] for b in select_boxes(inv, a.ids, False)] if a.ids
                  else renew_due(inv, None, a.days, a.anyway) or ["nothing due: every lease is valid (fleet lease status)"])
+        practice = [b["id"] for b in inv["boxes"] if b.get("vm")] if not a.ids else []
+        if practice:                              # said, so a passed-over lease is never read as a valid one
+            lines.append(f"passed over: {', '.join(practice)} (a practice box: its rehearsal renews it while it is on, or name it)")
         print("\n".join(lines))
         return 1 if any("NOT renewed" in line for line in lines) else 0
     box = select_boxes(inv, [a.id], False)[0]

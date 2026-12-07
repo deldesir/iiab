@@ -623,6 +623,45 @@ offline box rolls back on site: `MODE=rollback bash /root/edition-run.sh`. The p
 where it is: an edition installs over the one before, not under it, and the agent's nightly copy is
 the way back for the data.
 
+The box that rehearses is the fleet's practice box: a box of its own without a bench, kept as a
+multipass VM and stopped between rehearsals (`fleet onboard … --owner self --platform iiab --vm NAME`;
+`vm: NAME` in its record for a VM on the hub). The VM can live on another machine the hub reaches
+over ssh (`--vm-host [user@]HOST`; `vm: {name: NAME, host: HOST}`): a Windows host with nothing of
+the distribution on it does, given the OpenSSH server with the hub's key, multipass, and the VM itself
+on the tailnet (multipass hides it behind the host's NAT otherwise). The hub runs the same multipass
+commands there, each bounded in time. `rehearse` starts the VM when it is off, waits up to three
+minutes for the box to answer over ssh and up to two more for it to stop reading CRIT while it boots,
+renews its lease when the fleet renews leases by itself. When it ends, one rule decides the VM: it is
+stopped when the rehearsal had not yet begun to move the box (still starting it, or its preflight), or
+ran to its end with no edition run still going there and nothing to hold it on (a move stopped half
+way, a box not back where it began or reading CRIT after the step back, its own pause not lifted);
+otherwise it is left on, the hub records why (before anything else in the cleanup), and the check warns
+while it runs, so whoever looks next finds the box reachable and the check says what it needs; the
+record goes when the VM is stopped. A VM found on when the rehearsal began is never stopped by it, and
+an unfinished end is recorded all the same. A suspended VM is not off: a run inside it is frozen, so
+the check warns, and a rehearsal refuses it, as it refuses a box that reports a move under way (and
+leaves that VM on). The VM
+is stopped first and said after, so a terminal that hung up does not keep it on, and once a terminate
+or a hang-up has ended the rehearsal the next one is ignored until the cleanup is done (a dropped
+session sends two; a hang-up `nohup` ignores stays ignored). A box that stops answering during the
+rehearsal fails it, whatever its VM reads. A box that answers is rehearsed as it stands, whatever its VM's host says; one that does not, on a
+host that cannot be asked, is refused with the advice to start the VM there first. A practice box holds
+a rehearsal's data, so no backup is owed (the check says so instead of judging a backup's age), and an
+expired lease never holds its rehearsal back: leases, their renewal (`fleet lease renew --all`, the
+night's) and the digest pass over it unless it is named, and its rehearsal renews it while it is on. While the
+VM is off, the check says so instead of calling the box unreachable; when its host cannot be asked
+either, the check warns that whether it runs is not known (a VM that runs and does not answer is
+unreachable as any box). The monitors leave it out but for its nightly check's own (which reads OK while
+it is off; the seed prunes the rest), `fleet reboot --all` passes over it, and a rollout over every box
+skips it. Named (by its id, alias or host), `fleet upgrade` moves it while it is on, onto its line's
+newest patch before its next rehearsal, which starts from there; the check after that move sets an
+expired lease aside, as the rehearsal does; named while its VM is off, it is skipped with a line and
+the boxes after it are moved. `fleet onboard --vm` refuses a
+record that is not a box of our own without a bench before writing anything. It carries every
+role the editions name, hardening included, so that a rehearsal runs each one; a rehearsal records any
+named role its box did not run (`unrun=`). Its agent, hardening and roles are kept up by hand while it
+is on (`multipass start NAME`, then `fleet deploy-agent`, `fleet runrole`).
+
 `fleet edition rehearse` is the compatibility rule proved rather than asserted: on a box of the
 fleet's own (`owner: self`) at the head of the line rehearsed for as its boxes run it, its newest
 patch included, its checkout where its stamp says (one moved by hand since is refused) (or, for the

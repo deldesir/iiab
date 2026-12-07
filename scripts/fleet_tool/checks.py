@@ -111,8 +111,19 @@ def collect_pull(box: dict, catalog: dict) -> dict:
     if "uptime_s=" not in out:
         raw["unreachable"] = True
         raw["unreachable_why"] = ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:160]
+        if box.get("vm"):
+            from .vm import OFF_STATES, vm_state
+            raw["vm_state"] = vm_state(box)
+            if raw["vm_state"] in OFF_STATES:     # stopped since: the record of why it was left on has served
+                from .editions import left_on_mark
+                left_on_mark(box).unlink(missing_ok=True)
         return raw
     raw.update(parse_probe(out, units))
+    if box.get("vm"):                             # a rehearsal that did not finish left it on: said while it runs
+        from .editions import left_on_mark
+        mark = left_on_mark(box)
+        if mark.exists():
+            raw["practice_left_on"] = mark.read_text().strip()[:300]
     if is_frappe(box):
         raw["heads"] = heads_of(box)
         if not raw["heads"]:
@@ -177,8 +188,23 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     mine = owner_keys_held(box, raw, inv)
     if mine is not None:
         res["owner_keys"] = mine                     # names only, for the console
-    if raw.get("unreachable"):
-        f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh"))
+    from .vm import vm_host, vm_of, where
+    if raw.get("unreachable") and box.get("vm") and raw.get("vm_state") in ("Stopped", "Suspended"):
+        f("INFO", "practice", f"a practice box, off between rehearsals (its VM {vm_of(box)} is {raw['vm_state'].lower()} {where(box)}):"
+                              " fleet edition rehearse starts it")
+    elif raw.get("unreachable") and box.get("vm") and raw.get("vm_state") == "Suspended":
+        f("WARN", "practice", f"a practice box whose VM {vm_of(box)} is suspended {where(box)}: a run inside it is frozen, not ended;"
+                              f" multipass start {vm_of(box)} and look at it (fleet check {box['id']}) before a rehearsal")
+    elif raw.get("unreachable") and box.get("vm") and vm_host(box) and not raw.get("vm_state"):
+        f("WARN", "practice", f"a practice box that does not answer, and its VM's host {vm_host(box)} could not be asked either (asleep, off,"
+                              " or out of reach): whether its VM runs is not known; start it on its host before a rehearsal")
+    elif raw.get("unreachable"):
+        f("CRIT", "unreachable", "unreachable: " + (raw.get("unreachable_why") or "the box did not answer the probe over ssh")
+          + (f" (its VM {vm_of(box)} {where(box)} is {raw.get('vm_state') or 'in a state the hub cannot read'})" if box.get("vm") else ""))
+    if raw.get("practice_left_on"):
+        from .vm import vm_of, where
+        f("WARN", "practice", f"left on by a rehearsal that did not finish ({raw['practice_left_on']}): look at it, then"
+                              f" multipass stop {vm_of(box)} {where(box)}")
     if raw.get("bench_unreadable"):
         f("CRIT", "bench", "the bench did not answer: sites/apps.txt could not be read over ssh")
     if box["mode"] == "push" and raw.get("checked_at") and not raw.get("platform") and not is_frappe(box):
@@ -266,7 +292,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
             elif dd < 30:
                 f("WARN", "domain", f"domain registration expires in {dd} days")
     age = raw.get("hub_backup_age_h") if box["mode"] == "pull" else None
-    if box["mode"] == "pull" and age is None and not is_frappe(box):
+    if box.get("vm"):                               # a practice box: what it holds is a rehearsal's, and it is off between them
+        f("INFO", "backup", "a practice box: what it holds is a rehearsal's, kept by no backup")
+    elif box["mode"] == "pull" and age is None and not is_frappe(box):
         # no copy off the box: judge the box's own nightly copy, and say that it is the only one
         ba = raw.get("box_backup_age_h", "?")
         if not str(ba).isdigit():
@@ -588,7 +616,8 @@ def cmd_check(a, inv):
     if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
         from .lease import renew_due
         try:
-            lease_notes = [f"lease: {line}" for line in renew_due(inv, boxes, ahead=True)]
+            on = [b for b in boxes if not b.get("vm")]   # a practice box off at night is renewed by its rehearsal
+            lease_notes = [f"lease: {line}" for line in renew_due(inv, on, ahead=True)] if on else []
         except (Exception, SystemExit) as e:        # an exit too (a missing signing key leaves that way): the digest and the heartbeats still have to go out
             lease_notes = [f"lease: the renewal stage stopped ({e.__class__.__name__}: {str(e)[:120]}); leases NOT renewed, run fleet lease renew --all"]
         for line in lease_notes:
