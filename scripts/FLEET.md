@@ -13,7 +13,7 @@ and contacts live in the hub's private inventory, never in this repository.
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
 | Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
-| Editions | `/etc/iiab/fleet-releases/iiab-YYYY.MM.manifest` (`kind=edition`) and `scripts/edition-run.sh` | the distribution's dated release for a box without a bench (D-035): cut, rehearsed, published to a line; the script moves a box to it, checks first, returns it |
+| Editions | `/etc/iiab/fleet-releases/edition-YYYY.MM.manifest` (`kind=edition`) and `scripts/edition-run.sh` | the distribution's dated release for a box without a bench: cut, rehearsed, published to a line; the script moves a box to it, checks first, returns it |
 | Nightly check | `fleet-check.timer` → `fleet check --all` → `fleet digest --send` | writes `/var/lib/fleet/checks/<id>/`, the digest, feeds the monitor's push monitors, mirrors into the fleet site, sends the digest (through the gateway where one runs, else through the fleet site's outgoing Email Account) |
 | Monitor | Uptime Kuma, tailnet-bound, `scripts/fleet-kuma-seed` | per box, from its services: keyword check on the ERP API, HTTP check on the storefront, keyword check on the fleet site for the hub; TLS expiry; a push monitor per box and one for the nightly run; a status page only with `--status-page`; alerts go through the email bridge's `/send-json` |
 | Fleet site | second Frappe site on the hub bench, tailnet-bound | ERPNext Customer / Subscription / Sales Invoice / Dunning plus the `fleet_ops` app (Managed Box, Fleet Check, Fleet Release, Fleet Subscription) |
@@ -467,13 +467,13 @@ agent-token` and `fleet deploy-agent` write, along with the units its services d
 ### Editions: the distribution's release for a box without a bench
 
 ```
-fleet edition cut iiab-2026.12 --from box-905          # this month's name; read off a box without a bench the hub reaches
-fleet edition rehearse iiab-2026.12 --on box-905 --now # a box of our own at the line's head: up, checked, back, up again
-fleet edition publish iiab-2026.12                     # the head of the current line; prints the tag and the notes for the fork
+fleet edition cut edition-2026.12 --from box-905          # this month's name; read off a box without a bench the hub reaches
+fleet edition rehearse edition-2026.12 --on box-905 --now # a box of our own at the line's head: up, checked, back, up again
+fleet edition publish edition-2026.12                     # the head of the current line; prints the tag and the notes for the fork
 fleet upgrade --all                                    # each box without a bench moves to its line's edition, in canary order
-fleet edition patch iiab-2026.12 --kind security --commit <sha> --note "..."   # inside the edition, without renaming it
-fleet edition rehearse iiab-2026.12 --for long --on box-905   # before a promotion: over the long line's head
-fleet edition promote iiab-2026.12                     # after a quarter: the long edition, patched eighteen months
+fleet edition patch edition-2026.12 --kind security --commit <sha> --note "..."   # inside the edition, without renaming it
+fleet edition rehearse edition-2026.12 --for long --on box-905   # before a promotion: over the long line's head
+fleet edition promote edition-2026.12                     # after a quarter: the long edition, patched eighteen months
 fleet edition follow box-004 long                      # which line a box follows (current by default)
 fleet edition pause box-004                            # it takes no edition until resumed (an offline box: through the fleet site)
 fleet edition resume box-004                           # lift the pause a rollback, or fleet edition pause, left (an offline box: through the fleet site)
@@ -602,7 +602,7 @@ is sent a copy carrying its whole path, in one move; a box on no edition is move
 roles its jump from its own commit reaches are named, or left, by the editions on its path; a box
 with no recorded path, or never checked since editions came, waits and is named. Without the hub's
 copy (an offline box, by its agent), a box on no edition takes an edition only when it was
-installed at that edition's tag (`git clone --branch iiab-2026.12`, a detached checkout) or at one of
+installed at that edition's tag (`git clone --branch edition-2026.12`, a detached checkout) or at one of
 its patches, whichever edition came before it on its line; its first upgrade stamps it. An offline box's agent tells the fleet site the edition and
 commit it stands at, and is answered the next step along its line: its own edition's newest patch
 first, then the edition right after its own on the recorded path to its line's head, so a box that
