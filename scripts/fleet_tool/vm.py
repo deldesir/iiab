@@ -11,7 +11,7 @@ from .transport import run_local
 
 VM_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 HOST_RE = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")   # never starts with "-" (an ssh option)
-OFF_STATES = ("Stopped", "Suspended")
+OFF_STATES = ("Stopped",)                         # suspended is not off: a run inside a suspended VM is frozen, not ended
 
 
 def vm_of(box: dict) -> str:

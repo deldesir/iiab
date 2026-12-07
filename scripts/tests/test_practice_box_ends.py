@@ -46,7 +46,7 @@ editions.read_edition = lambda eid: {{}}
 editions.select_boxes = lambda inv, ids, all_: [{{"id": "box-004", "platform": "iiab", "mode": "pull", "owner": "self", "vm": "demo-school"}}]
 editions.in_window = lambda b: True
 editions._start_practice_box = lambda box, power: power.update(started=True)
-editions._stop_practice_box = lambda box, power: None
+editions._stop_practice_box = lambda box, power, may_stop=True: None
 def renew_due(inv, boxes, ahead=False):
     os.kill(os.getpid(), signal.SIGTERM)        # as if it arrived during the lease's scp or ssh
     time.sleep(5)

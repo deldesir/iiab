@@ -634,8 +634,13 @@ minutes for the box to answer over ssh and up to two more for it to stop reading
 renews its lease when the fleet renews leases by itself. When it ends, one rule decides the VM: it is
 stopped when the rehearsal had not yet begun to move the box (still starting it, or its preflight), or
 ran to its end with no edition run still going there and nothing to hold it on (a move stopped half
-way, a box not back where it began); otherwise it is left on, the hub records why, and the check warns
-while it runs, so whoever looks next finds the box reachable and the check says what it needs. The VM
+way, a box not back where it began or reading CRIT after the step back, its own pause not lifted);
+otherwise it is left on, the hub records why (before anything else in the cleanup), and the check warns
+while it runs, so whoever looks next finds the box reachable and the check says what it needs; the
+record goes when the VM is stopped. A VM found on when the rehearsal began is never stopped by it, and
+an unfinished end is recorded all the same. A suspended VM is not off: a run inside it is frozen, so
+the check warns, and a rehearsal refuses it, as it refuses a box that reports a move under way (and
+leaves that VM on). The VM
 is stopped first and said after, so a terminal that hung up does not keep it on, and once a terminate
 or a hang-up has ended the rehearsal the next one is ignored until the cleanup is done (a dropped
 session sends two; a hang-up `nohup` ignores stays ignored). A box that stops answering during the

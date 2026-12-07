@@ -783,8 +783,6 @@ def rehearse(a, inv):
         raise _RehearsalStopped(f"fleet: the rehearsal was stopped by signal {signum}")
     before = {s: signal.signal(s, _ended_by) for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN}
     RUN_IN_FLIGHT.pop(box["id"], None)
-    if box.get("vm"):
-        left_on_mark(box).unlink(missing_ok=True)
     try:
         _start_practice_box(box, power)
         if box.get("vm") and inv.get("auto_renew"):   # a practice box off at night is renewed while it is on
@@ -798,12 +796,14 @@ def rehearse(a, inv):
                 print(f"   lease: not renewed ({e.__class__.__name__}: {str(e)[:120]}): fleet lease renew {box['id']} while it is on")
         return _rehearse(a, inv, m, box, power)
     finally:
-        for s in before:                          # the cleanup is not cut short by a signal of its own
+        for s in before:                          # the cleanup is not cut short by a signal of its own, nor by a second Ctrl-C
             signal.signal(s, signal.SIG_IGN)
+        interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            if power["started"]:
-                _stop_practice_box(box, power)
+            if box.get("vm"):                     # a VM this run started may be stopped; one found on is only recorded
+                _stop_practice_box(box, power, may_stop=power["started"])
         finally:
+            signal.signal(signal.SIGINT, interrupt)
             for s, h in before.items():
                 signal.signal(s, h)
 
@@ -816,6 +816,9 @@ def _start_practice_box(box: dict, power: dict) -> None:
     state = vm_state(box)
     if state == "Running":
         return
+    if state == "Suspended":                      # a run inside may be frozen: resumed and looked at by a person first
+        sys.exit(f"fleet: {label(box)}'s VM {vm_of(box)} {where(box)} is suspended: a run inside it may be frozen, not ended;"
+                 f" multipass start {vm_of(box)}, fleet check {box['id']}, then rehearse")
     if state not in OFF_STATES:                   # not known to be off: a box that answers is rehearsed as it stands
         if run_on(box, "true", timeout=20)[0] == 0:
             return
@@ -853,7 +856,7 @@ def left_on_mark(box: dict) -> Path:
     return STATE / f"practice-{box['id']}.left-on"
 
 
-def _stop_practice_box(box: dict, power: dict) -> None:
+def _stop_practice_box(box: dict, power: dict, may_stop: bool = True) -> None:
     """One rule: the VM is stopped when the rehearsal changed nothing on the box yet, or ran to its end with
     nothing still running there and nothing to hold it on; otherwise it is left on, the hub records why, and
     the check says so while it runs, so whoever looks next finds the box reachable."""
@@ -867,21 +870,25 @@ def _stop_practice_box(box: dict, power: dict) -> None:
     elif power.get("touched") and not power.get("done"):
         why = "the rehearsal did not finish after it began to move the box, so where the box stands is not known"
     if not why:
+        if not may_stop:                          # it was on when the rehearsal began: left as found
+            return
         stopped = vm_power(box, False)            # first: a terminal that hung up must not keep the VM on
+        if stopped:
+            left_on_mark(box).unlink(missing_ok=True)
         _say(f"-- {label(box)}'s VM stopped again" if stopped else f"-- {label(box)}'s VM would not stop: {stop}")
         return
-    from .vm import OFF_STATES, vm_state
-    state = vm_state(box)
-    if state in OFF_STATES:                       # it went down on its own: nothing is left running, the box is still to be looked at
-        _say(f"-- {label(box)}: its VM is {state.lower()} already ({why}); start it and look at it (fleet check {box['id']})"
-             " before its next rehearsal")
-        return
-    try:
+    try:                                          # recorded first: whatever cuts the rest short, the hub knows why it is on
         mark = left_on_mark(box)
         mark.parent.mkdir(parents=True, exist_ok=True)
         mark.write_text(why + "\n")
     except OSError:
         pass
+    from .vm import OFF_STATES, vm_state
+    state = vm_state(box)
+    if state in OFF_STATES or state == "Suspended":   # it went down on its own: nothing is left running, the box is still to be looked at
+        _say(f"-- {label(box)}: its VM is {state.lower()} already ({why}); start it and look at it (fleet check {box['id']})"
+             " before its next rehearsal")
+        return
     _say(f"-- {label(box)} left running: {why}. fleet check {box['id']} says where it stands and what it needs (its edition,"
          f" its pause, a move stopped half way); then {stop}")
 
@@ -934,6 +941,11 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
     if _blocking(box, r):
         sys.exit(f"fleet: {label(box)} is CRIT before anything moved ({'; '.join(_blocking(box, r))}): mend it first")
     have, have_commit, at = r.get("iiab_edition") or "", r.get("edition_commit") or "", r.get("iiab_commit") or ""
+    if r.get("edition_moving"):                   # a move under way or stopped half way: never started over, and the VM stays on
+        if power is not None:
+            power["keep_on"] = "a move between editions is under way or stopped half way on it"
+        sys.exit(f"fleet: a move between editions is under way or stopped half way on {label(box)}: fleet check {box['id']} says"
+                 " what it needs; nothing moved")
     if paused(box, r):
         sys.exit(f"fleet: {label(box)}'s editions are paused (pause {pause_named(box, r)}): fleet edition resume {box['id']} once a person has looked, then rehearse")
     word = box.get("edition_resume") if pause_of(r) else None     # resumed by name: its first moves go past that pause
@@ -1015,12 +1027,24 @@ def _rehearse(a, inv, m: dict, box: dict, power: dict | None = None) -> int:
         print("   " + ("back" if back else f"NOT back: {label(box)} needs a hand (fleet rollback {box['id']})"))
         if not back and power is not None:
             power["keep_on"] = f"it is not back where the rehearsal found it, and fleet rollback {box['id']} needs it on"
+        if back:                                  # read again: the way back's verdict alone does not say the box is well
+            rb = check_box(box, inv, catalog)
+            write_check(rb)
+            print("   check after the step back: " + ("the box does not answer" if rb.get("unreachable") else rb["status"]))
+            if _blocking(box, rb) and power is not None:
+                power["keep_on"] = f"after the step back it reads {'; '.join(_blocking(box, rb))}"
     if why and back:                              # the pause its own moves wrote is lifted: a rehearsal holds no customer's patch back
         rc, own = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
         own = own.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{12}", own.strip()) else ""
         if own and own != (word or ""):
             run_on(box, f"[ \"$(sed -n 's/^ID=//p' /etc/iiab/fleet-edition.hold)\" = {own} ] && rm -f /etc/iiab/fleet-edition.hold")
-            print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
+            rc2, still = run_on(box, "sed -n 's/^ID=\\([0-9a-f]\\{12\\}\\)$/\\1/p' /etc/iiab/fleet-edition.hold 2>/dev/null")
+            if rc2 == 0 and still.strip() != own:
+                print(f"   the pause its own moves wrote ({own}) is lifted: the practice box is as the rehearsal found it")
+            else:
+                print(f"   the pause its own moves wrote ({own}) could not be lifted: fleet edition resume {box['id']}")
+                if power is not None:
+                    power["keep_on"] = f"the rehearsal's own pause ({own}) is still on it, for fleet edition resume {box['id']}"
     ran = said[0].rsplit("roles run: ", 1)[-1].split() if said and "roles run: " in said[0] else []
     unrun = [r for r in named if r not in ran]    # named, and not run: the practice box does not record them
     if power is not None:

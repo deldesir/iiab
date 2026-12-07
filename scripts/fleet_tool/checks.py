@@ -192,6 +192,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
     if raw.get("unreachable") and box.get("vm") and raw.get("vm_state") in ("Stopped", "Suspended"):
         f("INFO", "practice", f"a practice box, off between rehearsals (its VM {vm_of(box)} is {raw['vm_state'].lower()} {where(box)}):"
                               " fleet edition rehearse starts it")
+    elif raw.get("unreachable") and box.get("vm") and raw.get("vm_state") == "Suspended":
+        f("WARN", "practice", f"a practice box whose VM {vm_of(box)} is suspended {where(box)}: a run inside it is frozen, not ended;"
+                              f" multipass start {vm_of(box)} and look at it (fleet check {box['id']}) before a rehearsal")
     elif raw.get("unreachable") and box.get("vm") and vm_host(box) and not raw.get("vm_state"):
         f("WARN", "practice", f"a practice box that does not answer, and its VM's host {vm_host(box)} could not be asked either (asleep, off,"
                               " or out of reach): whether its VM runs is not known; start it on its host before a rehearsal")
