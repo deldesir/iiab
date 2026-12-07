@@ -58,7 +58,7 @@
     fi
 
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
-        if [[ ( $1 == "-f" || $1 == "--fast" ) && -x /usr/local/calibre-web-py3/venv/bin/pip ]]; then    # Older installs, with the venv not yet in venv/, take the ./runrole path below, which moves it there
+        if [[ ( $1 == "-f" || $1 == "--fast" ) && ! -e /usr/local/calibre-web-py3/pyvenv.cfg && -x /usr/local/calibre-web-py3/venv/bin/pip ]]; then    # Older installs (venv in the checkout itself, so pyvenv.cfg at its top) take the ./runrole path below, which moves the venv to venv/
             echo -e "\e[4mChecking if an older version of 'library' (formerly 'xklb') exists...\e[0m"
             if pipx list | grep -q 'xklb'; then
                 echo -e "\e[4mOlder version 'xklb' detected. Now running: pipx uninstall xklb\e[0m"
