@@ -2101,7 +2101,7 @@ def test_the_agent_applies_the_ladder_only_when_told_and_only_undoes_its_own(lea
     c = {"FLEET_BOX_ID": "box-002", "TIMEZONE": "UTC", "BENCH": str(_lab_bench(tmp_path)), "SITE": "site.local"}
     assert agent.lease(c, dt.date(2026, 11, 1)) == 0                   # no lease file yet
     st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
-    assert st["state"] == "unleased" and not st["enforced"] and (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-11-01"
+    assert st["state"] == "unleased" and not st["enforced"] and (tmp_path / "state" / "lease-clock").read_text().split() == ["2026-11-01", "UTC"]
     doc = lease.sign({"v": 1, "box": "box-002", "issued": "2026-11-01", "expires": "2026-12-01", "grace_days": 15, "ladder": True})
     agent.LEASE.write_text(json.dumps(doc))
     assert agent.lease(c, dt.date(2026, 11, 20)) == 0                  # the last fortnight: the notice bar on the staff pages, nothing paused
@@ -2741,7 +2741,7 @@ def test_the_agent_survives_an_unreadable_record_and_still_lifts_what_it_set(lea
     st = json.loads(sp.read_text())
     assert st["state"] == "valid" and st["enforced"] == "" and agent.LEASE_NGINX.read_text() == ""
     assert not any("set-maintenance-mode off" in r for r in ran)        # not the agent's to lift: the hub's resume lifts its own pause
-    assert (tmp_path / "state" / "lease-clock").read_text().strip() == "2026-12-21"
+    assert (tmp_path / "state" / "lease-clock").read_text().split() == ["2026-12-21", "UTC"]
     assert "state file was unreadable" in capsys.readouterr().out
     assert not list((tmp_path / "state").glob("*.tmp"))
 
@@ -3173,3 +3173,31 @@ def test_offboard_and_the_digest_count_days_in_the_fleets_zone(scratch, fake, ca
     box = _box(config.load_inventory(), "box-002")
     assert box["offboarded_at"] == "2026-12-03" and box["wipe_due"] == "2027-01-02"
     assert "Retention: box-002 shop offboarded, wipe due 2027-01-02 (30 d)" in checks.build_digest(config.load_inventory(), {})
+
+
+def _clock_after(lease, tmp_path, monkeypatch, mark, zone, today):
+    """The lease check's clock reading on `today` in `zone`, from a mark left by an earlier check."""
+    import datetime as dt
+    agent, c = _lab_agent(lease, tmp_path, monkeypatch)
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / "state" / "lease-clock").write_text(mark)
+    c["TIMEZONE"] = zone
+    assert agent.lease(c, dt.date.fromisoformat(today)) == 0
+    st = json.loads((tmp_path / "state" / "lease-state.json").read_text())
+    return st["clock"], (tmp_path / "state" / "lease-clock").read_text().split()
+
+
+def test_the_first_check_in_the_boxs_own_timezone_does_not_say_the_clock_went_back(lease_key, tmp_path, monkeypatch):
+    # dated in UTC (no configuration yet) just after midnight UTC, then in the box's zone the same evening
+    clock, mark = _clock_after(lease_key, tmp_path, monkeypatch, "2026-12-08\n", "America/Port-au-Prince", "2026-12-07")
+    assert clock == "ok" and mark == ["2026-12-07", "America/Port-au-Prince"]
+
+
+def test_a_clock_set_back_a_day_in_the_same_zone_is_still_said(lease_key, tmp_path, monkeypatch):
+    clock, mark = _clock_after(lease_key, tmp_path, monkeypatch, "2026-12-08 America/Port-au-Prince\n", "America/Port-au-Prince", "2026-12-07")
+    assert clock == "back" and mark == ["2026-12-08", "America/Port-au-Prince"]          # the recorded date is kept
+
+
+def test_a_clock_set_back_more_than_a_day_across_zones_is_still_said(lease_key, tmp_path, monkeypatch):
+    clock, mark = _clock_after(lease_key, tmp_path, monkeypatch, "2026-12-09\n", "America/Port-au-Prince", "2026-12-07")
+    assert clock == "back" and mark == ["2026-12-09"]

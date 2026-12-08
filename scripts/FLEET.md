@@ -275,7 +275,11 @@ Every box carries a small signed lease (`/etc/iiab/fleet-lease.json`, Ed25519 th
 `openssl` binary; the hub holds the key at `/etc/iiab/fleet-lease.key`, the boxes its public
 half). The box's own agent reads it daily (`fleet-lease.timer`, 06:10) and applies the ladder
 itself; the hub only issues, renews and revokes. Thirty days for an online box, ninety for an
-offline one; the grace after expiry is the box's `grace_days` (thirty offline).
+offline one; the grace after expiry is the box's `grace_days` (thirty offline). The agent dates
+each reading in the box's `TIMEZONE` (in UTC while the box has no agent configuration) and keeps
+the latest date, with its zone, in `/var/lib/fleet/lease-clock`: a reading dated earlier says the
+clock went back, and the check warns. A date kept in another zone may be a day ahead without the
+clock moving, so the box's first reading once its configuration names its zone says nothing.
 
 ```
 fleet lease keygen                 # once, on the hub (backed up with the control plane)
