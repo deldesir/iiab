@@ -439,6 +439,10 @@ ai_gateway_jobs:
     on_calendar:
       - '*:0/10:00'
     timer_description: Timer for the recordings sweep (every 10 min)
+# Jobs whose timers stay off on this box, by name (keys of ai_gateway_jobs), for example
+# [spiritual, nudge] in local_vars. Their units are still installed, so a job can be run by
+# hand; only the timer is disabled and stopped. A name that is not a job stops the run.
+ai_gateway_jobs_off: []
 # The operator's private stores, the gateway's user only (0700, outside every web root): the
 # recordings (talkmaster's store: originals, derived files) and the Anki client's collection
 # folder (`jwlinker anki`, a syncing device; never the sync server's own folder). Both are in
@@ -472,7 +476,7 @@ ai_gateway_units: >-
      + ai_gateway_job_units
      + (ai_gateway_maintenance_units | product(['.service.j2', '.timer.j2']) | map('join') | list) }}
 ai_gateway_timers: >-
-  {{ (ai_gateway_jobs | list | map('regex_replace', '^', 'ai-gateway-') | map('regex_replace', '$', '.timer') | list)
+  {{ (ai_gateway_jobs | list | reject('in', ai_gateway_jobs_off) | map('regex_replace', '^', 'ai-gateway-') | map('regex_replace', '$', '.timer') | list)
      + (['pipeline-health-check.timer', 'supply-check.timer', 'deps-refresh.timer', 'dependabot-merge.timer', 'second-brain-backup.timer'] if ai_gateway_profile != 'retail' else []) }}
 
 ai_gateway_service:

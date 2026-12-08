@@ -56,12 +56,25 @@
   become: true
   become_user: postgres
 
+- name: Every name in ai_gateway_jobs_off must be a job of the gateway
+  ansible.builtin.assert:
+    that: ai_gateway_jobs_off | difference(ai_gateway_jobs | list) | length == 0
+    fail_msg: "Not a gateway job: {{ ai_gateway_jobs_off | difference(ai_gateway_jobs | list) | join(', ') }}"
+
 - name: Enable and restart, or disable and stop, the AI Gateway and its job timers (roles/uv-service)
   ansible.builtin.include_role:
     name: uv-service
     tasks_from: enable
   vars:
     uv_service: "{{ ai_gateway_service }}"
+
+- name: Disable and stop the timers of the jobs left off (ai_gateway_jobs_off)
+  ansible.builtin.systemd:
+    name: "ai-gateway-{{ item }}.timer"
+    enabled: false
+    state: stopped
+  loop: "{{ ai_gateway_jobs_off }}"
+  become: true
 
 - name: Configure Nginx for AI Gateway
   ansible.builtin.include_tasks: nginx.yml
