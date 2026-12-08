@@ -230,11 +230,12 @@ if [ -f /etc/iiab/fleet.yml ]; then
     echo "fleet control plane ok"
 fi
 
-# ── Folders the operator names ─────────────────────────────────────────────────────────────
+# ── Folders and files the operator names ───────────────────────────────────────────────────
 # /etc/iiab/second-brain-backup.dirs lists, one absolute path per line (# starts a comment),
-# folders kept on this box that none of the stores above covers: a working folder of
-# hand-made files, a repository that lives only here. Each is tarred whole, its git history
-# included, into extra/<path>.tar.gz, so a new folder needs a line there and no change here.
+# folders and files kept on this box that none of the stores above covers: a working folder
+# of hand-made files, a repository that lives only here, a settings file in a folder too big
+# to take whole. Each is tarred, a folder whole with its git history, into
+# extra/<path>.tar.gz, so a new one needs a line there and no change here.
 if [ -f /etc/iiab/second-brain-backup.dirs ]; then
     mkdir -p "$DEST/$STAMP/extra"
     while IFS= read -r dir || [ -n "$dir" ]; do
@@ -245,17 +246,17 @@ if [ -f /etc/iiab/second-brain-backup.dirs ]; then
         [ -n "$dir" ] || continue
         case "$dir" in
             /?*) ;;
-            *) echo "WARN: '$dir' in second-brain-backup.dirs is not an absolute folder; skipped" >&2
+            *) echo "WARN: '$dir' in second-brain-backup.dirs is not an absolute path; skipped" >&2
                continue ;;
         esac
-        if [ ! -d "$dir" ]; then
+        if [ ! -d "$dir" ] && [ ! -f "$dir" ]; then
             echo "WARN: $dir (second-brain-backup.dirs) does not exist" >&2
             continue
         fi
         name=$(echo "${dir#/}" | tr '/ ' '__')
         tar -czf "$DEST/$STAMP/extra/$name.tar.gz" --exclude=__pycache__ \
             -C "$(dirname "$dir")" "$(basename "$dir")" \
-            && echo "folder ok: $dir" || echo "WARN: $dir backup failed" >&2
+            && echo "extra ok: $dir" || echo "WARN: $dir backup failed" >&2
     done < /etc/iiab/second-brain-backup.dirs
 fi
 
