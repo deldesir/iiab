@@ -1,8 +1,8 @@
-# Fresh cloud images fire apt-daily/unattended-upgrades on first boot; racing
-# them fails random apt tasks with "could not get dpkg lock". Stop the timers
-# for this boot (they re-arm on reboot) and wait out any in-flight run.
+# On a fresh image, apt-daily and unattended-upgrades can hold the dpkg lock
+# during the first boot. Stop their timers for this run (they start again at
+# the next boot) and wait up to 10 minutes for a run already in progress.
 
-- name: Stop apt-daily timers for the install window (they re-arm on next boot)
+- name: Stop the apt-daily timers for this install (they start again at the next boot)
   systemd:
     name: "{{ item }}"
     state: stopped
@@ -11,6 +11,18 @@
     - apt-daily-upgrade.timer
   failed_when: False
 
-- name: Wait for the dpkg/apt lock to be released (up to 10 min)
-  command: flock -w 600 /var/lib/dpkg/lock-frontend true
+# apt and dpkg take fcntl locks, which flock(1) does not see, so the wait
+# uses Python's fcntl.lockf.
+- name: Wait up to 10 minutes for the dpkg lock to be released
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import fcntl, signal, sys
+        signal.signal(signal.SIGALRM, lambda *_: sys.exit("The dpkg lock is still held after 10 minutes"))
+        signal.alarm(600)
+        for path in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"):
+            with open(path, "a") as f:
+                fcntl.lockf(f, fcntl.LOCK_EX)
   changed_when: False
