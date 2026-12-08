@@ -127,6 +127,13 @@ if [ -d /opt/iiab/msf-gonaives ]; then
         && echo "directory folder ok" || echo "WARN: directory folder backup failed" >&2
 fi
 
+# The owner's life map and its study notes (/library/life, root only). The map itself is also
+# a private git repository; the study notes exist only here.
+if [ -d /library/life ]; then
+    tar -czf "$DEST/$STAMP/life.tar.gz" -C /library life \
+        && echo "life map ok" || echo "WARN: life map backup failed" >&2
+fi
+
 # Operator quick-capture log — one-line jots (tickets, notes, people, pioneer
 # hours) that feed the deliverable jobs and the shepherd/KG bridge. Nowhere else.
 cp -a /opt/iiab/ai-gateway/data/captures.jsonl "$DEST/$STAMP/captures.jsonl" 2>/dev/null \
