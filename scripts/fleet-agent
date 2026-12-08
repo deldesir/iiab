@@ -981,17 +981,23 @@ def lease(c: dict, today: dt.date | None = None) -> int:
         m = re.search(r"lease: stage (notice|restricted|readonly)\b", head)
         prev = {"enforced": m[1] if m else "", "nginx": "pending"}   # whether nginx took the last change went with the record: reload once more
         print(f"lease: the state file was unreadable; taking the enforced stage from the nginx include ({prev['enforced'] or 'none'})")
-    today = today or dt.datetime.now(ZoneInfo(c.get("TIMEZONE") or "UTC")).date()
+    zone = c.get("TIMEZONE") or "UTC"
+    today = today or dt.datetime.now(ZoneInfo(zone)).date()
     st = {"checked": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "state": "unleased", "ladder": False, "enforced": prev.get("enforced", ""), "clock": "ok"}
     hw = STATE / "lease-clock"
     try:
-        mark = dt.date.fromisoformat(hw.read_text().strip()) if hw.exists() else None
+        words = hw.read_text().split() if hw.exists() else []
+        mark = dt.date.fromisoformat(words[0]) if words else None
+        mark_zone = words[1] if len(words) > 1 else "UTC"   # a mark that holds only a date was dated in UTC
     except (ValueError, OSError):
-        mark = None                               # an unreadable mark is written again, not a reason to stop
-    if mark and today < mark:
+        mark, mark_zone = None, zone              # an unreadable mark is written again, not a reason to stop
+    # the same instant falls on dates at most a day apart in two zones: a mark dated in another zone (the
+    # box's first check once its configuration names its timezone) is ahead by a day at most without the clock moving
+    slack = dt.timedelta(days=0 if mark_zone == zone else 1)
+    if mark and today < mark - slack:
         st["clock"] = "back"                      # today is earlier than the last recorded date; the recorded date is kept
     else:
-        put(hw, today.isoformat() + "\n")
+        put(hw, f"{today.isoformat()} {zone}\n")
     if LEASE.exists():
         try:
             doc = json.loads(LEASE.read_text())
