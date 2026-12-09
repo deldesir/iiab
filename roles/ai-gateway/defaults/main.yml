@@ -198,6 +198,10 @@ ai_gateway_mempalace_backend: "chromadb"
 # SiYuan Knowledge Wiki integration (enable in Phase 4)
 ai_gateway_siyuan_wiki_enabled: false
 ai_gateway_siyuan_api_url: "http://localhost:6806"
+# SiYuan notebooks the gateway must never read or write, by exact name. The role creates any
+# that is missing (empty) and passes the list to the gateway as SIYUAN_EXCLUDED_NOTEBOOKS.
+# e.g. ai_gateway_siyuan_closed_notebooks: ["Private notes"]
+ai_gateway_siyuan_closed_notebooks: []
 
 # Contact directory line (docs/contact-sync.md). Both optional, set in
 # local_vars.yml; empty keeps the assistant's own workspace and channel.

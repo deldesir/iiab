@@ -61,6 +61,10 @@
     that: ai_gateway_jobs_off | difference(ai_gateway_jobs | list) | length == 0
     fail_msg: "Not a gateway job: {{ ai_gateway_jobs_off | difference(ai_gateway_jobs | list) | join(', ') }}"
 
+- name: Make sure the closed SiYuan notebooks exist (ai_gateway_siyuan_closed_notebooks)
+  ansible.builtin.include_tasks: siyuan-closed-notebooks.yml
+  when: ai_gateway_enabled and ai_gateway_siyuan_closed_notebooks | length > 0
+
 - name: Enable and restart, or disable and stop, the AI Gateway and its job timers (roles/uv-service)
   ansible.builtin.include_role:
     name: uv-service
