@@ -1,0 +1,42 @@
+---
+# The notebooks named in ai_gateway_siyuan_closed_notebooks exist in SiYuan before the
+# gateway starts with them in SIYUAN_EXCLUDED_NOTEBOOKS: a missing one is created, empty,
+# so a new box gets it from this role alone. Names are matched exactly.
+
+- name: A SiYuan API token is needed to check the closed notebooks
+  ansible.builtin.assert:
+    that: ai_gateway_siyuan_token | length > 0
+    fail_msg: "ai_gateway_siyuan_closed_notebooks is set, but ai_gateway_siyuan_token (siyuan_api_token) is empty"
+    quiet: true
+
+- name: List the SiYuan notebooks
+  ansible.builtin.uri:
+    url: "{{ ai_gateway_siyuan_api_url }}/api/notebook/lsNotebooks"
+    method: POST
+    body_format: json
+    body: {}
+    headers:
+      Authorization: "Token {{ ai_gateway_siyuan_token }}"
+    return_content: true
+  register: ai_gateway_siyuan_notebook_list
+  failed_when: ai_gateway_siyuan_notebook_list.status != 200 or (ai_gateway_siyuan_notebook_list.json.code | default(-1)) != 0
+  retries: 3
+  delay: 5
+  until: ai_gateway_siyuan_notebook_list.status == 200
+  no_log: true
+
+- name: Create each closed notebook SiYuan does not have yet
+  ansible.builtin.uri:
+    url: "{{ ai_gateway_siyuan_api_url }}/api/notebook/createNotebook"
+    method: POST
+    body_format: json
+    body:
+      name: "{{ item }}"
+    headers:
+      Authorization: "Token {{ ai_gateway_siyuan_token }}"
+    return_content: true
+  loop: "{{ ai_gateway_siyuan_closed_notebooks | difference(ai_gateway_siyuan_notebook_list.json.data.notebooks | map(attribute='name') | list) }}"
+  register: ai_gateway_siyuan_notebook_created
+  failed_when: ai_gateway_siyuan_notebook_created.status != 200 or (ai_gateway_siyuan_notebook_created.json.code | default(-1)) != 0
+  changed_when: true
+  no_log: true
