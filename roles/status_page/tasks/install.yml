@@ -1,0 +1,42 @@
+- name: Refuse to install without a repository and a script, both set in local_vars
+  ansible.builtin.assert:
+    that:
+      - status_page_repo | length > 0
+      - status_page_script | length > 0
+      - not status_page_script is match('/')
+      - "'..' not in status_page_script"
+    fail_msg: "PLEASE SET 'status_page_repo' AND 'status_page_script' (a path inside the repository) IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Clone the repository at its version, resetting any change in the copy the box runs, in {{ status_page_dir }}
+  ansible.builtin.git:
+    repo: "{{ status_page_repo }}"
+    dest: "{{ status_page_dir }}"
+    version: "{{ status_page_version }}"
+    force: true
+    update: true
+
+- name: Keep the clone for root alone, in {{ status_page_dir }}
+  ansible.builtin.file:
+    path: "{{ status_page_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Check that the script is in the repository
+  ansible.builtin.stat:
+    path: "{{ status_page_dir }}/{{ status_page_script }}"
+  register: status_page_script_file
+
+- name: Refuse a script the repository does not hold
+  ansible.builtin.assert:
+    that: status_page_script_file.stat.exists and status_page_script_file.stat.isreg
+    fail_msg: "{{ status_page_script }} IS NOT A FILE OF {{ status_page_repo }} AT {{ status_page_version }}"
+    quiet: true
+
+- name: Record status_page as installed in {{ iiab_state_file }}
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: "^status_page_installed"
+    line: "status_page_installed: True"

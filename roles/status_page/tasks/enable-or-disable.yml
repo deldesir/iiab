@@ -1,0 +1,14 @@
+- name: Install the command from template, for root alone, at {{ status_page_command }}
+  ansible.builtin.template:
+    src: status-page.sh.j2
+    dest: "{{ status_page_command }}"
+    owner: root
+    group: root
+    mode: "0700"
+  when: status_page_enabled
+
+- name: Remove the command, when disabled, at {{ status_page_command }}
+  ansible.builtin.file:
+    path: "{{ status_page_command }}"
+    state: absent
+  when: not status_page_enabled

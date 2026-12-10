@@ -1,0 +1,4 @@
+#!/bin/sh
+# {{ status_page_command }}: prints the status page (roles/status_page). Written by Ansible;
+# a change here is lost at the next role run: change local_vars and run the role instead.
+exec /usr/bin/python3 -I {{ (status_page_dir ~ '/' ~ status_page_script) | quote }}{% for arg in status_page_args %} {{ arg | quote }}{% endfor %} "$@"
