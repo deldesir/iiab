@@ -5,7 +5,8 @@
       - status_page_script | length > 0
       - not status_page_script is match('/')
       - "'..' not in status_page_script"
-    fail_msg: "PLEASE SET 'status_page_repo' AND 'status_page_script' (a path inside the repository) IN: /etc/iiab/local_vars.yml"
+      - status_page_args is sequence and status_page_args is not string
+    fail_msg: "PLEASE SET 'status_page_repo', 'status_page_script' (a path inside the repository) AND, IF ANY, 'status_page_args' (A LIST) IN: /etc/iiab/local_vars.yml"
     quiet: true
 
 - name: Clone the repository at its version, resetting any change in the copy the box runs, in {{ status_page_dir }}

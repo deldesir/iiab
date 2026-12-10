@@ -38,6 +38,7 @@ def test_install_refuses_an_empty_repository_or_script_or_a_path_out_of_the_clon
     check = tasks("install.yml")[0]["ansible.builtin.assert"]["that"]
     assert "status_page_repo | length > 0" in check and "status_page_script | length > 0" in check
     assert any("'..'" in c for c in check) and any("match('/')" in c for c in check)
+    assert "status_page_args is sequence and status_page_args is not string" in check
 
 
 def test_the_clone_and_the_command_are_for_root_alone():
@@ -54,11 +55,13 @@ def test_disabling_removes_the_command():
     assert off["when"] == "not status_page_enabled"
 
 
-def test_every_run_moves_the_clone_to_its_version():
+def test_every_run_while_enabled_moves_the_clone_to_its_version_and_disabling_needs_no_clone():
     main = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
     block = next(t for t in main if "block" in t)["block"]
     include = next(t for t in block if t.get("ansible.builtin.include_tasks") == "install.yml")
-    assert "when" not in include                       # not only on the first install
+    assert include["when"] == "status_page_enabled"     # every run while enabled, not only the first
+    switch = next(t for t in block if t.get("ansible.builtin.include_tasks") == "enable-or-disable.yml")
+    assert "when" not in switch                        # removing the command needs neither the repository nor the network
     clone = next(t for t in tasks("install.yml") if "ansible.builtin.git" in t)["ansible.builtin.git"]
     assert clone["update"] is True and clone["force"] is True and clone["version"] == "{{ status_page_version }}"
 

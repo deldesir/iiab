@@ -28,4 +28,4 @@ The script reaches the box with the role, never by hand in the clone: `./runrole
 
 ## Remove It
 
-`status_page_enabled: False` and a role run remove the command; the clone stays until it is deleted.
+`status_page_enabled: False` and a role run remove the command, without reading the repository; the clone stays until it is deleted.

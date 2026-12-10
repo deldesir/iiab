@@ -15,8 +15,9 @@
 - name: Install, then enable or disable the status page command
   block:
 
-    - name: Clone the repository at its version (every run, so a new version arrives with the role)
+    - name: Clone the repository at its version (every run while enabled, so a new version arrives with the role)
       ansible.builtin.include_tasks: install.yml
+      when: status_page_enabled
 
     - name: Put the command on the PATH, or take it away
       ansible.builtin.include_tasks: enable-or-disable.yml
