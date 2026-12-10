@@ -579,6 +579,10 @@ olivetin_enabled: False
 fleet_agent_install: False
 fleet_agent_enabled: False
 
+# One fixed command that prints a status page made by a script from a git repository -- see roles/status_page
+status_page_install: False
+status_page_enabled: False
+
 # SSL/HTTPS Configuration
 ssl_install: True
 ssl_enabled: True

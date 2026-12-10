@@ -33,6 +33,11 @@
     name: vnstat
   when: vnstat_install and not is_proot
 
+- name: STATUS PAGE
+  include_role:
+    name: status_page
+  when: status_page_install
+
 - name: Recording STAGE 8 HAS COMPLETED ======================
   lineinfile:
     path: "{{ iiab_env_file }}"

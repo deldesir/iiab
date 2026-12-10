@@ -1,0 +1,51 @@
+# We assume 0-init/tasks/validate_vars.yml has been run, so the vars are defined.
+
+- name: Assert that "status_page_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: status_page_install is sameas true
+    fail_msg: "PLEASE SET 'status_page_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "status_page_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: status_page_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'status_page_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Install, then enable or disable the status page command
+  block:
+
+    - name: Clone the repository at its version (every run while enabled, so a new version arrives with the role)
+      ansible.builtin.include_tasks: install.yml
+      when: status_page_enabled
+
+    - name: Put the command on the PATH, or take it away
+      ansible.builtin.include_tasks: enable-or-disable.yml
+
+    - name: Add 'status_page' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+        section: status_page
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: status-page
+        - option: description
+          value: '"One fixed command that prints a status page made by a script, read at a keyboard or over SSH."'
+        - option: status_page_install
+          value: "{{ status_page_install }}"
+        - option: status_page_enabled
+          value: "{{ status_page_enabled }}"
+        - option: status_page_version
+          value: "{{ status_page_version }}"
+        - option: status_page_command
+          value: "{{ status_page_command }}"
+
+  rescue:
+
+    - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error

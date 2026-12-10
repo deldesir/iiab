@@ -1,0 +1,21 @@
+# status_page_install: False
+# status_page_enabled: False
+
+# All above are set in: github.com/iiab/iiab/blob/master/vars/default_vars.yml
+# If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
+
+# The repository that holds the script, and the version the box runs (a branch or a tag). Both are
+# set in /etc/iiab/local_vars.yml: the role refuses to install without a repository and a script.
+status_page_repo: ""
+status_page_version: main
+
+# Where the repository is cloned. Root only: the script and what it prints may be private.
+status_page_dir: /opt/iiab/status-page
+
+# The script, as a path inside the repository (for example tools/page.py), and the arguments the
+# command always passes to it before its own.
+status_page_script: ""
+status_page_args: []
+
+# The command that runs it.
+status_page_command: /usr/local/bin/status-page
