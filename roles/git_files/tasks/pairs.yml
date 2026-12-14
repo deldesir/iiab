@@ -1,0 +1,28 @@
+# Sets git_files_pairs: each file the clone tracks under each source of git_files_list, as 'src'
+# (its path in the clone) and 'dest' (its place on the box). With git_files_strict, a source the
+# clone does not track stops the run; without it, such a source has no files yet.
+
+- name: Start an empty list of pairs
+  ansible.builtin.set_fact:
+    git_files_pairs: []
+
+- name: List the files the clone tracks under each source
+  ansible.builtin.command:
+    argv: "{{ ['git', '-c', 'core.quotePath=false', '-C', git_files_dir, 'ls-files']
+              + (['--error-unmatch'] if git_files_strict else []) + ['--', item.src | regex_replace('/+$', '')] }}"
+  loop: "{{ git_files_list }}"
+  loop_control:
+    label: "{{ item.src }}"
+  register: git_files_tracked
+  changed_when: false
+
+- name: Pair each tracked file with its place on the box
+  ansible.builtin.set_fact:
+    git_files_pairs: "{{ git_files_pairs + [{'src': item.1, 'dest': git_files_place}] }}"
+  loop: "{{ git_files_tracked.results | subelements('stdout_lines') }}"
+  loop_control:
+    label: "{{ item.1 }}"
+  vars:
+    git_files_source: "{{ item.0.item.src | regex_replace('/+$', '') }}"
+    git_files_place: "{{ item.0.item.dest if item.1 == git_files_source
+                         else (item.0.item.dest | regex_replace('/+$', '')) ~ '/' ~ item.1[git_files_source | length + 1:] }}"

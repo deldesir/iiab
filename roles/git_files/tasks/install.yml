@@ -1,0 +1,103 @@
+- name: Refuse to install without a repository and a list of files, both set in local_vars
+  ansible.builtin.assert:
+    that:
+      - git_files_repo | length > 0
+      - git_files_list is sequence and git_files_list is not string and git_files_list | length > 0
+      - git_files_list | reject('mapping') | list | length == 0
+      - git_files_list | rejectattr('src', 'defined') | list | length == 0
+      - git_files_list | rejectattr('dest', 'defined') | list | length == 0
+      - git_files_list | map(attribute='src') | map('string') | reject('match', '[^/]') | list | length == 0
+      - git_files_list | map(attribute='src') | map('string') | select('search', '(^|/)[.][.]?(/|$)') | list | length == 0
+      - git_files_list | map(attribute='dest') | map('string') | reject('match', '/[^/]') | list | length == 0
+      - git_files_list | map(attribute='dest') | map('string') | select('search', '(^|/)[.][.]?(/|$)') | list | length == 0
+      - git_files_overwrite | type_debug == 'bool'
+    fail_msg: "PLEASE SET 'git_files_repo' AND 'git_files_list' (EACH ITEM A 'src' INSIDE THE REPOSITORY AND AN ABSOLUTE 'dest') IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Look for the clone
+  ansible.builtin.stat:
+    path: "{{ git_files_dir }}/.git"
+  register: git_files_clone
+
+- name: Clone the repository at its version, the first time
+  ansible.builtin.git:
+    repo: "{{ git_files_repo }}"
+    dest: "{{ git_files_dir }}"
+    version: "{{ git_files_version }}"
+  when: not git_files_clone.stat.exists
+
+# The role runs as root, so the clone and the folders it makes are root's; mode 0700 keeps them so.
+- name: Keep the clone for root alone
+  ansible.builtin.file:
+    path: "{{ git_files_dir }}"
+    state: directory
+    mode: "0700"
+
+# The clone still holds the version copied at the last run (on the first run, the version just
+# cloned): a file on the box that differs from it was changed on the box.
+- name: Pair the files of the last version with their places on the box
+  ansible.builtin.include_tasks: pairs.yml
+  vars:
+    git_files_strict: false
+
+- name: Compare each file on the box with the last version
+  ansible.builtin.command:
+    argv: [cmp, -s, "{{ git_files_dir }}/{{ item.src }}", "{{ item.dest }}"]
+  loop: "{{ git_files_pairs }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: git_files_compare
+  changed_when: false
+  failed_when: git_files_compare.rc not in [0, 1, 2]    # 1: the files differ; 2: no file on the box yet
+
+- name: Stop when a file was changed on the box since the last run, unless git_files_overwrite
+  ansible.builtin.assert:
+    that: git_files_overwrite or git_files_changed | length == 0
+    fail_msg: "CHANGED ON THE BOX SINCE THE LAST RUN: {{ git_files_changed | join(', ') }}. BRING EACH CHANGE INTO THE REPOSITORY, OR SET 'git_files_overwrite: True' FOR ONE RUN TO COPY OVER IT."
+    quiet: true
+  vars:
+    git_files_changed: "{{ git_files_compare.results | selectattr('rc', 'equalto', 1) | map(attribute='item.dest') | list }}"
+
+- name: Move the clone to its version, resetting any change in it
+  ansible.builtin.git:
+    repo: "{{ git_files_repo }}"
+    dest: "{{ git_files_dir }}"
+    version: "{{ git_files_version }}"
+    force: true
+    update: true
+
+- name: Pair the files of this version with their places on the box
+  ansible.builtin.include_tasks: pairs.yml
+  vars:
+    git_files_strict: true
+
+- name: Look for each destination's folder
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ git_files_pairs | map(attribute='dest') | map('dirname') | unique | list }}"
+  register: git_files_folders
+
+- name: Make the destination folders that are missing, for root alone
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ git_files_folders.results | rejectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Copy each file to its place on the box, with the mode the clone gives it
+  ansible.builtin.copy:
+    src: "{{ git_files_dir }}/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    mode: preserve
+  loop: "{{ git_files_pairs }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Record git_files as installed in {{ iiab_state_file }}
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: "^git_files_installed"
+    line: "git_files_installed: True"

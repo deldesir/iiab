@@ -38,6 +38,11 @@
     name: status_page
   when: status_page_install
 
+- name: GIT FILES
+  include_role:
+    name: git_files
+  when: git_files_install
+
 - name: Recording STAGE 8 HAS COMPLETED ======================
   lineinfile:
     path: "{{ iiab_env_file }}"
