@@ -52,7 +52,7 @@ def box(tmp_path):
     return {"tmp": tmp_path, "repo": repo, "place": place}
 
 
-def play(box, **extra):
+def play(box, check=False, **extra):
     values = {
         "git_files_install": True, "git_files_enabled": True, "git_files_overwrite": False,
         "git_files_repo": f"file://{box['repo']}", "git_files_version": "main",
@@ -71,7 +71,8 @@ def play(box, **extra):
                ANSIBLE_PYTHON_INTERPRETER="auto_silent", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
                ANSIBLE_INVENTORY_UNPARSED_WARNING="false", ANSIBLE_RETRY_FILES_ENABLED="false")
     run = subprocess.run([PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
-                          str(box["tmp"] / "play.yml")], capture_output=True, text=True, env=env, timeout=300,
+                          *(["--check"] if check else []), str(box["tmp"] / "play.yml")],
+                         capture_output=True, text=True, env=env, timeout=300,
                          cwd=box["tmp"])
     recap = next((line for line in run.stdout.splitlines() if line.startswith("localhost")), "")
     return run.returncode, run.stdout + run.stderr, recap
@@ -169,4 +170,92 @@ def test_disabled_the_role_leaves_every_file_where_it_is(box):
     (box["place"] / "notes.txt").write_text("changed on the box\n")
     rc, out, _ = play(box, git_files_enabled=False, git_files_repo="")
     assert rc == 0, out
+    assert read(box, "notes.txt") == "changed on the box\n"
+
+
+def commit(box, message="next"):
+    git(box["repo"], "add", "-A")
+    git(box["repo"], "commit", "-q", "-m", message)
+
+
+@needs_ansible
+def test_a_file_new_in_this_version_does_not_copy_over_a_different_file_already_there(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "tools" / "added.txt").write_text("from the repository\n")
+    commit(box)
+    (box["place"] / "tools" / "added.txt").write_text("made on the box\n")
+    rc, out, _ = play(box)
+    assert rc != 0 and "added.txt" in out
+    assert read(box, "tools/added.txt") == "made on the box\n"
+
+
+@needs_ansible
+def test_a_run_that_stops_after_the_clone_moved_leaves_the_next_run_clean(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").unlink()
+    (box["repo"] / "tools" / "run.sh").write_text("#!/bin/sh\necho v2\n")
+    commit(box)
+    rc, out, _ = play(box)                                       # notes.txt is gone from this version
+    assert rc != 0 and "notes.txt" in out
+    rc, out, _ = play(box, git_files_list=[{"src": "tools", "dest": str(box["place"] / "tools")}])
+    assert rc == 0, out                                          # no file is taken for changed on the box
+    assert read(box, "tools/run.sh") == "#!/bin/sh\necho v2\n"
+
+
+@needs_ansible
+def test_a_file_already_at_this_version_on_the_box_is_not_taken_for_a_change(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    (box["place"] / "notes.txt").write_text("notes v2\n")          # as after a run that stopped halfway
+    rc, out, _ = play(box)
+    assert rc == 0, out
+
+
+@needs_ansible
+def test_a_link_or_a_folder_at_a_place_on_the_box_is_refused(box):
+    (box["tmp"] / "elsewhere.txt").write_text("notes v1\n")
+    (box["place"] / "notes.txt").symlink_to(box["tmp"] / "elsewhere.txt")
+    rc, out, _ = play(box)
+    assert rc != 0 and "NOT A PLAIN FILE ON THE BOX" in out
+    assert (box["place"] / "notes.txt").is_symlink()
+    (box["place"] / "notes.txt").unlink()
+    (box["place"] / "notes.txt").mkdir()
+    rc, out, _ = play(box)
+    assert rc != 0 and "NOT A PLAIN FILE ON THE BOX" in out
+
+
+@needs_ansible
+def test_a_file_on_the_box_keeps_its_mode(box):
+    (box["place"] / "notes.txt").write_text("notes v1\n")
+    (box["place"] / "notes.txt").chmod(0o600)
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    rc, out, recap = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v2\n" and stat.S_IMODE(os.stat(box["place"] / "notes.txt").st_mode) == 0o600
+    assert "changed=0" in play(box)[2]
+
+
+@needs_ansible
+def test_a_link_tracked_by_the_repository_is_refused(box):
+    (box["repo"] / "tools" / "outside").symlink_to("/etc/hostname")
+    commit(box)
+    rc, out, _ = play(box)
+    assert rc != 0 and "ONLY PLAIN FILES" in out and not (box["place"] / "tools" / "outside").exists()
+
+
+@needs_ansible
+def test_a_source_is_a_path_not_a_pattern(box):
+    rc, out, _ = play(box, git_files_list=[{"src": "tools/*.sh", "dest": str(box["place"] / "x")}])
+    assert rc != 0 and "NOT IN" in out and not (box["place"] / "x").exists()
+
+
+@needs_ansible
+def test_check_mode_reports_a_change_made_on_the_box(box):
+    assert play(box)[0] == 0
+    (box["place"] / "notes.txt").write_text("changed on the box\n")
+    rc, out, _ = play(box, check=True)
+    assert rc != 0 and "CHANGED ON THE BOX SINCE THE LAST RUN" in out
     assert read(box, "notes.txt") == "changed on the box\n"

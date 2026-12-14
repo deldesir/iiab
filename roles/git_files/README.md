@@ -26,11 +26,13 @@ A private repository is cloned with root's own git credentials on the box; the r
 
 ## What It Copies
 
-Only the files the repository tracks, with the mode the clone gives them (git keeps the executable bit). A folder on the box may hold other files besides them, such as logs or caches: they stay as they are. The role never deletes a file on the box, so a file removed from the repository stays on the box until it is deleted by hand. A destination folder that does not exist is made for root alone (0700).
+Only the plain files the repository tracks: a link or a submodule in the repository, a name that git has to quote, or a name with a `$`, stops the run. A `src` is a path, never a pattern. A folder on the box may hold other files besides the copied ones, such as logs or caches: they stay as they are. The role never deletes a file on the box, so a file removed from the repository stays on the box until it is deleted by hand.
+
+A file already on the box keeps its mode and owner; a new one gets 0755 when git marks it executable, else 0644. A destination folder that does not exist is made for root alone (0700). A place on the box that is a link or a folder stops the run.
 
 ## A File Changed On The Box
 
-Before it copies anything, the role compares each file on the box with the version it copied at its last run (on the first run, the version it has just cloned). When one differs, the file was changed on the box, and the role stops without copying anything, naming the file. Bring the change into the repository and run the role again; or set `git_files_overwrite: True` for one run to copy over it.
+The clone keeps the version copied at the last run that finished, as the ref `refs/git-files/copied`. Before it copies anything, the role compares each file on the box with that copy and with the version it is about to copy. A file that matches neither was changed on the box (on the first run, and for a file new in this version, only the version about to be copied counts), and the role stops without copying anything, naming the file. Bring the change into the repository and run the role again; or set `git_files_overwrite: True` for one run to copy over it. A run that stops halfway leaves the record as it was. In check mode (`--check`) the role reports the same.
 
 A file that a program on the box also writes to stops the run each time that program changes it; keep such a file out of the list.
 
