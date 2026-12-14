@@ -1,0 +1,309 @@
+"""roles/git_files: files copied from a git repository to set places, never deleted, never copied over
+a change made on the box. The runs below play the role on localhost against a scratch repository."""
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROLES = Path(__file__).resolve().parents[2] / "roles"
+ROLE = ROLES / "git_files"
+PLAYBOOK = shutil.which("ansible-playbook")
+needs_ansible = pytest.mark.skipif(not PLAYBOOK or not shutil.which("git"), reason="ansible-playbook and git")
+
+
+def test_the_defaults_name_no_repository_and_no_file():
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    assert defaults["git_files_repo"] == "" and defaults["git_files_list"] == []
+    assert defaults["git_files_overwrite"] is False
+    assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite"}
+
+
+def test_no_timer_service_port_or_web_page():
+    text = "\n".join(p.read_text() for p in ROLE.rglob("*.yml"))
+    for word in ("systemd", "nginx", ".timer", ".service", "listen"):
+        assert word not in text, word
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def box(tmp_path):
+    """A repository with a file and a folder, and the places on the 'box' they go to."""
+    repo = tmp_path / "repo"
+    (repo / "tools" / "sub").mkdir(parents=True)
+    (repo / "notes.txt").write_text("notes v1\n")
+    (repo / "tools" / "run.sh").write_text("#!/bin/sh\necho v1\n")
+    (repo / "tools" / "run.sh").chmod(0o755)
+    (repo / "tools" / "sub" / "deep.txt").write_text("deep v1\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "first")
+    place = tmp_path / "place"
+    (place / "tools").mkdir(parents=True)
+    (place / "tools" / "written-by-the-tools.log").write_text("kept\n")     # not in the repository
+    return {"tmp": tmp_path, "repo": repo, "place": place}
+
+
+def play(box, check=False, **extra):
+    values = {
+        "git_files_install": True, "git_files_enabled": True, "git_files_overwrite": False,
+        "git_files_repo": f"file://{box['repo']}", "git_files_version": "main",
+        "git_files_dir": str(box["tmp"] / "clone"),
+        "git_files_list": [{"src": "notes.txt", "dest": str(box["place"] / "notes.txt")},
+                           {"src": "tools/", "dest": str(box["place"] / "tools")}],
+        "iiab_state_file": str(box["tmp"] / "iiab_state.yml"), "iiab_ini_file": str(box["tmp"] / "iiab.ini"),
+        "skip_role_on_error": False,
+    }
+    values.update(extra)
+    (box["tmp"] / "vars.json").write_text(json.dumps(values))
+    (box["tmp"] / "iiab_state.yml").touch()
+    (box["tmp"] / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n  roles: [git_files]\n")
+    (box["tmp"] / "ansible.cfg").write_text("[defaults]\n")    # not the repository's own, which names the box's Python
+    env = dict(os.environ, ANSIBLE_CONFIG=str(box["tmp"] / "ansible.cfg"), ANSIBLE_ROLES_PATH=str(ROLES),
+               ANSIBLE_PYTHON_INTERPRETER="auto_silent", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
+               ANSIBLE_INVENTORY_UNPARSED_WARNING="false", ANSIBLE_RETRY_FILES_ENABLED="false")
+    run = subprocess.run([PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
+                          *(["--check"] if check else []), str(box["tmp"] / "play.yml")],
+                         capture_output=True, text=True, env=env, timeout=300,
+                         cwd=box["tmp"])
+    recap = next((line for line in run.stdout.splitlines() if line.startswith("localhost")), "")
+    return run.returncode, run.stdout + run.stderr, recap
+
+
+def read(box, name):
+    return (box["place"] / name).read_text()
+
+
+@needs_ansible
+def test_the_first_run_copies_every_tracked_file_and_leaves_the_rest_of_the_folder(box):
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v1\n" and read(box, "tools/sub/deep.txt") == "deep v1\n"
+    assert os.stat(box["place"] / "tools" / "run.sh").st_mode & stat.S_IXUSR      # the mode the clone gives it
+    assert read(box, "tools/written-by-the-tools.log") == "kept\n"
+    assert stat.S_IMODE(os.stat(box["tmp"] / "clone").st_mode) == 0o700
+    assert "git_files_installed: True" in (box["tmp"] / "iiab_state.yml").read_text()
+
+
+@needs_ansible
+def test_a_second_run_changes_nothing(box):
+    assert play(box)[0] == 0
+    rc, out, recap = play(box)
+    assert rc == 0 and "changed=0" in recap, out
+
+
+@needs_ansible
+def test_a_change_made_on_the_box_stops_the_run_and_is_kept(box):
+    assert play(box)[0] == 0
+    (box["place"] / "tools" / "run.sh").write_text("#!/bin/sh\necho changed on the box\n")
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    git(box["repo"], "commit", "-q", "-am", "second")
+    rc, out, _ = play(box)
+    assert rc != 0 and "CHANGED ON THE BOX SINCE THE LAST RUN" in out and "run.sh" in out
+    assert read(box, "tools/run.sh") == "#!/bin/sh\necho changed on the box\n"
+    assert read(box, "notes.txt") == "notes v1\n"                              # nothing at all was copied
+
+
+@needs_ansible
+def test_overwrite_copies_over_a_change_made_on_the_box(box):
+    assert play(box)[0] == 0
+    (box["place"] / "notes.txt").write_text("changed on the box\n")
+    rc, out, _ = play(box, git_files_overwrite=True)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v1\n"
+
+
+@needs_ansible
+def test_a_new_version_reaches_the_box_with_its_new_files(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    (box["repo"] / "tools" / "added.txt").write_text("added\n")
+    git(box["repo"], "add", "-A")
+    git(box["repo"], "commit", "-q", "-m", "second")
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v2\n" and read(box, "tools/added.txt") == "added\n"
+
+
+@needs_ansible
+def test_the_first_run_refuses_a_box_whose_files_differ_from_the_repository(box):
+    (box["place"] / "notes.txt").write_text("a copy made by hand\n")
+    rc, out, _ = play(box)
+    assert rc != 0 and "notes.txt" in out
+    assert read(box, "notes.txt") == "a copy made by hand\n"
+
+
+@needs_ansible
+def test_a_source_the_repository_does_not_hold_stops_the_run(box):
+    rc, out, _ = play(box, git_files_list=[{"src": "missing.txt", "dest": str(box["place"] / "missing.txt")}])
+    assert rc != 0 and not (box["place"] / "missing.txt").exists()
+
+
+@needs_ansible
+def test_a_destination_folder_that_is_missing_is_made_for_root_alone(box):
+    rc, out, _ = play(box, git_files_list=[{"src": "tools", "dest": str(box["place"] / "new" / "tools")}])
+    assert rc == 0, out
+    assert read(box, "new/tools/sub/deep.txt") == "deep v1\n"
+    assert stat.S_IMODE(os.stat(box["place"] / "new" / "tools" / "sub").st_mode) == 0o700
+
+
+@needs_ansible
+@pytest.mark.parametrize("item", [{"src": "../notes.txt", "dest": "/x"}, {"src": "/etc/passwd", "dest": "/x"},
+                                  {"src": "notes.txt", "dest": "relative/path"}, {"src": "notes.txt", "dest": "/"},
+                                  {"src": "notes.txt", "dest": "/srv/notes/"}, {"src": "notes.txt"}, "notes.txt"])
+def test_a_source_outside_the_clone_or_a_destination_that_is_not_absolute_is_refused(box, item):
+    rc, out, _ = play(box, git_files_list=[item])
+    assert rc != 0 and "PLEASE SET 'git_files_repo' AND 'git_files_list'" in out
+
+
+@needs_ansible
+def test_disabled_the_role_leaves_every_file_where_it_is(box):
+    assert play(box)[0] == 0
+    (box["place"] / "notes.txt").write_text("changed on the box\n")
+    rc, out, _ = play(box, git_files_enabled=False, git_files_repo="")
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "changed on the box\n"
+
+
+def commit(box, message="next"):
+    git(box["repo"], "add", "-A")
+    git(box["repo"], "commit", "-q", "-m", message)
+
+
+@needs_ansible
+def test_a_file_new_in_this_version_does_not_copy_over_a_different_file_already_there(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "tools" / "added.txt").write_text("from the repository\n")
+    commit(box)
+    (box["place"] / "tools" / "added.txt").write_text("made on the box\n")
+    rc, out, _ = play(box)
+    assert rc != 0 and "added.txt" in out
+    assert read(box, "tools/added.txt") == "made on the box\n"
+
+
+@needs_ansible
+def test_a_run_that_stops_after_the_clone_moved_leaves_the_next_run_clean(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").unlink()
+    (box["repo"] / "tools" / "run.sh").write_text("#!/bin/sh\necho v2\n")
+    commit(box)
+    rc, out, _ = play(box)                                       # notes.txt is gone from this version
+    assert rc != 0 and "notes.txt" in out
+    rc, out, _ = play(box, git_files_list=[{"src": "tools", "dest": str(box["place"] / "tools")}])
+    assert rc == 0, out                                          # no file is taken for changed on the box
+    assert read(box, "tools/run.sh") == "#!/bin/sh\necho v2\n"
+
+
+@needs_ansible
+def test_a_file_already_at_this_version_on_the_box_is_not_taken_for_a_change(box):
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    (box["place"] / "notes.txt").write_text("notes v2\n")          # as after a run that stopped halfway
+    rc, out, _ = play(box)
+    assert rc == 0, out
+
+
+@needs_ansible
+def test_a_link_or_a_folder_at_a_place_on_the_box_is_refused(box):
+    (box["tmp"] / "elsewhere.txt").write_text("notes v1\n")
+    (box["place"] / "notes.txt").symlink_to(box["tmp"] / "elsewhere.txt")
+    rc, out, _ = play(box)
+    assert rc != 0 and "NOT A PLAIN FILE ON THE BOX" in out
+    assert (box["place"] / "notes.txt").is_symlink()
+    (box["place"] / "notes.txt").unlink()
+    (box["place"] / "notes.txt").mkdir()
+    rc, out, _ = play(box)
+    assert rc != 0 and "NOT A PLAIN FILE ON THE BOX" in out
+
+
+@needs_ansible
+def test_a_file_on_the_box_keeps_its_mode(box):
+    (box["place"] / "notes.txt").write_text("notes v1\n")
+    (box["place"] / "notes.txt").chmod(0o600)
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    rc, out, recap = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v2\n" and stat.S_IMODE(os.stat(box["place"] / "notes.txt").st_mode) == 0o600
+    assert "changed=0" in play(box)[2]
+
+
+@needs_ansible
+def test_a_link_tracked_by_the_repository_is_refused(box):
+    (box["repo"] / "tools" / "outside").symlink_to("/etc/hostname")
+    commit(box)
+    rc, out, _ = play(box)
+    assert rc != 0 and "ONLY PLAIN FILES" in out and not (box["place"] / "tools" / "outside").exists()
+
+
+@needs_ansible
+def test_a_source_is_a_path_not_a_pattern(box):
+    rc, out, _ = play(box, git_files_list=[{"src": "tools/*.sh", "dest": str(box["place"] / "x")}])
+    assert rc != 0 and "NOT IN" in out and not (box["place"] / "x").exists()
+
+
+@needs_ansible
+def test_check_mode_reports_a_change_made_on_the_box(box):
+    assert play(box)[0] == 0
+    (box["place"] / "notes.txt").write_text("changed on the box\n")
+    rc, out, _ = play(box, check=True)
+    assert rc != 0 and "CHANGED ON THE BOX SINCE THE LAST RUN" in out
+    assert read(box, "notes.txt") == "changed on the box\n"
+
+
+@needs_ansible
+def test_two_files_for_one_place_are_refused(box):
+    place = str(box["place"] / "notes.txt")
+    rc, out, _ = play(box, git_files_list=[{"src": "notes.txt", "dest": place}, {"src": "tools/sub/deep.txt", "dest": place}])
+    assert rc != 0 and not (box["place"] / "notes.txt").exists()
+    rc, out, _ = play(box, git_files_list=[{"src": "tools", "dest": str(box["place"] / "t")},
+                                          {"src": "tools/run.sh", "dest": str(box["place"] / "t" / "run.sh")}])
+    assert rc != 0 and "two files for one place" in out
+
+
+@needs_ansible
+def test_files_the_checkout_converts_are_not_taken_for_a_change(box):
+    (box["repo"] / ".gitattributes").write_text("*.txt text eol=crlf\n")
+    commit(box)                                          # the clone checks the .txt files out with CRLF
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert (box["place"] / "notes.txt").read_bytes() == b"notes v1\r\n"
+    rc, out, recap = play(box)
+    assert rc == 0 and "changed=0" in recap, out
+
+
+@needs_ansible
+def test_a_place_left_out_of_the_list_for_a_while_is_not_taken_for_a_change(box):
+    assert play(box)[0] == 0
+    only_tools = [{"src": "tools", "dest": str(box["place"] / "tools")}]
+    for version in ("notes v2\n", "notes v3\n"):
+        (box["repo"] / "notes.txt").write_text(version)
+        commit(box)
+        assert play(box, git_files_list=only_tools)[0] == 0
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v3\n"
+
+
+@needs_ansible
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs root")
+def test_a_file_on_the_box_keeps_its_owner(box):
+    (box["place"] / "notes.txt").write_text("notes v1\n")
+    os.chown(box["place"] / "notes.txt", 65534, 65534)
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    info = os.stat(box["place"] / "notes.txt")
+    assert read(box, "notes.txt") == "notes v2\n" and (info.st_uid, info.st_gid) == (65534, 65534)

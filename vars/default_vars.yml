@@ -583,6 +583,10 @@ fleet_agent_enabled: False
 status_page_install: False
 status_page_enabled: False
 
+# Files copied from a git repository to set places on the box -- see roles/git_files
+git_files_install: False
+git_files_enabled: False
+
 # SSL/HTTPS Configuration
 ssl_install: True
 ssl_enabled: True

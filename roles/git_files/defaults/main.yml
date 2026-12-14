@@ -1,0 +1,26 @@
+# git_files_install: False
+# git_files_enabled: False
+
+# All above are set in: github.com/iiab/iiab/blob/master/vars/default_vars.yml
+# If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
+
+# The repository, and the version the box takes (a branch or a tag). Set in /etc/iiab/local_vars.yml:
+# the role refuses to install without a repository and a list of files.
+git_files_repo: ""
+git_files_version: main
+
+# Where the repository is cloned. Root only, since the files may be private.
+git_files_dir: /opt/iiab/git-files
+
+# What is copied, and where, as a list set in local_vars:
+#   git_files_list:
+#     - src: notes.txt              # a file of the repository: copied to dest
+#       dest: /srv/notes.txt
+#     - src: scripts                # a folder of the repository: each file it tracks is copied
+#       dest: /usr/local/scripts    # under dest, and whatever else dest holds is left alone
+# The role never deletes a file on the box.
+git_files_list: []
+
+# The role stops, and copies nothing, when a destination differs from the copy it installed at its
+# last run (the file was changed on the box). True copies over such a change; set it for one run.
+git_files_overwrite: False

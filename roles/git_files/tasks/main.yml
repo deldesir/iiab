@@ -1,0 +1,46 @@
+# We assume 0-init/tasks/validate_vars.yml has been run, so the vars are defined.
+
+- name: Assert that "git_files_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: git_files_install is sameas true
+    fail_msg: "PLEASE SET 'git_files_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "git_files_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: git_files_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'git_files_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Install, or leave the files alone when disabled
+  block:
+
+    - name: Clone the repository and copy its files (every run while enabled, so a new version arrives with the role)
+      ansible.builtin.include_tasks: install.yml
+      when: git_files_enabled
+
+    - name: Add 'git_files' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+        section: git_files
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: git-files
+        - option: description
+          value: '"Files copied from a git repository to set places on the box."'
+        - option: git_files_install
+          value: "{{ git_files_install }}"
+        - option: git_files_enabled
+          value: "{{ git_files_enabled }}"
+        - option: git_files_version
+          value: "{{ git_files_version }}"
+
+  rescue:
+
+    - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error
