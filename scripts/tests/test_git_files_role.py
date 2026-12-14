@@ -66,10 +66,13 @@ def play(box, **extra):
     (box["tmp"] / "vars.json").write_text(json.dumps(values))
     (box["tmp"] / "iiab_state.yml").touch()
     (box["tmp"] / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n  roles: [git_files]\n")
-    env = dict(os.environ, ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
+    (box["tmp"] / "ansible.cfg").write_text("[defaults]\n")    # not the repository's own, which names the box's Python
+    env = dict(os.environ, ANSIBLE_CONFIG=str(box["tmp"] / "ansible.cfg"), ANSIBLE_ROLES_PATH=str(ROLES),
+               ANSIBLE_PYTHON_INTERPRETER="auto_silent", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
                ANSIBLE_INVENTORY_UNPARSED_WARNING="false", ANSIBLE_RETRY_FILES_ENABLED="false")
     run = subprocess.run([PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
-                          str(box["tmp"] / "play.yml")], capture_output=True, text=True, env=env, timeout=300)
+                          str(box["tmp"] / "play.yml")], capture_output=True, text=True, env=env, timeout=300,
+                         cwd=box["tmp"])
     recap = next((line for line in run.stdout.splitlines() if line.startswith("localhost")), "")
     return run.returncode, run.stdout + run.stderr, recap
 
