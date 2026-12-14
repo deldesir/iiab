@@ -158,7 +158,7 @@ def test_a_destination_folder_that_is_missing_is_made_for_root_alone(box):
 @needs_ansible
 @pytest.mark.parametrize("item", [{"src": "../notes.txt", "dest": "/x"}, {"src": "/etc/passwd", "dest": "/x"},
                                   {"src": "notes.txt", "dest": "relative/path"}, {"src": "notes.txt", "dest": "/"},
-                                  {"src": "notes.txt"}, "notes.txt"])
+                                  {"src": "notes.txt", "dest": "/srv/notes/"}, {"src": "notes.txt"}, "notes.txt"])
 def test_a_source_outside_the_clone_or_a_destination_that_is_not_absolute_is_refused(box, item):
     rc, out, _ = play(box, git_files_list=[item])
     assert rc != 0 and "PLEASE SET 'git_files_repo' AND 'git_files_list'" in out
@@ -259,3 +259,51 @@ def test_check_mode_reports_a_change_made_on_the_box(box):
     rc, out, _ = play(box, check=True)
     assert rc != 0 and "CHANGED ON THE BOX SINCE THE LAST RUN" in out
     assert read(box, "notes.txt") == "changed on the box\n"
+
+
+@needs_ansible
+def test_two_files_for_one_place_are_refused(box):
+    place = str(box["place"] / "notes.txt")
+    rc, out, _ = play(box, git_files_list=[{"src": "notes.txt", "dest": place}, {"src": "tools/sub/deep.txt", "dest": place}])
+    assert rc != 0 and not (box["place"] / "notes.txt").exists()
+    rc, out, _ = play(box, git_files_list=[{"src": "tools", "dest": str(box["place"] / "t")},
+                                          {"src": "tools/run.sh", "dest": str(box["place"] / "t" / "run.sh")}])
+    assert rc != 0 and "two files for one place" in out
+
+
+@needs_ansible
+def test_files_the_checkout_converts_are_not_taken_for_a_change(box):
+    (box["repo"] / ".gitattributes").write_text("*.txt text eol=crlf\n")
+    commit(box)                                          # the clone checks the .txt files out with CRLF
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert (box["place"] / "notes.txt").read_bytes() == b"notes v1\r\n"
+    rc, out, recap = play(box)
+    assert rc == 0 and "changed=0" in recap, out
+
+
+@needs_ansible
+def test_a_place_left_out_of_the_list_for_a_while_is_not_taken_for_a_change(box):
+    assert play(box)[0] == 0
+    only_tools = [{"src": "tools", "dest": str(box["place"] / "tools")}]
+    for version in ("notes v2\n", "notes v3\n"):
+        (box["repo"] / "notes.txt").write_text(version)
+        commit(box)
+        assert play(box, git_files_list=only_tools)[0] == 0
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    assert read(box, "notes.txt") == "notes v3\n"
+
+
+@needs_ansible
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs root")
+def test_a_file_on_the_box_keeps_its_owner(box):
+    (box["place"] / "notes.txt").write_text("notes v1\n")
+    os.chown(box["place"] / "notes.txt", 65534, 65534)
+    assert play(box)[0] == 0
+    (box["repo"] / "notes.txt").write_text("notes v2\n")
+    commit(box)
+    rc, out, _ = play(box)
+    assert rc == 0, out
+    info = os.stat(box["place"] / "notes.txt")
+    assert read(box, "notes.txt") == "notes v2\n" and (info.st_uid, info.st_gid) == (65534, 65534)
