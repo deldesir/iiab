@@ -30,6 +30,8 @@ Only the plain files the repository tracks: a link or a submodule in the reposit
 
 A file already on the box keeps its owner, group and mode, so an executable bit set later in the repository does not reach it; a new one gets 0755 when git marks it executable, else 0644. A destination folder that does not exist is made for root alone (0700). A place on the box that is a link or a folder, two files for one place, or a `dest` ending in `/`, stops the run. A file the repository's `.gitattributes` converts on checkout is compared as git would see it.
 
+A file whose name ends in `.json` is read before anything is copied. One that does not parse stops the run and is named, so it never replaces a file that works.
+
 ## A File Changed On The Box
 
 The clone's git folder keeps a record of what the role copied to each place (`.git/git-files-copied.json`), written once every copy of a run is done. Before it copies anything, the role compares each file on the box with that record and with the version it is about to copy. A file that matches neither was changed on the box (for a place the role never copied to, only the version about to be copied counts), and the role stops without copying anything, naming the file. Bring the change into the repository and run the role again; or set `git_files_overwrite: True` for one run to copy over it. A run that stops halfway leaves the record as it was. In check mode (`--check`) the role reports the same changes against the version the clone is on; it needs the clone of a first run.

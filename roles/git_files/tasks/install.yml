@@ -103,6 +103,26 @@
                        + (git_files_pairs | rejectattr('mode', 'in', ['100644', '100755']) | map(attribute='src') | list)
                        + (git_files_pairs | map(attribute='src') | select('search', '^\"|[$]') | list) }}"
 
+# A JSON file is read before anything is copied, so one that does not parse never replaces one that does.
+- name: Read each JSON file of this version
+  ansible.builtin.command:
+    argv: [python3, -m, json.tool, "{{ git_files_dir }}/{{ item.src }}", /dev/null]
+  loop: "{{ git_files_pairs | selectattr('src', 'match', '.*[.]json$') | list }}"
+  loop_control:
+    label: "{{ item.src }}"
+  register: git_files_json
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse a JSON file that does not parse
+  ansible.builtin.assert:
+    that: git_files_bad_json | length == 0
+    fail_msg: "NOT VALID JSON IN {{ git_files_repo }} AT {{ git_files_version }}: {{ git_files_bad_json | join(', ') }}"
+    quiet: true
+  vars:
+    git_files_bad_json: "{{ git_files_json.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item.src') | list }}"
+
 - name: Look at each place on the box
   ansible.builtin.stat:
     path: "{{ item.dest }}"

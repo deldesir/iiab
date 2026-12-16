@@ -261,6 +261,31 @@ def test_check_mode_reports_a_change_made_on_the_box(box):
     assert read(box, "notes.txt") == "changed on the box\n"
 
 
+def commit(box, name, text):
+    (box["repo"] / name).write_text(text)
+    git(box["repo"], "add", "-A")
+    git(box["repo"], "commit", "-q", "-m", "next")
+
+
+@needs_ansible
+def test_a_json_file_that_does_not_parse_stops_the_run_before_any_copy(box):
+    files = [{"src": "notes.txt", "dest": str(box["place"] / "notes.txt")},
+             {"src": "settings.json", "dest": str(box["place"] / "settings.json")}]
+    commit(box, "settings.json", '{"a": 1,}\n')
+    rc, out, _ = play(box, git_files_list=files)
+    assert rc != 0 and "NOT VALID JSON" in out and "settings.json" in out, out
+    assert not (box["place"] / "notes.txt").exists() and not (box["place"] / "settings.json").exists()
+    commit(box, "settings.json", '{"a": 1}\n')
+    rc, out, _ = play(box, git_files_list=files)
+    assert rc == 0, out
+    assert json.loads(read(box, "settings.json")) == {"a": 1} and read(box, "notes.txt") == "notes v1\n"
+    commit(box, "settings.json", "")                     # an empty file is no JSON either
+    commit(box, "notes.txt", "notes v2\n")
+    rc, out, _ = play(box, git_files_list=files)
+    assert rc != 0 and "NOT VALID JSON" in out, out
+    assert json.loads(read(box, "settings.json")) == {"a": 1} and read(box, "notes.txt") == "notes v1\n"
+
+
 @needs_ansible
 def test_two_files_for_one_place_are_refused(box):
     place = str(box["place"] / "notes.txt")
