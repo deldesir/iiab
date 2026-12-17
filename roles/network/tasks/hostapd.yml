@@ -64,6 +64,9 @@
   with_items:
     - iiab-clone-wifi.service
     #- iiab-wifi-test.service
+  register: ap0_disable
+  # The unit is only installed when can_be_ap: with no such Wi-Fi hardware there is nothing to disable
+  failed_when: ap0_disable is failed and 'Could not find the requested service' not in (ap0_disable.msg | default(''))
   when: not wifi_up_down
 
 - name: Enable the Access Point 'hostapd' and ap0 related services
