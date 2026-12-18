@@ -309,23 +309,6 @@
   retries: 3
   delay: 5
 
-- name: Start Collecting Matomo Data
-  cron:
-    name: "MatomoDataIngestionOnReboot"
-    special_time: reboot
-    job: "{{ matomo_cronjob }}"
-    user: root
-    cron_file: "matomo_reboot"
-
-- name: Run Daily Job Collecting Matomo Data
-  cron:
-    name: "DailyMatomoDataIngestion"
-    minute: "0"
-    hour: "0"
-    job: "{{ matomo_cronjob }}"
-    user: root
-    cron_file: "matomo_daily"
-
 - name: Set Permissions for token.php
   copy:
     content: ""
