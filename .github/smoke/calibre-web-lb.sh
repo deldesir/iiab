@@ -6,6 +6,8 @@
 # checkout with lb from its .venv, yt-dlp-updater moves that yt-dlp to a
 # nightly release, and the role leaves no copy in /usr/local/bin. On upstream
 # (master of both), the download runs the copy in /usr/local/bin with pipx's lb.
+# On GitHub runners pipx installs into the image's own PIPX_HOME, which the
+# role's /usr/local/bin/lb link does not reach, so only "change" runs there.
 # $1: change or upstream. $2: the Calibre-Web branch of deldesir/calibre-web.
 set -uo pipefail
 smoke=$GITHUB_WORKSPACE/src/.github/smoke
