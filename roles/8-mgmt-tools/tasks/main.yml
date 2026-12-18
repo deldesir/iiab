@@ -6,7 +6,7 @@
 - name: TRANSMISSION
   include_role:
     name: transmission
-  when: transmission_install and not (os_ver == "ubuntu-2404" or os_ver == "ubuntu-2504" or os_ver == "linuxmint-22") and not is_proot    # Whereas Transmission works on Debian 13, Ubuntu 25.10, Trisquel 12!
+  when: transmission_install and not (os_ver == "ubuntu-2504" or os_ver == "linuxmint-22") and not is_proot    # Ubuntu 24.04 needs apparmor 4.0.1really4.0.1-0ubuntu0.24.04.9 or later (LP: #2083548)
 
 - name: AWSTATS
   include_role:
