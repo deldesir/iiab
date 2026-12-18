@@ -28,6 +28,25 @@
       include_tasks: install.yml
       when: matomo_installed is undefined
 
+    - name: Collect Matomo data at boot if 'matomo_enabled', otherwise remove that job
+      cron:
+        name: "MatomoDataIngestionOnReboot"
+        special_time: reboot
+        job: "{{ matomo_cronjob }}"
+        user: root
+        cron_file: "matomo_reboot"
+        state: "{{ 'present' if matomo_enabled else 'absent' }}"
+
+    - name: Collect Matomo data daily if 'matomo_enabled', otherwise remove that job
+      cron:
+        name: "DailyMatomoDataIngestion"
+        minute: "0"
+        hour: "0"
+        job: "{{ matomo_cronjob }}"
+        user: root
+        cron_file: "matomo_daily"
+        state: "{{ 'present' if matomo_enabled else 'absent' }}"
+
     # LET'S ADD THIS "ON/OFF SWITCH" IF POSS!
     # - include_tasks: enable-or-disable.yml
 
