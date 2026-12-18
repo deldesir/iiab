@@ -6,7 +6,7 @@
 - name: TRANSMISSION
   include_role:
     name: transmission
-  when: transmission_install and not (os_ver == "ubuntu-2504" or os_ver == "linuxmint-22") and not is_proot    # Ubuntu 24.04 needs apparmor 4.0.1really4.0.1-0ubuntu0.24.04.9 or later (LP: #2083548)
+  when: transmission_install and not (os_ver == "ubuntu-2504" or os_ver == "linuxmint-22") and not is_proot    # Transmission 4.0.5 starts on Ubuntu 24.04 too (tested 2026-12, #3756)
 
 - name: AWSTATS
   include_role:
