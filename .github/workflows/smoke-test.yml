@@ -1,0 +1,194 @@
+name: Smoke test of an upstream draft
+on:
+  push:
+    branches: ["smoke/**"]
+permissions:
+  contents: read
+jobs:
+  dpkg-lock:
+    if: startsWith(github.ref_name, 'smoke/1-prep')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        code: [change, upstream, flock]
+        exclude:
+          - {os: ubuntu-26.04, code: upstream}
+          - {os: ubuntu-26.04, code: flock}
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB while the dpkg lock is held
+        run: bash src/.github/smoke/dpkg-lock.sh ${{ matrix.code }}
+  nginx-tls:
+    if: startsWith(github.ref_name, 'smoke/nginx')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh change
+      - name: Install IIAB
+        run: bash src/.github/smoke/install.sh
+      - name: Probe each TLS version
+        run: bash src/.github/smoke/nginx-tls.sh
+  postgresql:
+    if: startsWith(github.ref_name, 'smoke/postgresql')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh change
+      - name: Install IIAB
+        run: bash src/.github/smoke/install.sh
+      - name: Read max_connections without and with the variable
+        run: bash src/.github/smoke/postgresql.sh
+  network-ap0:
+    if: startsWith(github.ref_name, 'smoke/network-ap0')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        code: [change, upstream]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with the network role, no Wi-Fi, wifi_up_down False
+        run: bash src/.github/smoke/network-ap0.sh ${{ matrix.code }}
+  azuracast:
+    if: startsWith(github.ref_name, 'smoke/azuracast')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        code: [change, upstream]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with AzuraCast
+        run: bash src/.github/smoke/azuracast.sh ${{ matrix.code }}
+  matomo:
+    if: startsWith(github.ref_name, 'smoke/matomo')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        code: [change, upstream]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with Matomo, then switch Matomo off and on
+        run: bash src/.github/smoke/matomo.sh ${{ matrix.code }}
+  kolibri:
+    if: startsWith(github.ref_name, 'smoke/kolibri')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, kolibri: ppa}
+          - {os: ubuntu-26.04, kolibri: ppa}
+          - {os: ubuntu-26.04, kolibri: 0.19.4}
+          - {os: ubuntu-26.04, kolibri: 0.19.3}
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh change
+      - name: Install IIAB with Kolibri ${{ matrix.kolibri }}
+        run: bash src/.github/smoke/kolibri.sh ${{ matrix.kolibri }}
+  calibre-web-lb:
+    if: startsWith(github.ref_name, 'smoke/calibre-web-lb')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        code: [change]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with Calibre-Web, then download a video through it
+        run: bash src/.github/smoke/calibre-web-lb.sh ${{ matrix.code }} lb-wrapper-in-checkout
+  transmission:
+    if: startsWith(github.ref_name, 'smoke/transmission')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04]
+        code: [change, upstream]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with Transmission, then use its download dir
+        run: bash src/.github/smoke/transmission.sh ${{ matrix.code }}
+  calibre-web-youtube:
+    if: startsWith(github.ref_name, 'smoke/calibre-web-deno')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        mode: [fresh, update]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Does YouTube answer this runner? (yt-dlp with deno in a throwaway venv)
+        continue-on-error: true
+        run: |
+          python3 -m venv /tmp/probe
+          /tmp/probe/bin/pip install -q 'yt-dlp[default,deno]'
+          /tmp/probe/bin/yt-dlp -v --simulate --print '%(id)s %(format_id)s %(title)s' https://www.youtube.com/watch?v=jNQXAC9IVRw 2>&1 | grep -E 'JS runtimes|^jNQ|WARNING|ERROR'
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.mode == 'fresh' && 'change' || 'upstream' }}
+      - name: Install IIAB with Calibre-Web, then download a YouTube video, playlist and short through it
+        run: bash src/.github/smoke/calibre-web-youtube.sh ${{ matrix.mode }}
+  calibre-web-youtube-rpios:
+    if: startsWith(github.ref_name, 'smoke/rpios-calibre-web')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, update]
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Boot Raspberry Pi OS Lite (64-bit) in systemd-nspawn, then run the YouTube job inside it
+        run: bash src/.github/smoke/calibre-web-youtube-rpios.sh ${{ matrix.mode }}
