@@ -77,20 +77,6 @@
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
         if [[ $1 == "-f" || $1 == "--fast" ]]; then
-            # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
-            # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
-            case $(dpkg --print-architecture) in
-                amd64|arm64)
-                    if pipx list --short | grep -q '^deno '; then
-                        echo -e "\n\e[4mNow running: pipx upgrade deno    # JavaScript runtime for yt-dlp\e[0m\n"
-                        pipx upgrade deno
-                    else
-                        echo -e "\n\e[4mNow running: pipx install deno    # JavaScript runtime for yt-dlp\e[0m\n"
-                        pipx install deno
-                    fi
-                    ln -sf /root/.local/bin/deno /usr/local/bin/deno
-                    ;;
-            esac
             echo -e "\e[4mChecking if an older version of 'library' (formerly 'xklb') exists...\e[0m"
             if pipx list | grep -q 'xklb'; then
                 echo -e "\e[4mOlder version 'xklb' detected. Now running: pipx uninstall xklb\e[0m"
@@ -127,6 +113,15 @@
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
                 "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
+                # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
+                # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
+                case $(dpkg --print-architecture) in
+                    amd64|arm64)
+                        echo -e "\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade deno --prefer-binary --retries 10 --timeout 60\e[0m\n"
+                        "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --retries 10 --timeout 60 > /dev/null
+                        ln -sf "$calibreweb_venv/bin/deno" /usr/local/bin/deno
+                        ;;
+                esac
                 echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
                 systemctl restart calibre-web
             fi
