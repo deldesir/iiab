@@ -163,6 +163,21 @@
         chmod a+x /usr/local/bin/lb-wrapper
     fi
 
+# yt-dlp needs a JavaScript runtime to download from YouTube, and looks for
+# deno by default: https://github.com/yt-dlp/yt-dlp/wiki/EJS
+# Deno publishes builds for amd64 and arm64 only (none for 32-bit armhf).
+- name: Install or upgrade deno (~100 MB) with pipx, so yt-dlp can download from YouTube -- on amd64 and arm64
+  shell: |
+    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
+        if pipx list --short | grep -q '^deno '; then
+            pipx upgrade deno
+        else
+            pipx install deno
+        fi
+        ln -sf /root/.local/bin/deno /usr/local/bin/deno
+    fi
+  when: dpkg_arch.stdout in ['amd64', 'arm64']
+
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     requirements: "{{ calibreweb_src_path }}/requirements.txt"

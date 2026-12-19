@@ -88,6 +88,20 @@
             pipx install library
             echo -e "\n\e[4mNow running: yt-dlp --version\e[0m\n"
             yt-dlp --version
+            # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
+            # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
+            case $(dpkg --print-architecture) in
+                amd64|arm64)
+                    if pipx list --short | grep -q '^deno '; then
+                        echo -e "\n\e[4mNow running: pipx upgrade deno    # JavaScript runtime for yt-dlp\e[0m\n"
+                        pipx upgrade deno
+                    else
+                        echo -e "\n\e[4mNow running: pipx install deno    # JavaScript runtime for yt-dlp\e[0m\n"
+                        pipx install deno
+                    fi
+                    ln -sf /root/.local/bin/deno /usr/local/bin/deno
+                    ;;
+            esac
             echo -e '\n\e[4mNeed better YouTube scraping? Run this for the latest yt-dlp "nightly" release:\e[0m\n\n\e[1mpipx inject --pip-args="--upgrade --pre" -f library yt-dlp[default]\e[0m\n'
             # Need better YouTube scraping? Run this for the latest yt-dlp "nightly" release:
             # pipx inject --pip-args="--upgrade --pre" -f library yt-dlp[default]
