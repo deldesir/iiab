@@ -1,0 +1,46 @@
+# We assume 0-init/tasks/validate_vars.yml has been run, so the vars are defined.
+
+- name: Assert that "git_hooks_install is sameas true" (boolean not string etc)
+  ansible.builtin.assert:
+    that: git_hooks_install is sameas true
+    fail_msg: "PLEASE SET 'git_hooks_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Assert that "git_hooks_enabled | type_debug == 'bool'" (boolean not string etc)
+  ansible.builtin.assert:
+    that: git_hooks_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'git_hooks_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Install, or leave the hooks alone when disabled
+  block:
+
+    - name: Copy the hooks and point git at them (every run while enabled, so a changed hook arrives with the role)
+      ansible.builtin.include_tasks: install.yml
+      when: git_hooks_enabled
+
+    - name: Add 'git_hooks' variable values to {{ iiab_ini_file }}
+      community.general.ini_file:
+        mode: "0644"
+        path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+        section: git_hooks
+        option: "{{ item.option }}"
+        value: "{{ item.value | string }}"
+      with_items:
+        - option: name
+          value: git-hooks
+        - option: description
+          value: '"System-wide git hooks that keep tokens out of commits and pushes."'
+        - option: git_hooks_install
+          value: "{{ git_hooks_install }}"
+        - option: git_hooks_enabled
+          value: "{{ git_hooks_enabled }}"
+        - option: git_hooks_dir
+          value: "{{ git_hooks_dir }}"
+
+  rescue:
+
+    - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'
+      ansible.builtin.fail:
+        msg: ""
+      when: not skip_role_on_error

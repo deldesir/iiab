@@ -1,0 +1,36 @@
+# The role copies its own files one by one and never removes one: the folder may also hold hooks
+# that something else put there, and they stay as they are.
+- name: Make the folder of the hooks, {{ git_hooks_dir }}
+  ansible.builtin.file:
+    path: "{{ git_hooks_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy each hook to {{ git_hooks_dir }}
+  ansible.builtin.copy:
+    src: "{{ item.name }}"
+    dest: "{{ git_hooks_dir }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: pre-commit, mode: "0755" }
+    - { name: post-commit, mode: "0755" }
+    - { name: pre-push, mode: "0755" }
+    - { name: README.md, mode: "0644" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Point the system-wide core.hooksPath, for every user and repository, at {{ git_hooks_dir }}
+  community.general.git_config:
+    name: core.hooksPath
+    scope: system
+    value: "{{ git_hooks_dir }}"
+
+- name: Record git_hooks as installed in {{ iiab_state_file }}
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: "^git_hooks_installed"
+    line: "git_hooks_installed: True"

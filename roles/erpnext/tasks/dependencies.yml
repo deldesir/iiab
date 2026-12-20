@@ -1,6 +1,6 @@
 ---
-# The ground the bench stands on: MariaDB and Node (their roles), the OS packages, wkhtmltopdf,
-# the git hooks, yarn, the kernel setting Redis wants, the bench user with its tools and its
+# The ground the bench stands on: MariaDB, Node and the git hooks (their roles), the OS packages,
+# wkhtmltopdf, yarn, the kernel setting Redis wants, the bench user with its tools and its
 # limited sudo rule.
 
 - name: "Set 'mysql_install: True' and 'mysql_enabled: True'"
@@ -95,34 +95,12 @@
     - name: "Stop: wkhtmltopdf could not be installed on this OS"
       ansible.builtin.debug:
         msg: "wkhtmltopdf is unavailable here: PDF printing (invoices, receipts) will not work until it is installed by hand. The ERPNext install continues."
-- name: Ensure git-hooks directory exists in /etc
-  ansible.builtin.file:
-    path: /etc/git-hooks
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  when: erpnext_enabled | bool
-
-- name: Deploy system-wide secure git hooks (PAT leak prevention)
-  ansible.builtin.copy:
-    src: "git-hooks/{{ item }}"
-    dest: "/etc/git-hooks/{{ item }}"
-    owner: root
-    group: root
-    mode: "0755"
-  loop:
-    - pre-commit
-    - post-commit
-    - pre-push
-    - README.md
-  when: erpnext_enabled | bool
-
-- name: Configure system-wide core.hooksPath
-  ansible.builtin.shell: '[ "$(git config --system --get core.hooksPath)" = /etc/git-hooks ] || { git config --system core.hooksPath /etc/git-hooks && echo set; }'
-  when: erpnext_enabled | bool
-  register: erpnext_hookspath
-  changed_when: "'set' in erpnext_hookspath.stdout"
+- name: GIT HOOKS - run 'git_hooks' role (the system-wide hooks; ./runrole git_hooks updates them on their own)
+  ansible.builtin.include_role:
+    name: git_hooks
+  when:
+    - erpnext_enabled | bool
+    - git_hooks_install
 
 - name: Install yarn globally via npm
   community.general.npm:
