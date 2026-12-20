@@ -54,6 +54,10 @@ def push(env, repo, *args):
     return git(repo, "-c", f"core.hooksPath={env['hooks']}", "push", "-q", "origin", *args, check=False)
 
 
+def run_hook(env, repo, line):
+    return subprocess.run([str(env["hooks"] / "pre-push"), "origin", env["url"]], cwd=repo, input=line, capture_output=True, text=True, check=False)
+
+
 def seed(env, later=30, later_text=None, adds=False):
     """master with a first commit, a branch topic from it, then `later` more commits on master
     (each one also adding a file when `adds`)."""
@@ -130,6 +134,73 @@ def test_a_new_commit_with_a_token_after_merging_master_is_refused(env):
     assert "adds a GitHub PAT" in result.stdout + result.stderr
 
 
+def other_remote(env, repo, name="other"):
+    """A second bare repository, cloned from the first, added to `repo` as remote `name`."""
+    bare = env["tmp"] / f"{name}.git"
+    git(env["tmp"], "clone", "-q", "--bare", env["url"], str(bare))
+    git(bare, "config", "uploadpack.allowFilter", "true")
+    git(repo, "remote", "add", name, bare.as_uri())
+    return bare
+
+
+def test_a_token_merged_in_from_another_remote_is_refused(env):
+    seed(env, later=1)
+    repo = clone(env, "work")
+    git(repo, "checkout", "-q", "topic")
+    bare = other_remote(env, repo)
+    elsewhere = env["tmp"] / "elsewhere"
+    git(env["tmp"], "clone", "-q", bare.as_uri(), str(elsewhere))
+    git(elsewhere, "checkout", "-q", "-b", "feature")
+    commit(elsewhere, "config.txt", f"token = {TOKEN}\n")
+    git(elsewhere, "push", "-q", "origin", "feature")
+    git(repo, "fetch", "-q", "other")
+    git(repo, "merge", "-q", "--no-edit", "other/feature")
+    result = push(env, repo, "topic")
+    assert result.returncode == 1
+    assert "adds a GitHub PAT" in result.stdout + result.stderr
+
+
+def test_a_new_branch_from_another_remote_pushes_from_a_partial_clone_without_fetching(env):
+    seed(env, later=0)
+    repo = clone(env, "partial", "--filter=blob:none")
+    bare = other_remote(env, repo, "upstream")
+    ahead = env["tmp"] / "ahead"
+    git(env["tmp"], "clone", "-q", bare.as_uri(), str(ahead))
+    for i in range(30):
+        commit(ahead, "notes.txt", f"upstream {i}\n" * 50)
+    git(ahead, "push", "-q", "origin", "master")
+    git(repo, "config", "remote.upstream.promisor", "true")
+    git(repo, "config", "remote.upstream.partialclonefilter", "blob:none")
+    git(repo, "fetch", "-q", "upstream")
+    git(repo, "checkout", "-q", "-b", "fresh", "upstream/master")
+    # git push itself fetches the blobs origin lacks, so the hook is run here as git would run it
+    tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    before = packs(repo)
+    result = run_hook(env, repo, f"refs/heads/fresh {tip} refs/heads/fresh {'0' * 40}\n")
+    assert result.returncode == 0, result.stderr
+    assert packs(repo) == before, "the hook fetched objects from the remote"
+
+
+def test_a_file_moved_as_it_is_is_not_checked_again(env):
+    seed(env, later=1, later_text=f"sample = {TOKEN}\n")
+    repo = clone(env, "work")
+    (repo / "moved").mkdir()
+    git(repo, "mv", "notes.txt", "moved/notes.txt")
+    git(repo, "commit", "-q", "-m", "move")
+    result = push(env, repo, "master")
+    assert result.returncode == 0, result.stderr
+
+
+def test_deleting_a_branch_in_a_sha256_repository_is_not_checked(env, tmp_path):
+    server = tmp_path / "server256.git"
+    git(tmp_path, "init", "-q", "--bare", "--object-format=sha256", "-b", "master", str(server))
+    env["url"] = server.as_uri()
+    repo = clone(env, "work256")
+    commit(repo, "a.txt", "a\n")
+    git(repo, "push", "-q", "origin", "master", "master:gone")
+    assert push(env, repo, "--delete", "gone").returncode == 0
+
+
 def test_a_token_in_a_commit_message_is_refused(env):
     seed(env, later=1)
     repo = clone(env, "work")
@@ -188,8 +259,7 @@ def test_a_push_whose_commits_cannot_be_listed_is_refused(env):
     commit(repo, "b.txt", "b\n")
     tip = git(repo, "rev-parse", "HEAD").stdout.strip()
     (repo / ".git/objects" / parent[:2] / parent[2:]).unlink()
-    line = f"refs/heads/topic {tip} refs/heads/topic {'0' * 40}\n"
-    result = subprocess.run([str(env["hooks"] / "pre-push"), "origin", env["url"]], cwd=repo, input=line, capture_output=True, text=True)
+    result = run_hook(env, repo, f"refs/heads/topic {tip} refs/heads/topic {'0' * 40}\n")
     assert result.returncode == 1
     assert "Could not list the commits" in result.stdout + result.stderr
 
