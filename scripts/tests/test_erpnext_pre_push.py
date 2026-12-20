@@ -1,4 +1,4 @@
-"""The pre-push hook of the erpnext role (roles/erpnext/files/git-hooks/pre-push), run by real pushes
+"""The pre-push hook of the git_hooks role (roles/git_hooks/files/pre-push), run by real pushes
 to a scratch bare repository. It must refuse a commit that adds a GitHub token, and check only the
 commits that no remote-tracking branch holds yet, so that a branch which merged master in pushes
 quickly, even from a partial clone."""
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[2] / "roles/erpnext/files/git-hooks/pre-push"
+HOOK = Path(__file__).resolve().parents[2] / "roles/git_hooks/files/pre-push"
 # Built at run time, so that no token-shaped text sits in this file.
 TOKEN = "ghp" + "_" + "Ab1" * 12
 

@@ -1,0 +1,9 @@
+# git_hooks_install: True
+# git_hooks_enabled: True
+
+# All above are set in: github.com/iiab/iiab/blob/master/vars/default_vars.yml
+# If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
+
+# Where the hooks are copied. git's system-wide core.hooksPath points there, so they run for every
+# user and every repository on the box.
+git_hooks_dir: /etc/git-hooks

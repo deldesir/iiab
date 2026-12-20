@@ -587,6 +587,11 @@ status_page_enabled: False
 git_files_install: False
 git_files_enabled: False
 
+# System-wide git hooks in /etc/git-hooks (git's core.hooksPath), installed with ERPNext, which runs
+# this role; ./runrole git_hooks brings a changed hook to the box on its own -- see roles/git_hooks
+git_hooks_install: True
+git_hooks_enabled: True
+
 # SSL/HTTPS Configuration
 ssl_install: True
 ssl_enabled: True
