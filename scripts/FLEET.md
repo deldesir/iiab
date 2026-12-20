@@ -871,11 +871,14 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
   are task-console templates ("Fleet · update tool", "Fleet · update console"). A session on
   the observer starts them with `fleet-task`, a program and a narrow key that
   `sessions-link.py` hands over: a task runner in the Fleet project and nothing else.
-- `fleet runrole ID ROLE [--tags T] [--vars FILE]`: the role runs on the box through its own
+- `fleet runrole ID ROLE [--tags T] [--vars FILE] [--reinstall]`: the role runs on the box through its own
   `runrole` (or `run-one-role.yml` when tags or variables are given, with
   `skip_role_on_error` false either way). `--vars` is a JSON or YAML file, a mapping of plain
   variable names for this one run; the hub keeps a copy under `/var/lib/fleet` and the names
   go in the action log. The task console's "IIAB · run role" takes the same as `VARS`.
+  `--reinstall` runs the box's `./runrole --reinstall ROLE`: once a role is installed, a plain run
+  skips its install tasks, so a checkout the role pulls at install, or a script it copies, changes
+  only this way. It takes no `--tags` or `--vars`.
 - Semaphore UI 2.x: binary from its releases to `/usr/local/bin`, a `semaphore` user, a
   Postgres database, `/etc/semaphore/config.json` (dialect, interface = loopback,
   port, tmp_path, web_host, the three keys), an NGINX listener on the tailnet address as its
