@@ -484,12 +484,17 @@ def refuse_while_moving(box: dict) -> None:
 def cmd_runrole(a, inv):
     """IIAB roles run on the box itself (`runrole` reads the box's /etc/iiab/local_vars.yml);
     the hub only starts the run and follows its log. With --tags or --vars the run goes through
-    run-one-role.yml, which takes them; both forms set skip_role_on_error false, as runrole does."""
+    run-one-role.yml, which takes them; both forms set skip_role_on_error false, as runrole does.
+    With --reinstall the box's runrole installs the role again (`./runrole --reinstall ROLE`): a plain run
+    skips the install tasks of a role already installed, so its checkout and copied scripts stay as they are."""
     box = select_boxes(inv, [a.id], False)[0]
+    again = bool(getattr(a, "reinstall", False))
     if box["mode"] == "push":
         sys.exit("fleet: offline box; run the role on the box itself")
     if not re.fullmatch(r"[a-z0-9_-]+", a.role):
         sys.exit("fleet: role name must be a plain role directory name")
+    if again and (a.tags or a.vars):
+        sys.exit("fleet: --reinstall goes through the box's own runrole, which takes no --tags or --vars")
     text, names = load_role_vars(Path(a.vars)) if a.vars else ("", [])
     refuse_while_moving(box)                      # a move between editions under way or stopped half way: the role waits for it
     ok, note = refresh_checkout(box)
@@ -511,7 +516,7 @@ def cmd_runrole(a, inv):
                f"--extra-vars '{{\"role_to_run\":\"{a.role}\",\"skip_role_on_error\":false}}'{extra}"
                + (f" --tags {shlex.quote(a.tags)}" if a.tags else ""))
     else:
-        cmd = f"cd /opt/iiab/iiab && ./runrole {a.role} {log}"      # runrole only runs from the top of the checkout
+        cmd = f"cd /opt/iiab/iiab && ./runrole {'--reinstall ' if again else ''}{a.role} {log}"      # runrole only runs from the top of the checkout
     unit = f"fleet-runrole-{int(time.time())}"
     # under the release lock that moves and upgrades take: never beside one (a move, or an upgrade, started meanwhile waits its turn)
     cmd = (f"flock -n -E 75 /run/lock/bench-release.lock /bin/bash -lc {shlex.quote(cmd)}; rc=$?; "
@@ -520,8 +525,8 @@ def cmd_runrole(a, inv):
     if rc != 0:
         print(out)
         return 1
-    print(f"== {box['id']}: role {a.role}{' tags ' + a.tags if a.tags else ''} started ({unit}); log {log}")
-    log_action(f"runrole {box['id']} role={a.role} tags={a.tags or '-'} vars={','.join(names) or '-'} log={log}")
+    print(f"== {box['id']}: role {a.role}{' tags ' + a.tags if a.tags else ''}{' installed again' if again else ''} started ({unit}); log {log}")
+    log_action(f"runrole {box['id']} role={a.role} tags={a.tags or '-'} vars={','.join(names) or '-'}{' reinstall=yes' if again else ''} log={log}")
     seen = 0
     for _ in range(360):                       # follow for up to 2 h
         time.sleep(20)

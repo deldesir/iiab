@@ -44,7 +44,9 @@ accept id, alias or host; output shows "id alias".
                                           the signed lease a box applies itself (fleet lease status: all);
                                           daycode: the emergency code of one day, read over the phone
   fleet assistant setup|bind|unbind|rotate|line|qr ID … the retail line: the assistant user, the bindings, the line on a box, its pairing code
-  fleet runrole ID ROLE [--tags T] [--vars FILE]  run an IIAB role on a box through its own runrole; FILE = variables for this run
+  fleet runrole ID ROLE [--tags T] [--vars FILE] [--reinstall]
+                                          run an IIAB role on a box through its own runrole; FILE = variables for this run;
+                                          --reinstall runs its install tasks again (./runrole --reinstall)
   fleet apps ID [enable|disable SERVICE] [--anyway]
                                           the catalog's services on a box: what it carries, or one switched on or off
                                           through the box's own switches and role; --anyway for a service offered case by case
@@ -197,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runrole", help="run an IIAB role on a box through its own runrole, following the log")
     p.add_argument("id"); p.add_argument("role"); p.add_argument("--tags")
     p.add_argument("--vars", help="a JSON or YAML file of variables for this run (a mapping of plain names; kept with the run's record)")
+    p.add_argument("--reinstall", action="store_true", help="install the role again through the box's ./runrole --reinstall, for what a plain run skips once it is installed")
     sub.add_parser("self-update", help="bring the hub's install checkout to master and install this tool from it")
     p = sub.add_parser("console", help="the fleet site's console: update brings its app to main, clears the cache and restarts the site")
     p.add_argument("what", choices=["update"]); p.add_argument("--migrate", action="store_true", help="run the site's migrations too")

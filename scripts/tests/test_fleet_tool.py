@@ -2531,6 +2531,32 @@ def test_runrole_takes_a_file_of_variables_for_one_run(scratch, fake, capsys, mo
     assert '"skip_role_on_error":false' in started and "--tags install" in started and "--extra-vars @" not in started
 
 
+def test_runrole_reinstall_runs_the_box_runrole_with_reinstall(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    run = fake.hosts["shop.example.test"]["run"]
+    run["git fetch -q origin master"] = (0, "IIAB-OK abc1234")
+    run["systemd-run"] = (0, "")
+    run["wc -l <"] = (0, "2\ninactive")
+    run["sed -n '1,2p'"] = (0, "PLAY RECAP\nfailed=0 unreachable=0")
+    run["tail -n 25"] = (0, "ok=3 changed=0 unreachable=0 failed=0")
+    assert cli.main(["runrole", "shop", "calibre-web", "--reinstall"]) == 0
+    started = next(c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-002" and "systemd-run" in c[2])
+    assert "cd /opt/iiab/iiab && ./runrole --reinstall calibre-web /opt/iiab/iiab/fleet-runrole-calibre-web-" in started
+    assert "flock -n -E 75 /run/lock/bench-release.lock" in started                       # under the same lock as a plain run
+    assert "role=calibre-web tags=- vars=- reinstall=yes log=" in (config.STATE / "actions.log").read_text()
+    assert "installed again started" in capsys.readouterr().out
+    # a plain run stays plain
+    assert cli.main(["runrole", "shop", "calibre-web"]) == 0
+    started = [c[2] for c in fake.calls if c[0] == "run_on" and c[1] == "box-002" and "systemd-run" in c[2]][-1]
+    assert "./runrole calibre-web " in started and "--reinstall" not in started
+    # tags and variables go through run-one-role.yml, which does not reinstall: refused before the box is reached
+    fake.calls.clear()
+    for extra in (["--tags", "install"], ["--vars", "x.yml"]):
+        with pytest.raises(SystemExit, match="takes no --tags or --vars"):
+            cli.main(["runrole", "shop", "calibre-web", "--reinstall", *extra])
+    assert not [c for c in fake.calls if c[1] == "box-002"]
+
+
 def test_check_warns_when_a_listed_service_has_no_app_on_the_bench(scratch, fake):
     inv = config.load_inventory()
     cat = config.load_catalog()
