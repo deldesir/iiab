@@ -19,19 +19,25 @@ fi
 # 2. Check if we are about to push any PATs in the commit messages or commit diffs
 # Read stdin which git passes to pre-push in the format:
 # <local ref> <local sha> <remote ref> <remote sha>
-while read -r local_ref local_sha remote_ref remote_sha; do
+remote="$1"
+while read -r _ local_sha remote_ref remote_sha; do
     # If the local SHA is all zeros, it's a delete operation; skip it
-    if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    if [[ $local_sha =~ ^0+$ ]]; then
         continue
     fi
 
-    # Determine which commits are about to be pushed
-    if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-        # New branch being pushed; check all commits on local branch not on remotes
-        commits=$(git rev-list "$local_sha" --not --remotes 2>/dev/null)
+    # The commits to check. For a branch whose tip on the remote this clone has: those above that
+    # tip and above every remote-tracking branch of the remote pushed to, so a branch that merged
+    # master in carries only its own commits, and a partial clone fetches no blobs to show the
+    # others. For a new branch, or a tip this clone lacks: those no remote-tracking branch holds.
+    if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        held=("$remote_sha" --remotes="$remote")
     else
-        # Existing branch update; check commits between remote_sha and local_sha
-        commits=$(git rev-list "$remote_sha..$local_sha" 2>/dev/null)
+        held=(--remotes)
+    fi
+    if ! commits=$(git rev-list "$local_sha" --not "${held[@]}"); then
+        echo -e "\033[0;31m[ERROR] Could not list the commits to push to $remote_ref.\033[0m"
+        exit 1
     fi
 
     for commit in $commits; do
@@ -43,8 +49,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             exit 1
         fi
 
-        # Check commit content (added lines)
-        commit_diff=$(git show "$commit" 2>/dev/null)
+        # Check commit content (added lines). Only exact renames are detected: they compare object
+        # ids, where a partial match reads the blobs of every file a merge adds or removes.
+        commit_diff=$(git show -M100% "$commit" 2>/dev/null)
         if echo "$commit_diff" | grep -E "^\+" | grep -E -i "github_pat_[a-zA-Z0-9_]+|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|ghu_[a-zA-Z0-9]{36}|ghs_[a-zA-Z0-9]{36}|ghr_[a-zA-Z0-9]{36}" >/dev/null; then
             echo -e "\033[0;31m[ERROR] Security Violation: Commit $commit adds a GitHub PAT!\033[0m"
             echo -e "Push blocked. Please rewrite the commit history to remove the token."
