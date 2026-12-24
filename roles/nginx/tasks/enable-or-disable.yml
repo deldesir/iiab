@@ -26,6 +26,30 @@
 #   when: apache_installed is defined and apache_enabled    # or not nginx_enabled
 
 
+# Check if SSL cert files exist on disk BEFORE templating server.conf.
+# On first install, the SSL role hasn't run yet so certs won't exist.
+# This prevents nginx from crashing due to missing cert files.
+- name: Check if SSL certificate exists on disk
+  stat:
+    path: "{{ iiab_ssl_cert_path }}"
+  register: ssl_cert_stat
+  when: iiab_ssl_enabled | default(false)
+
+- name: Set iiab_ssl_certs_exist fact based on cert file presence
+  set_fact:
+    iiab_ssl_certs_exist: "{{ (ssl_cert_stat.stat.exists | default(false)) if (iiab_ssl_enabled | default(false)) else false }}"
+
+- name: 'Install 3 (originally 5) files from template: /etc/nginx/server.conf, /etc/nginx/nginx.conf, /etc/nginx/mime.types'
+  template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+  with_items:
+    - { src: 'server.conf.j2', dest: '/etc/nginx/server.conf' }
+    - { src: 'nginx.conf.j2', dest: '/etc/nginx/nginx.conf' }
+    - { src: 'mime.types.j2', dest: '/etc/nginx/mime.types' }
+    # - { src: 'ports.conf', dest: '/etc/{{ apache_service }}/ports.conf' }    # 2021-08-09: Restored from enable-or-disable.yml then moved to roles/pbx/tasks/apache.yml
+    # - { src: 'iiab.conf.j2', dest: "{{ nginx_conf_dir }}/iiab.conf" }    # Moved into homepage.yml, invoked later by roles/www_options/tasks/main.yml (see below!)
+
 - name: Enable & (Re)Start 'nginx' systemd service, if nginx_enabled
   systemd:
     name: nginx
