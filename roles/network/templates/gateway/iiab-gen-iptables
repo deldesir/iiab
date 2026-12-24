@@ -200,6 +200,34 @@ elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 
     exit 1
 fi
 
+# The chains are emptied before they are filled, and the WAN DROP is their last
+# rule.  If a rule fails (set -e), close the WAN with what the box still needs:
+# loopback, established flows, the tailnet and ssh.
+close_wan_on_error() {
+    local status=$1 ipt
+    [ "$status" -ne 0 ] || return 0
+    set +e
+    echo "ERROR: firewall rules incomplete, only ssh is left open on the WAN" >&2
+    if [ "$wan" != "none" ] && [ "$ports_externally_visible" -lt 5 ]; then
+        for ipt in "$IPTABLES" "$IP6TABLES"; do
+            IPTABLES=$ipt ensure_chain IIAB-INPUT -t filter || continue
+            IPTABLES=$ipt ensure_jump INPUT IIAB-INPUT -t filter
+            $ipt -A IIAB-INPUT -i lo -j ACCEPT
+            if [ "$ipt" = "$IP6TABLES" ]; then
+                $ipt -A IIAB-INPUT -p ipv6-icmp -j ACCEPT
+            fi
+            $ipt -A IIAB-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+            $ipt -A IIAB-INPUT -i tailscale0 -j ACCEPT
+            if [ "$ports_externally_visible" -ge 1 ]; then
+                $ipt -A IIAB-INPUT -p tcp --dport $sshd_port -i $wan -j ACCEPT
+            fi
+            $ipt -A IIAB-INPUT -i $wan -j DROP
+        done
+    fi
+    exit "$status"
+}
+trap 'close_wan_on_error $?' EXIT
+
 # Default-deny forwarding.  This is a policy, so it survives the one-time
 # legacy flush below and applies to any packet that no chain accepts.
 $IPTABLES -P FORWARD DROP
@@ -435,6 +463,9 @@ if $IP6TABLES -S INPUT >/dev/null 2>&1; then
         if [ "$ports_externally_visible" -ge 4 ]; then
             $IP6TABLES -A IIAB-INPUT -p udp --dport $samba_udp_ports -m conntrack --ctstate NEW -i $wan -j ACCEPT
             $IP6TABLES -A IIAB-INPUT -p tcp -m multiport --dports $samba_tcp_mports -m conntrack --ctstate NEW -i $wan -j ACCEPT
+        fi
+        if command -v tailscale >/dev/null 2>&1; then
+            $IP6TABLES -A IIAB-INPUT -i $wan -p udp --dport "$(tailscale_wg_port)" -m conntrack --ctstate NEW -j ACCEPT
         fi
         if [ "$ports_externally_visible" -lt 5 ]; then
             $IP6TABLES -A IIAB-INPUT -i $wan -j DROP
