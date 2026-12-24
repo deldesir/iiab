@@ -2,7 +2,7 @@
 
 Files copied from a git repository to set places on the box. The role clones the repository at a set version and copies the files it tracks, each to the place the list in local_vars gives it. It is a way to keep a few configuration files in a repository, change them by pull request, and have the box take each new version with a role run.
 
-There is no timer, no service, no port and no web page. The clone is for root alone, since the files may be private.
+There is no port and no web page, and no timer unless `git_files_timers` asks for one. The clone is for root alone, since the files may be private.
 
 ## Install It
 
@@ -21,6 +21,16 @@ There is no timer, no service, no port and no web page. The clone is for root al
 
     git_files_version: main          # a branch or a tag
     git_files_dir: /opt/iiab/git-files
+
+(3) Optional, commands that run on a calendar, usually files copied above:
+
+    git_files_timers:
+      - name: tidy
+        command: /usr/local/sbin/tidy --all
+        calendar: "*-*-* 02:10:00"     # as systemd writes a time
+        timeout: 30min                 # an hour by default
+
+Each runs as root from a systemd timer named `git-files-NAME`, and `journalctl -u git-files-NAME` shows its runs. A timer that leaves the list is stopped and its two files are removed at the next role run.
 
 A private repository is cloned with root's own git credentials on the box; the role adds none.
 
@@ -44,4 +54,4 @@ A new version reaches the box with the role, never by hand in the clone: `./runr
 
 ## Stop It
 
-`git_files_enabled: False` and a role run leave every file where it is, without reading the repository, and later runs no longer update them. The clone stays until it is deleted.
+`git_files_enabled: False` and a role run leave every file where it is, without reading the repository, and later runs no longer update them. The timers are stopped and removed. The clone stays until it is deleted.

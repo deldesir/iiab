@@ -1,0 +1,55 @@
+# The commands of git_files_timers, each run by a systemd timer named git-files-NAME. The files of
+# these units are the role's own: a timer that leaves the list, or all of them once the role is
+# disabled, is stopped and its two files are removed.
+
+- name: Refuse a timer without a plain name, a command by its full path and a time
+  ansible.builtin.assert:
+    that:
+      - git_files_timers is sequence and git_files_timers is not string
+      - git_files_timers | reject('mapping') | list | length == 0
+      - git_files_timers | rejectattr('name', 'defined') | list | length == 0
+      - git_files_timers | rejectattr('command', 'defined') | list | length == 0
+      - git_files_timers | rejectattr('calendar', 'defined') | list | length == 0
+      - git_files_timers | map(attribute='name') | map('string') | reject('match', '[a-z0-9][a-z0-9-]*$') | list | length == 0
+      - git_files_timers | map(attribute='name') | unique | list | length == git_files_timers | length
+      - git_files_timers | map(attribute='command') | map('string') | reject('match', '/[^\n]+$') | list | length == 0
+    fail_msg: "PLEASE GIVE EACH ITEM OF 'git_files_timers' A 'name' (a-z, 0-9, -), A 'command' BY ITS FULL PATH AND A 'calendar' IN: /etc/iiab/local_vars.yml"
+    quiet: true
+
+- name: Look for the timers of earlier runs
+  ansible.builtin.find:
+    paths: /etc/systemd/system
+    patterns: "git-files-*.timer"
+  register: git_files_timers_there
+
+- name: Stop each timer that is no longer wanted
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ git_files_timers_there.files | map(attribute='path') | map('basename') | difference(git_files_timers_wanted) }}"
+
+- name: Remove the two files of each
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: "{{ git_files_timers_gone + (git_files_timers_gone | map('regex_replace', '[.]timer$', '.service') | list) }}"
+  vars:
+    git_files_timers_gone: "{{ git_files_timers_there.files | map(attribute='path') | map('basename') | difference(git_files_timers_wanted) }}"
+
+- name: Write the units of each timer
+  ansible.builtin.template:
+    src: "git-files.{{ item.1 }}.j2"
+    dest: "/etc/systemd/system/git-files-{{ item.0.name }}.{{ item.1 }}"
+    mode: "0644"
+  loop: "{{ (git_files_enabled | ternary(git_files_timers, [])) | product(['service', 'timer']) | list }}"
+  loop_control:
+    label: "git-files-{{ item.0.name }}.{{ item.1 }}"
+
+- name: Start each timer
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    daemon_reload: true
+    enabled: true
+    state: restarted    # so that a new time counts at once; the command itself does not run
+  loop: "{{ git_files_timers_wanted }}"

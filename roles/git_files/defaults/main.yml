@@ -24,3 +24,12 @@ git_files_list: []
 # The role stops, and copies nothing, when a destination differs from the copy it installed at its
 # last run (the file was changed on the box). True copies over such a change; set it for one run.
 git_files_overwrite: False
+
+# Commands that run on a calendar, usually files copied above, as a list set in local_vars. Each gets
+# a systemd timer named git-files-NAME; one that leaves the list is stopped and removed.
+#   git_files_timers:
+#     - name: tidy
+#       command: /usr/local/sbin/tidy --all
+#       calendar: "*-*-* 02:10:00"    # as systemd writes a time: man systemd.time
+#       timeout: 30min                # optional, an hour by default
+git_files_timers: []
