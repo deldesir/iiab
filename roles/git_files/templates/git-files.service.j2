@@ -1,0 +1,10 @@
+# Written by Ansible (roles/git_files): change git_files_timers in local_vars, then run the role
+[Unit]
+Description={{ item.0.name }}, a command run on a calendar by the git_files role
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart={{ item.0.command }}
+TimeoutStartSec={{ item.0.timeout | default('1h') }}
+Nice=10

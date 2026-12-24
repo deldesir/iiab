@@ -1,0 +1,10 @@
+# Written by Ansible (roles/git_files): change git_files_timers in local_vars, then run the role
+[Unit]
+Description=Timer of git-files-{{ item.0.name }}.service
+
+[Timer]
+OnCalendar={{ item.0.calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

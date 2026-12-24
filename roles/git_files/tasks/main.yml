@@ -19,6 +19,11 @@
       ansible.builtin.include_tasks: install.yml
       when: git_files_enabled
 
+    - name: Set the timers of git_files_timers, or stop them all when disabled
+      ansible.builtin.include_tasks: timers.yml
+      vars:
+        git_files_timers_wanted: "{{ (git_files_enabled | ternary(git_files_timers, [])) | map(attribute='name') | map('regex_replace', '^(.*)$', 'git-files-\\1.timer') | list }}"
+
     - name: Add 'git_files' variable values to {{ iiab_ini_file }}
       community.general.ini_file:
         mode: "0644"
