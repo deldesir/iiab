@@ -8,8 +8,10 @@
 # box does. For each repository: a fresh clone of its default branch, `uv lock --upgrade`, and
 # when the lock moved: `uv sync --frozen`, the test suite, pip-audit on the new lock, then a
 # deps-<date> branch and a pull request whose body lists what moved, the test result and the
-# audit. Failing tests still open the pull request, as a draft, so the failure is seen rather
-# than silent. --dry-run does everything but push. Exits 0 with a notice when gh is not logged
+# audit. When the tests passed, the open ones of earlier weeks are closed, since the new lock holds
+# their changes too, and it is merged at once, squashed, unless DEPS_REFRESH_MERGE=0. Failing tests
+# still open the pull request, as a draft, so the failure is seen rather than silent.
+# --dry-run does everything but push. Exits 0 with a notice when gh is not logged
 # in (the same unit runs on boxes without it) or when nothing moved.
 #
 # The lock is the truth the box installs (uv sync --frozen): a merged pull request reaches the
@@ -18,6 +20,8 @@ set -euo pipefail
 
 OWNER=${DEPS_REFRESH_OWNER:-deldesir}
 WORK=${DEPS_REFRESH_WORK:-/var/lib/deps-refresh}
+CLONE_BASE=${DEPS_REFRESH_CLONE_BASE:-https://github.com/$OWNER}   # a directory of bare repositories in tests
+MERGE=${DEPS_REFRESH_MERGE:-1}
 DRY=0; REPOS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -67,7 +71,7 @@ for repo in "${REPOS[@]}"; do
   dir=$WORK/$repo
   say "== $repo"
   rm -rf "$dir"
-  if ! git clone -q --depth 50 "https://github.com/$OWNER/$repo.git" "$dir"; then say "$repo: clone failed"; RC=1; continue; fi
+  if ! git clone -q --depth 50 "$CLONE_BASE/$repo.git" "$dir"; then say "$repo: clone failed"; RC=1; continue; fi
   branch=$(git -C "$dir" symbolic-ref --short HEAD)
   [[ -f "$dir/uv.lock" ]] || { say "$repo: no uv.lock; skipped"; continue; }
   cp "$dir/uv.lock" "$dir/uv.lock.before"
@@ -114,10 +118,30 @@ uv lock --upgrade; tests $tests; pip-audit $(head -1 <<<"$audit")."
   draft=(); title="deps: lock refreshed $(date +%Y-%m-%d)"
   [[ $tests == passed* ]] || { draft=(--draft); title="$title (tests $tests)"; }
   body=$(printf 'Weekly `uv lock --upgrade` on this box (Dependabot cannot resolve the private path dependencies).\n\nTests: %s\npip-audit on the new lock: %s\n\nWhat moved:\n```\n%s\n```\n\nMerging it: `git pull` + `uv sync --frozen` on the box (ai-update or the role does both).' "$tests" "$audit" "$changes")
-  if gh pr create -R "$OWNER/$repo" --base "$branch" --head "$sync_branch" --title "$title" --body "$body" "${draft[@]}" >"$dir/pr.log" 2>&1; then
-    say "$repo: $(tail -1 "$dir/pr.log")"
-  else
-    say "$repo: pull request not opened: $(tail -1 "$dir/pr.log")"; RC=1
+  create=(gh pr create -R "$OWNER/$repo" --base "$branch" --head "$sync_branch" --title "$title" --body "$body" "${draft[@]}")
+  # a repository without these labels or this milestone still gets its pull request
+  if ! "${create[@]}" --assignee "$OWNER" --label dependencies --label chore --milestone Upkeep >"$dir/pr.log" 2>&1 \
+     && ! "${create[@]}" >"$dir/pr.log" 2>&1; then
+    say "$repo: pull request not opened: $(tail -1 "$dir/pr.log")"; RC=1; continue
+  fi
+  url=$(tail -1 "$dir/pr.log"); number=${url##*/}
+  say "$repo: $url"
+  [[ ${#draft[@]} -eq 0 ]] || continue
+  for old in $(gh pr list -R "$OWNER/$repo" --state open --json number,headRefName \
+                 --jq ".[] | select(.number != $number and (.headRefName | test(\"^deps-[0-9]{8}$\"))) | .number"); do
+    if gh pr close "$old" -R "$OWNER/$repo" --delete-branch --comment "#$number holds a newer lock." >/dev/null 2>&1; then
+      say "$repo: closed #$old, replaced by #$number"
+    else
+      say "$repo: #$old could not be closed"; RC=1
+    fi
+  done
+  if [[ $MERGE -eq 1 ]]; then
+    if gh pr merge "$number" -R "$OWNER/$repo" --squash --delete-branch --match-head-commit "$(git -C "$dir" rev-parse HEAD)" \
+         --subject "$title (#$number)" --body "" >"$dir/merge.log" 2>&1; then
+      say "$repo: merged #$number"
+    else
+      say "$repo: #$number not merged: $(tail -1 "$dir/merge.log")"; RC=1
+    fi
   fi
 done
 exit $RC
