@@ -16,12 +16,11 @@ WorkingDirectory={{ siyuan_dir }}
 EnvironmentFile={{ siyuan_dir }}/.env
 {% if siyuan_version.split('.')[0] | int > 3 or (siyuan_version.split('.')[0] | int == 3 and siyuan_version.split('.')[1] | int >= 7) %}
 # SiYuan >= 3.7.0 moved the kernel to a cobra CLI: serving now requires the
-# explicit `serve` subcommand. accessAuthCode is read from the flag here.
+# explicit `serve` subcommand. It reads SIYUAN_ACCESS_AUTH_CODE from the file above.
 ExecStart={{ siyuan_dir }}/kernel/SiYuan-Kernel serve \
   --workspace={{ siyuan_workspace }} \
   --port={{ siyuan_port }} \
-  --mode=prod \
-  --accessAuthCode=${SIYUAN_ACCESS_AUTH_CODE}
+  --mode=prod
 {% else %}
 ExecStart={{ siyuan_dir }}/kernel/SiYuan-Kernel \
   --workspace={{ siyuan_workspace }} \
