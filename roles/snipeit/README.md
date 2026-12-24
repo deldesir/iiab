@@ -13,7 +13,7 @@ It runs natively on the Internet-in-a-Box stack: nginx and php-fpm from [roles/n
 
 (2) A Laravel app wants the site root, so Snipe-IT does not live under an IIAB sub-path. It listens on its own port (default 8934) on every interface. On a box with a public side, bind it to a private address instead, for example a tailnet address:
 
-    snipeit_bind: 100.64.0.12
+    snipeit_bind: 100.64.0.1
 
 (3) Open `http://<box>:8934/` once the role has run. Snipe-IT's own pre-flight page checks the install and creates the first administrator account. There is no default user.
 
