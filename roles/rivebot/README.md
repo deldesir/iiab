@@ -1,6 +1,6 @@
 # RiveBot — IIAB Ansible Role
 
-Deploys the [RiveBot](https://github.com/deldesir/rivebot) service: a standalone
+Deploys the [RiveBot](https://github.com/deldesir/rivebot-release) service: a standalone
 RiveScript brain engine that provides deterministic intent matching ahead of LLM
 invocation in the IIAB AI Gateway.
 

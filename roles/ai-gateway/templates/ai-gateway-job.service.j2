@@ -3,7 +3,7 @@
 [Unit]
 Description={{ unit_job.description }}
 OnFailure=notify-failure@%n.service
-Documentation={{ unit_job.documentation | default('https://github.com/deldesir/gateway') }}
+Documentation={{ unit_job.documentation | default('https://github.com/deldesir/gateway-release') }}
 After={{ (['network.target'] + (unit_job.after | default([]))) | join(' ') }}
 {% if unit_job.wants | default([]) %}
 Wants={{ unit_job.wants | join(' ') }}
