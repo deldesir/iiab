@@ -198,8 +198,9 @@ ai_gateway_mempalace_backend: "chromadb"
 # SiYuan Knowledge Wiki integration (enable in Phase 4)
 ai_gateway_siyuan_wiki_enabled: false
 ai_gateway_siyuan_api_url: "http://localhost:6806"
-# SiYuan notebooks the gateway must never read or write, by exact name. The role creates any
-# that is missing (empty) and passes the list to the gateway as SIYUAN_EXCLUDED_NOTEBOOKS.
+# SiYuan notebooks the gateway must never read or write, by exact name or by id. The role creates a
+# name that is missing (empty) and passes the list to the gateway as SIYUAN_EXCLUDED_NOTEBOOKS.
+# An id still closes the notebook after it is renamed.
 # e.g. ai_gateway_siyuan_closed_notebooks: ["Private notes"]
 ai_gateway_siyuan_closed_notebooks: []
 

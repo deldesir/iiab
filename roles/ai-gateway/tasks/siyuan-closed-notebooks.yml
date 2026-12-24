@@ -1,7 +1,8 @@
 ---
 # The notebooks named in ai_gateway_siyuan_closed_notebooks exist in SiYuan before the
 # gateway starts with them in SIYUAN_EXCLUDED_NOTEBOOKS: a missing one is created, empty,
-# so a new box gets it from this role alone. Names are matched exactly.
+# so a new box gets it from this role alone. Names are matched exactly. An entry that is an id
+# (20260101120000-abc1234) names a notebook that exists, whatever it is called, so none is created.
 
 - name: A SiYuan API token is needed to check the closed notebooks
   ansible.builtin.assert:
@@ -35,7 +36,7 @@
     headers:
       Authorization: "Token {{ ai_gateway_siyuan_token }}"
     return_content: true
-  loop: "{{ ai_gateway_siyuan_closed_notebooks | difference(ai_gateway_siyuan_notebook_list.json.data.notebooks | map(attribute='name') | list) }}"
+  loop: "{{ ai_gateway_siyuan_closed_notebooks | reject('match', '[0-9]{14}-[0-9a-z]{7}$') | difference(ai_gateway_siyuan_notebook_list.json.data.notebooks | map(attribute='name') | list) }}"
   register: ai_gateway_siyuan_notebook_created
   failed_when: ai_gateway_siyuan_notebook_created.status != 200 or (ai_gateway_siyuan_notebook_created.json.code | default(-1)) != 0
   changed_when: true
