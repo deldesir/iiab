@@ -31,11 +31,12 @@
 
 - name: Remove the two files of each
   ansible.builtin.file:
-    path: "/etc/systemd/system/{{ item }}"
+    path: "/etc/systemd/system/{{ item.0 | splitext | first }}.{{ item.1 }}"
     state: absent
-  loop: "{{ git_files_timers_gone + (git_files_timers_gone | map('regex_replace', '[.]timer$', '.service') | list) }}"
-  vars:
-    git_files_timers_gone: "{{ git_files_timers_there.files | map(attribute='path') | map('basename') | difference(git_files_timers_wanted) }}"
+  loop: "{{ git_files_timers_there.files | map(attribute='path') | map('basename') | difference(git_files_timers_wanted)
+            | product(['timer', 'service']) | list }}"
+  loop_control:
+    label: "{{ item.0 | splitext | first }}.{{ item.1 }}"
 
 - name: Write the units of each timer
   ansible.builtin.template:
