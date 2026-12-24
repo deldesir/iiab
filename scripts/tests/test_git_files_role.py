@@ -20,13 +20,25 @@ def test_the_defaults_name_no_repository_and_no_file():
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
     assert defaults["git_files_repo"] == "" and defaults["git_files_list"] == []
     assert defaults["git_files_overwrite"] is False
-    assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite"}
+    assert defaults["git_files_timers"] == []
+    assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite", "git_files_timers"}
 
 
-def test_no_timer_service_port_or_web_page():
+def test_no_port_or_web_page():
     text = "\n".join(p.read_text() for p in ROLE.rglob("*.yml"))
-    for word in ("systemd", "nginx", ".timer", ".service", "listen"):
+    for word in ("nginx", "listen"):
         assert word not in text, word
+
+
+def test_the_units_of_a_timer_hold_its_command_and_its_time():
+    jinja2 = pytest.importorskip("jinja2")
+    timer = {"name": "tidy", "command": "/usr/local/sbin/tidy --all", "calendar": "*-*-* 02:10:00"}
+    service, clock = (jinja2.Template((ROLE / "templates" / f"git-files.{kind}.j2").read_text()) for kind in ("service", "timer"))
+    text = service.render(item=[timer, "service"])
+    assert "\nExecStart=/usr/local/sbin/tidy --all\n" in text and "\nTimeoutStartSec=1h\n" in text
+    assert "\nTimeoutStartSec=30min\n" in service.render(item=[dict(timer, timeout="30min"), "service"])
+    assert "[Install]" not in text                       # only the timer starts it
+    assert "\nOnCalendar=*-*-* 02:10:00\n" in clock.render(item=[timer, "timer"])
 
 
 def git(repo, *args):
@@ -331,3 +343,12 @@ def test_a_file_on_the_box_keeps_its_owner(box):
     assert rc == 0, out
     info = os.stat(box["place"] / "notes.txt")
     assert read(box, "notes.txt") == "notes v2\n" and (info.st_uid, info.st_gid) == (65534, 65534)
+
+
+@needs_ansible
+@pytest.mark.parametrize("timer", [
+    {"name": "Two words", "command": "/bin/true", "calendar": "daily"}, {"name": "tidy", "command": "true", "calendar": "daily"},
+    {"name": "tidy", "command": "/bin/true"}, {"name": "../tidy", "command": "/bin/true", "calendar": "daily"}])
+def test_a_timer_without_a_plain_name_a_full_command_and_a_time_is_refused(box, timer):
+    rc, out, _ = play(box, git_files_timers=[timer])
+    assert rc != 0 and "PLEASE GIVE EACH ITEM OF 'git_files_timers'" in out
