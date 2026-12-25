@@ -48,6 +48,15 @@
   when: rapidpro_enabled and rapidpro_retail_line
   tags: [retail-line]
 
+# A hotel's line for its guests: the hotel app leads the conversation, the flow carries it.
+- name: The hotel line's workspace and flow
+  ansible.builtin.include_tasks:
+    file: hotel-line.yml
+    apply:
+      tags: [hotel-line]
+  when: rapidpro_enabled and rapidpro_hotel_line
+  tags: [hotel-line]
+
 - name: Mark RapidPro as Installed
   ansible.builtin.lineinfile:
     mode: "0644"

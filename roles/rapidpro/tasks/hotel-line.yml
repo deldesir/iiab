@@ -1,0 +1,55 @@
+---
+# A hotel's line for its guests through this box's own RapidPro (rapidpro_hotel_line): the hotel app's address and
+# key as globals, the flow that carries the messages to it and back, and the trigger that starts it.
+# The hotel app (hospitality_pms) makes the key when a booking channel is opened there; it is put in
+# rapidpro_hotel_line_key_file, readable by root only, and never in local_vars.yml.
+
+- name: Read the key the hotel app made for this line
+  ansible.builtin.slurp:
+    src: "{{ rapidpro_hotel_line_key_file }}"
+  register: hotel_line_key
+  no_log: true
+
+- name: Make the hotel line's folder under the RapidPro tree
+  ansible.builtin.file:
+    path: "{{ rapidpro_dir }}/hotel-line"
+    state: directory
+    owner: "{{ iiab_admin_user }}"
+    mode: "0755"
+
+- name: Copy the hotel line's flow and workspace script
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ rapidpro_dir }}/hotel-line/{{ item }}"
+    owner: "{{ iiab_admin_user }}"
+    mode: "0644"
+  loop:
+    - hotel_line_flow.json
+    - hotel_line_workspace.py
+
+- name: Set the hotel's workspace, globals, flow and trigger (idempotent)
+  # the venv's own interpreter: become_user leaves HOME at root's, where uv cannot open its cache
+  ansible.builtin.shell: |
+    .venv/bin/python manage.py shell < {{ rapidpro_dir }}/hotel-line/hotel_line_workspace.py
+  args:
+    chdir: "{{ rapidpro_dir }}"
+  environment:
+    LINE_ORG: "{{ rapidpro_hotel_line_workspace }}"
+    LINE_TZ: "{{ rapidpro_hotel_line_timezone }}"
+    LINE_WORDS: "{{ rapidpro_hotel_line_words | join(' ') }}"
+    LINE_GROUP: "{{ rapidpro_hotel_line_group }}"
+    LINE_FLOW_FILE: "{{ rapidpro_dir }}/hotel-line/hotel_line_flow.json"
+    LINE_SITE: "{{ rapidpro_http_protocol }}://{{ rapidpro_hostname }}{{ rapidpro_url }}"
+    HOTEL_LINE_URL: "{{ rapidpro_hotel_line_url }}"
+    HOTEL_LINE_KEY: "{{ hotel_line_key.content | b64decode | trim }}"
+  become: true
+  become_user: "{{ iiab_admin_user }}"
+  register: hotel_line_workspace
+  changed_when: "hotel_line_workspace.stdout is search('created=True|=created|=updated|=imported|=new')"
+  failed_when: False   # the next task says why, which no_log would hide here
+  no_log: true   # the environment carries the key
+
+- name: Report the hotel line's workspace
+  ansible.builtin.debug:
+    msg: "{{ hotel_line_workspace.stdout_lines | select('search', '^HOTEL-LINE-') | list }}"
+  failed_when: hotel_line_workspace.stdout is not search('HOTEL-LINE-WORKSPACE')
