@@ -45,7 +45,9 @@ kiwix_arch: "{{ kiwix_arch_dict.get(ansible_facts.machine, 'unsupported') }}"
 # https://www.kiwix.org/en/downloads/kiwix-serve/
 # https://github.com/kiwix/container-images/issues/236
 # https://github.com/kiwix/kiwix-tools/issues/623
-kiwix_tar_gz: "kiwix-tools_linux-{{ kiwix_arch }}.tar.gz"
+# 4.0.0 writes library.xml in OPDS format, so 3.8.2 stays until iiab/iiab#4545 (the library built by kiwix-manage alone) arrives
+kiwix_tar_gz: "kiwix-tools_linux-{{ kiwix_arch }}-3.8.2.tar.gz"
+#kiwix_tar_gz: "kiwix-tools_linux-{{ kiwix_arch }}.tar.gz"
 #kiwix_tar_gz: "kiwix-tools_linux-{{ kiwix_arch }}-3.3.0-1.tar.gz"    # Version can be hard-coded if you prefer (as was done til 2022-10-04)
 
 # kiwix_src_file_i686: "kiwix-linux-i686.tar.bz2"
