@@ -13,6 +13,10 @@ wuzapi_global_encryption_key: "{{ lookup('password', iiab_etc_path ~ '/wuzapi_gl
 wuzapi_global_hmac_key: "{{ lookup('password', iiab_etc_path ~ '/wuzapi_global_hmac_key chars=ascii_letters,digits length=48') }}"
 wuzapi_log_level: "INFO"
 wuzapi_debug: "false"
+# What the bridge announces once a line is connected. While it says "available", WhatsApp takes the
+# account as open somewhere and the phone itself gets no sound and no banner. Set "unavailable" where
+# someone also uses the phone the line is on.
+wuzapi_auto_presence: available
 
 # Architecture mapping (follows kiwix/gitea pattern)
 wuzapi_arch_dict:
