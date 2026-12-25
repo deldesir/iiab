@@ -24,6 +24,9 @@
       when: ai_update_stop_units | length > 0
     - name: Stage 2 - the Go services' release binaries
       ansible.builtin.include_tasks: binaries.yml
+    - name: Stage 2b - on a move, the flow engine's unit files as the new releases read them (roles/rapidpro)
+      ansible.builtin.include_tasks: ../../rapidpro/tasks/unit-files.yml   # the file alone: the role would bring its dependencies
+      when: ai_update_move | bool
     - name: Stage 3 - patches, post-update steps, static assets, permissions, spool
       ansible.builtin.include_tasks: apply.yml
     - name: Stage 4 - restart what changed

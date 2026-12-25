@@ -1,0 +1,79 @@
+---
+# The systemd unit files of the flow engine's services and the flow export's script, written for the releases
+# that are installed. units.yml imports it; the update role includes it on a move, once the new binaries are on
+# disk. Nothing is started or restarted here. The sources are named from the roles folder, since either role reads it.
+
+- name: Check for valkey-server service
+  ansible.builtin.stat:
+    path: /lib/systemd/system/valkey-server.service
+  register: valkey_service
+  tags: [centrifugo] # the mailroom unit template needs valkey_service_name
+
+- name: Set valkey service name
+  ansible.builtin.set_fact:
+    valkey_service_name: "{{ 'valkey-server.service' if valkey_service.stat.exists else 'redis-server.service' }}"
+  tags: [centrifugo]
+
+- name: Create Gunicorn systemd service
+  ansible.builtin.template:
+    mode: "0644"
+    src: "{{ role_path }}/../rapidpro/templates/rapidpro-gunicorn.service.j2"
+    dest: /etc/systemd/system/rapidpro-gunicorn.service
+  become: true
+
+# Older releases of the message handler read a time as bare milliseconds, newer ones want its unit and
+# refuse to start without it. The one installed says in its help which it is.
+- name: What the installed message handler says of its settings
+  ansible.builtin.command: "{{ rapidpro_mailroom_bin }} -help"
+  register: rapidpro_mailroom_help
+  changed_when: false
+  check_mode: false    # it only prints its help
+  failed_when: false   # not installed yet: the pinned release is a newer one
+  tags: [centrifugo]
+
+# Mailroom and courier embed the DB URL (with password) in Environment=
+# lines — systemd only needs root to read unit files, so keep these two
+# out of reach of other local accounts.
+- name: Create Mailroom systemd service
+  ansible.builtin.template:
+    src: "{{ role_path }}/../rapidpro/templates/rapidpro-mailroom.service.j2"
+    dest: /etc/systemd/system/rapidpro-mailroom.service
+    mode: "0600"
+  become: true
+  register: rapidpro_mailroom_unit # centrifugo.yml restarts mailroom on change in a tag-filtered run
+  tags: [centrifugo]
+
+- name: Create Courier systemd service
+  ansible.builtin.template:
+    src: "{{ role_path }}/../rapidpro/templates/rapidpro-courier.service.j2"
+    dest: /etc/systemd/system/rapidpro-courier.service
+    mode: "0600"
+  become: true
+
+- name: Create Celery systemd service
+  ansible.builtin.template:
+    mode: "0644"
+    src: "{{ role_path }}/../rapidpro/templates/rapidpro-celery.service.j2"
+    dest: /etc/systemd/system/rapidpro-celery.service
+  become: true
+
+- name: Install flow-export script (flows live only in Postgres otherwise)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../rapidpro/files/rapidpro-flows-export"
+    dest: /usr/local/sbin/rapidpro-flows-export
+    mode: "0755"
+  become: true
+
+- name: Create flow-export systemd units
+  ansible.builtin.template:
+    mode: "0644"
+    src: "{{ role_path }}/../rapidpro/templates/rapidpro-flows-export.{{ item }}.j2"
+    dest: "/etc/systemd/system/rapidpro-flows-export.{{ item }}"
+  loop: [service, timer]
+  become: true
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  when: not is_proot
