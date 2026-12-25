@@ -1,0 +1,549 @@
+{
+ "version": "13",
+ "site": "https://box.lan",
+ "flows": [
+  {
+   "name": "Hotel line",
+   "type": "messaging",
+   "language": "und",
+   "spec_version": "14.7.0",
+   "expire_after_minutes": 60,
+   "localization": {},
+   "uuid": "7ebc7af6-cffd-5755-8cf3-4d73e0588b70",
+   "revision": 1,
+   "nodes": [
+    {
+     "uuid": "b0c3497c-5b3f-54ff-8371-ba5e730d0bd3",
+     "actions": [
+      {
+       "uuid": "18133829-2ee2-5408-9b84-ef6440a2d737",
+       "type": "call_webhook",
+       "method": "POST",
+       "url": "@globals.hotel_line_url",
+       "body": "{\"call\": \"@(now())\", \"event\": @(json(default(results.event.value, \"message\"))), \"number\": @(json(urn_parts(default(input.urn, contact.urns.0)).path)), \"text\": @(json(default(input.text, \"\"))), \"attachments\": @(count(default(input.attachments, array()))), \"sent_at\": @(json(default(input.created_on, \"\")))}",
+       "result_name": "line",
+       "headers": {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Booking-Key": "@globals.hotel_line_key"
+       }
+      }
+     ],
+     "router": {
+      "type": "switch",
+      "operand": "@results.line.category",
+      "cases": [
+       {
+        "uuid": "e1c93728-abb3-5dd6-b1f3-e17cdf5b3567",
+        "type": "has_only_text",
+        "arguments": [
+         "Success"
+        ],
+        "category_uuid": "a66e0571-5ff5-58fd-b826-bfff5fb22e71"
+       }
+      ],
+      "categories": [
+       {
+        "uuid": "a66e0571-5ff5-58fd-b826-bfff5fb22e71",
+        "name": "Success",
+        "exit_uuid": "672afcf1-d3c5-5a1e-b7f1-6a93c69dd690"
+       },
+       {
+        "uuid": "2bdf5c88-2a8a-5bdb-b352-6d5e27242eae",
+        "name": "Failure",
+        "exit_uuid": "2de4c59d-93b5-5db6-bb96-35d9ef0f173e"
+       }
+      ],
+      "default_category_uuid": "2bdf5c88-2a8a-5bdb-b352-6d5e27242eae"
+     },
+     "exits": [
+      {
+       "uuid": "672afcf1-d3c5-5a1e-b7f1-6a93c69dd690",
+       "destination_uuid": "2c5bd8e2-e02a-5f40-a911-d2b0b380d2c2"
+      },
+      {
+       "uuid": "2de4c59d-93b5-5db6-bb96-35d9ef0f173e",
+       "destination_uuid": "d44f971b-621b-5978-b51f-d12d09e5d2bf"
+      }
+     ]
+    },
+    {
+     "uuid": "2c5bd8e2-e02a-5f40-a911-d2b0b380d2c2",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@(webhook.json.message.text)",
+      "cases": [
+       {
+        "uuid": "9b93fca3-5caa-5ff4-b5d5-6f28241d9dbf",
+        "type": "has_text",
+        "arguments": [],
+        "category_uuid": "873bd3e9-8c45-5747-a875-f718ff2e311a"
+       }
+      ],
+      "categories": [
+       {
+        "uuid": "873bd3e9-8c45-5747-a875-f718ff2e311a",
+        "name": "Text",
+        "exit_uuid": "84ebfd20-534e-58a1-afd8-921f336d5f63"
+       },
+       {
+        "uuid": "9bf06f2b-e59e-53d8-bb77-ce8e6cf61017",
+        "name": "Silent",
+        "exit_uuid": "80aefd46-0c1f-50d2-ac0c-d258d6c42341"
+       }
+      ],
+      "default_category_uuid": "9bf06f2b-e59e-53d8-bb77-ce8e6cf61017"
+     },
+     "exits": [
+      {
+       "uuid": "84ebfd20-534e-58a1-afd8-921f336d5f63",
+       "destination_uuid": "f45bac4d-7f2d-52ed-8761-56de0adb8dd6"
+      },
+      {
+       "uuid": "80aefd46-0c1f-50d2-ac0c-d258d6c42341",
+       "destination_uuid": "3aee4edf-2be3-5651-9561-f2c7a7aea6dd"
+      }
+     ]
+    },
+    {
+     "uuid": "f45bac4d-7f2d-52ed-8761-56de0adb8dd6",
+     "actions": [
+      {
+       "uuid": "875f09a6-c123-53a9-9890-bc7cc3d2e203",
+       "type": "send_msg",
+       "text": "@(webhook.json.message.text)",
+       "attachments": [],
+       "quick_replies": [
+        "@(default(webhook.json.message.choices[0], \"\"))",
+        "@(default(webhook.json.message.choices[1], \"\"))",
+        "@(default(webhook.json.message.choices[2], \"\"))"
+       ]
+      }
+     ],
+     "exits": [
+      {
+       "uuid": "b45236de-ea43-5235-b77b-ac8ddc9f6ece",
+       "destination_uuid": "3aee4edf-2be3-5651-9561-f2c7a7aea6dd"
+      }
+     ]
+    },
+    {
+     "uuid": "3aee4edf-2be3-5651-9561-f2c7a7aea6dd",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@(webhook.json.message.then)",
+      "cases": [
+       {
+        "uuid": "c8b11ae8-badd-5465-bcd7-4b24b5c519a7",
+        "type": "has_only_text",
+        "arguments": [
+         "wait"
+        ],
+        "category_uuid": "3e33948f-a6b7-585a-920f-f5599b394068"
+       },
+       {
+        "uuid": "a921d432-1745-5801-96b9-6f423abff293",
+        "type": "has_only_text",
+        "arguments": [
+         "soon"
+        ],
+        "category_uuid": "e2177a2f-93fc-5c23-ad62-47bba841f6b3"
+       },
+       {
+        "uuid": "58390bcd-adae-5eb4-99fa-4648daa6576c",
+        "type": "has_only_text",
+        "arguments": [
+         "later"
+        ],
+        "category_uuid": "84ab221c-0690-57ea-a191-95059331b777"
+       },
+       {
+        "uuid": "a0d530eb-6fff-5142-ba51-ce521328dad9",
+        "type": "has_only_text",
+        "arguments": [
+         "end"
+        ],
+        "category_uuid": "a3925cc9-1bbf-537d-8230-16b911d3de63"
+       }
+      ],
+      "categories": [
+       {
+        "uuid": "3e33948f-a6b7-585a-920f-f5599b394068",
+        "name": "Guest",
+        "exit_uuid": "7e0bee5d-a471-59cb-a22f-9353a7906908"
+       },
+       {
+        "uuid": "e2177a2f-93fc-5c23-ad62-47bba841f6b3",
+        "name": "Soon",
+        "exit_uuid": "6ec47156-53e8-5697-8ec7-12b6ccc95c31"
+       },
+       {
+        "uuid": "84ab221c-0690-57ea-a191-95059331b777",
+        "name": "Later",
+        "exit_uuid": "90fb1a64-503f-5b6e-b891-69f010b5c600"
+       },
+       {
+        "uuid": "a3925cc9-1bbf-537d-8230-16b911d3de63",
+        "name": "End",
+        "exit_uuid": "5b67e498-f3cc-5b4d-8a51-5b50a35ae872"
+       },
+       {
+        "uuid": "2f2d9934-c581-5bc2-99e3-26bdcf4d58a4",
+        "name": "Refused",
+        "exit_uuid": "fa81277f-852e-558d-9419-2895310e1d4b"
+       }
+      ],
+      "default_category_uuid": "2f2d9934-c581-5bc2-99e3-26bdcf4d58a4"
+     },
+     "exits": [
+      {
+       "uuid": "7e0bee5d-a471-59cb-a22f-9353a7906908",
+       "destination_uuid": "e122b76c-0550-529f-acf1-01d579d28dba"
+      },
+      {
+       "uuid": "6ec47156-53e8-5697-8ec7-12b6ccc95c31",
+       "destination_uuid": "02ab77f7-6d1c-58ff-9069-05b21ff3254c"
+      },
+      {
+       "uuid": "90fb1a64-503f-5b6e-b891-69f010b5c600",
+       "destination_uuid": "08f30847-c59f-5abc-be9f-e522892186e9"
+      },
+      {
+       "uuid": "5b67e498-f3cc-5b4d-8a51-5b50a35ae872",
+       "destination_uuid": null
+      },
+      {
+       "uuid": "fa81277f-852e-558d-9419-2895310e1d4b",
+       "destination_uuid": "d44f971b-621b-5978-b51f-d12d09e5d2bf"
+      }
+     ]
+    },
+    {
+     "uuid": "e122b76c-0550-529f-acf1-01d579d28dba",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@input.text",
+      "cases": [],
+      "categories": [
+       {
+        "uuid": "2ab1aec9-f0fb-542f-a093-e0a1f9f39140",
+        "name": "Silence",
+        "exit_uuid": "676905c3-5602-5bfc-a824-58b0a4ca2aa4"
+       },
+       {
+        "uuid": "3f1703ec-8ed8-5360-8c9f-25b095669e76",
+        "name": "Heard",
+        "exit_uuid": "56169a32-587d-5492-bc51-ca408dc1580e"
+       }
+      ],
+      "default_category_uuid": "3f1703ec-8ed8-5360-8c9f-25b095669e76",
+      "wait": {
+       "type": "msg",
+       "timeout": {
+        "seconds": 1800,
+        "category_uuid": "2ab1aec9-f0fb-542f-a093-e0a1f9f39140"
+       }
+      }
+     },
+     "exits": [
+      {
+       "uuid": "676905c3-5602-5bfc-a824-58b0a4ca2aa4",
+       "destination_uuid": "1676066e-0e77-5478-8dae-7312a0875b66"
+      },
+      {
+       "uuid": "56169a32-587d-5492-bc51-ca408dc1580e",
+       "destination_uuid": "52b3dd14-7850-5087-88c3-5987dbc949e5"
+      }
+     ]
+    },
+    {
+     "uuid": "02ab77f7-6d1c-58ff-9069-05b21ff3254c",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@input.text",
+      "cases": [],
+      "categories": [
+       {
+        "uuid": "53428d8b-2cf5-59ec-9166-81bd18157307",
+        "name": "Silence",
+        "exit_uuid": "4461c77d-f4a7-5c64-855c-c14f394a4443"
+       },
+       {
+        "uuid": "d31d42c0-e293-5f9b-8a0c-2c5bf5880b66",
+        "name": "Heard",
+        "exit_uuid": "afe30e8f-9fc5-56d4-8778-f1f0fcf0598f"
+       }
+      ],
+      "default_category_uuid": "d31d42c0-e293-5f9b-8a0c-2c5bf5880b66",
+      "wait": {
+       "type": "msg",
+       "timeout": {
+        "seconds": 60,
+        "category_uuid": "53428d8b-2cf5-59ec-9166-81bd18157307"
+       }
+      }
+     },
+     "exits": [
+      {
+       "uuid": "4461c77d-f4a7-5c64-855c-c14f394a4443",
+       "destination_uuid": "cb096142-5348-53d9-8fdd-5a885aff5734"
+      },
+      {
+       "uuid": "afe30e8f-9fc5-56d4-8778-f1f0fcf0598f",
+       "destination_uuid": "52b3dd14-7850-5087-88c3-5987dbc949e5"
+      }
+     ]
+    },
+    {
+     "uuid": "08f30847-c59f-5abc-be9f-e522892186e9",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@input.text",
+      "cases": [],
+      "categories": [
+       {
+        "uuid": "24820125-e6a1-5867-b0d5-24ab6f494d62",
+        "name": "Silence",
+        "exit_uuid": "cf95abac-9c16-508a-bd56-91df32c4d8cb"
+       },
+       {
+        "uuid": "619fb246-74de-5245-9610-a4854e6fba2f",
+        "name": "Heard",
+        "exit_uuid": "c227c351-ec14-57b7-af70-dbe42c4fef13"
+       }
+      ],
+      "default_category_uuid": "619fb246-74de-5245-9610-a4854e6fba2f",
+      "wait": {
+       "type": "msg",
+       "timeout": {
+        "seconds": 300,
+        "category_uuid": "24820125-e6a1-5867-b0d5-24ab6f494d62"
+       }
+      }
+     },
+     "exits": [
+      {
+       "uuid": "cf95abac-9c16-508a-bd56-91df32c4d8cb",
+       "destination_uuid": "cb096142-5348-53d9-8fdd-5a885aff5734"
+      },
+      {
+       "uuid": "c227c351-ec14-57b7-af70-dbe42c4fef13",
+       "destination_uuid": "52b3dd14-7850-5087-88c3-5987dbc949e5"
+      }
+     ]
+    },
+    {
+     "uuid": "52b3dd14-7850-5087-88c3-5987dbc949e5",
+     "actions": [
+      {
+       "uuid": "2b9e18d9-023a-5a8d-9408-55445c61f861",
+       "type": "set_run_result",
+       "name": "event",
+       "value": "message",
+       "category": ""
+      }
+     ],
+     "exits": [
+      {
+       "uuid": "e6a5a438-cff1-5c55-8f2a-e91d3fa7adc0",
+       "destination_uuid": "b0c3497c-5b3f-54ff-8371-ba5e730d0bd3"
+      }
+     ]
+    },
+    {
+     "uuid": "cb096142-5348-53d9-8fdd-5a885aff5734",
+     "actions": [
+      {
+       "uuid": "24a4efbc-b30c-5730-8a43-97a34f434c5a",
+       "type": "set_run_result",
+       "name": "event",
+       "value": "tick",
+       "category": ""
+      }
+     ],
+     "exits": [
+      {
+       "uuid": "00adc508-005e-54f1-a7e6-566f5f28426e",
+       "destination_uuid": "b0c3497c-5b3f-54ff-8371-ba5e730d0bd3"
+      }
+     ]
+    },
+    {
+     "uuid": "1676066e-0e77-5478-8dae-7312a0875b66",
+     "actions": [
+      {
+       "uuid": "e2800279-42a7-5ce6-93c8-c883cdb0a6be",
+       "type": "set_run_result",
+       "name": "event",
+       "value": "silence",
+       "category": ""
+      }
+     ],
+     "exits": [
+      {
+       "uuid": "5934dd93-9878-5e47-95e0-75f24eec5c7d",
+       "destination_uuid": null
+      }
+     ]
+    },
+    {
+     "uuid": "d44f971b-621b-5978-b51f-d12d09e5d2bf",
+     "actions": [],
+     "router": {
+      "type": "switch",
+      "operand": "@results.event.value",
+      "cases": [
+       {
+        "uuid": "cb97692c-ca9c-5208-9f66-35c554a74740",
+        "type": "has_only_text",
+        "arguments": [
+         "tick"
+        ],
+        "category_uuid": "441217af-f312-5330-b21d-5bc152b161a7"
+       }
+      ],
+      "categories": [
+       {
+        "uuid": "441217af-f312-5330-b21d-5bc152b161a7",
+        "name": "Waiting",
+        "exit_uuid": "8988226c-67f8-52d3-8d9d-872f1fdb086e"
+       },
+       {
+        "uuid": "bd13ee23-9658-5412-b34a-532852ec2724",
+        "name": "Asked",
+        "exit_uuid": "cb8bd8b7-25ae-5438-b647-cc235b75e542"
+       }
+      ],
+      "default_category_uuid": "bd13ee23-9658-5412-b34a-532852ec2724"
+     },
+     "exits": [
+      {
+       "uuid": "8988226c-67f8-52d3-8d9d-872f1fdb086e",
+       "destination_uuid": "08f30847-c59f-5abc-be9f-e522892186e9"
+      },
+      {
+       "uuid": "cb8bd8b7-25ae-5438-b647-cc235b75e542",
+       "destination_uuid": "b1475a63-2ad0-54fc-9098-90dc4ba84a30"
+      }
+     ]
+    },
+    {
+     "uuid": "b1475a63-2ad0-54fc-9098-90dc4ba84a30",
+     "actions": [
+      {
+       "uuid": "e1ee9a0e-c880-5a91-8e42-1d332ffaf70c",
+       "type": "send_msg",
+       "text": "Nou pa ka reponn kounye a. Tanpri rele resepsyon an oswa ekri nou pita.\nNous ne pouvons pas répondre pour l'instant. Merci d'appeler la réception ou d'écrire plus tard.",
+       "attachments": [],
+       "quick_replies": []
+      }
+     ],
+     "exits": [
+      {
+       "uuid": "7e5686c4-238e-5dd0-b7dc-2995c285b2bb",
+       "destination_uuid": null
+      }
+     ]
+    }
+   ],
+   "_ui": {
+    "nodes": {
+     "b0c3497c-5b3f-54ff-8371-ba5e730d0bd3": {
+      "position": {
+       "left": 100,
+       "top": 0
+      },
+      "type": "split_by_webhook"
+     },
+     "2c5bd8e2-e02a-5f40-a911-d2b0b380d2c2": {
+      "position": {
+       "left": 100,
+       "top": 160
+      },
+      "type": "split_by_expression"
+     },
+     "f45bac4d-7f2d-52ed-8761-56de0adb8dd6": {
+      "position": {
+       "left": 100,
+       "top": 320
+      },
+      "type": "execute_actions"
+     },
+     "3aee4edf-2be3-5651-9561-f2c7a7aea6dd": {
+      "position": {
+       "left": 100,
+       "top": 500
+      },
+      "type": "split_by_expression"
+     },
+     "e122b76c-0550-529f-acf1-01d579d28dba": {
+      "position": {
+       "left": 100,
+       "top": 660
+      },
+      "type": "wait_for_response"
+     },
+     "02ab77f7-6d1c-58ff-9069-05b21ff3254c": {
+      "position": {
+       "left": 360,
+       "top": 660
+      },
+      "type": "wait_for_response"
+     },
+     "08f30847-c59f-5abc-be9f-e522892186e9": {
+      "position": {
+       "left": 620,
+       "top": 660
+      },
+      "type": "wait_for_response"
+     },
+     "52b3dd14-7850-5087-88c3-5987dbc949e5": {
+      "position": {
+       "left": 100,
+       "top": 840
+      },
+      "type": "execute_actions"
+     },
+     "cb096142-5348-53d9-8fdd-5a885aff5734": {
+      "position": {
+       "left": 360,
+       "top": 840
+      },
+      "type": "execute_actions"
+     },
+     "1676066e-0e77-5478-8dae-7312a0875b66": {
+      "position": {
+       "left": 880,
+       "top": 660
+      },
+      "type": "execute_actions"
+     },
+     "d44f971b-621b-5978-b51f-d12d09e5d2bf": {
+      "position": {
+       "left": 880,
+       "top": 160
+      },
+      "type": "split_by_expression"
+     },
+     "b1475a63-2ad0-54fc-9098-90dc4ba84a30": {
+      "position": {
+       "left": 880,
+       "top": 320
+      },
+      "type": "execute_actions"
+     }
+    },
+    "stickies": {}
+   }
+  }
+ ],
+ "campaigns": [],
+ "fields": [],
+ "groups": [],
+ "triggers": []
+}

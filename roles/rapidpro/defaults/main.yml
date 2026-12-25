@@ -135,3 +135,15 @@ rapidpro_centrifugo_checksums_url: "https://github.com/centrifugal/centrifugo/re
 # (ai_gateway_retail_line_name); the WhatsApp channel is claimed in the web interface.
 rapidpro_retail_line: False
 rapidpro_retail_line_timezone: "America/Port-au-Prince"
+
+# A hotel's line for its guests (tasks/hotel-line.yml): the flow passes each message to the hotel app and
+# sends back what it answers. The app's "talk" call leads the conversation, and holds its words and rules.
+rapidpro_hotel_line: False
+rapidpro_hotel_line_workspace: ""     # the hotel's workspace, made when missing (an existing one for a trial)
+rapidpro_hotel_line_timezone: "America/Port-au-Prince"
+rapidpro_hotel_line_url: ""           # https://HOTEL/api/method/hospitality_pms.api.outside_bookings.talk
+rapidpro_hotel_line_key_file: "{{ iiab_etc_path }}/hotel_line_key"     # "<channel code>:<key>", root only
+# A number of the hotel's own answers every message. On a number shared with other flows, for a trial, name
+# the words that start it and the group of contacts allowed to write them.
+rapidpro_hotel_line_words: []         # e.g. [chanm, chambre]
+rapidpro_hotel_line_group: ""         # e.g. "Hotel testers", made empty when missing
