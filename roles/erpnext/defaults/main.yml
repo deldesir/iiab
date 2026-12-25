@@ -42,7 +42,7 @@ builder_cli_repo: "https://github.com/deldesir/builder-cli.git"
 builder_cli_dir: "/opt/iiab/builder-cli"
 builder_cli_branch: "main"
 
-# Per-box branding (browser tab title, login page, website navbar, About page).
+# Per-box branding (browser tab title, login page, website navbar, About page, the line at the bottom of the till).
 # Empty = fall back to the site's default Company, filling empty fields only;
 # set it in local_vars to make the name authoritative on every role run.
 erpnext_business_name: ""

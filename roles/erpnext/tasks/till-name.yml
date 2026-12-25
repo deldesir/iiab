@@ -1,0 +1,29 @@
+---
+# The till shows the shop's name at the bottom of its screen. On a box already installed, this step alone:
+#   fleet runrole ID erpnext --tags till-name
+
+- name: Deploy the script that names the till
+  ansible.builtin.template:
+    src: till_name.py.j2
+    dest: /home/{{ erpnext_user_name }}/frappe-bench/till_name.py
+    owner: "{{ erpnext_user_name }}"
+    group: "{{ erpnext_user_name }}"
+    mode: "0755"
+  tags: [till-name]
+
+- name: Name the till after the shop (erpnext_business_name in local_vars)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
+  ansible.builtin.command:
+    argv:
+      - /home/{{ erpnext_user_name }}/.local/bin/bench
+      - --site
+      - "{{ erpnext_site_name }}"
+      - execute
+      - "exec('import sys; sys.path.insert(0, \"/home/{{ erpnext_user_name }}/frappe-bench\"); import till_name; till_name.run()')"
+    chdir: /home/{{ erpnext_user_name }}/frappe-bench
+  environment:
+    PATH: "/home/{{ erpnext_user_name }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  register: erpnext_till_name
+  changed_when: "'Till name set' in erpnext_till_name.stdout"
+  tags: [till-name]

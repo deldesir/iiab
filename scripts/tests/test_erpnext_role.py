@@ -1,6 +1,7 @@
 """The erpnext role: the storefront is published only when asked, and the desk's fixtures can run again and again."""
 import copy
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -13,19 +14,21 @@ import yaml
 ROLE = Path(__file__).resolve().parents[2] / "roles" / "erpnext"
 
 
-def _files_a_run_includes(tmp_path, **local_vars):
+def _files_a_run_includes(tmp_path, tags="all", **local_vars):
     """Run the role's own main.yml over its own defaults, each task file it includes replaced by one that leaves a mark."""
+    tmp_path.mkdir(exist_ok=True)
     main = (ROLE / "tasks" / "main.yml").read_text()
     names = re.findall(r"include_tasks: (\S+)", main)
     (tmp_path / "main.yml").write_text(main)
     for name in names:
-        (tmp_path / name).write_text(yaml.safe_dump([{"ansible.builtin.lineinfile": {"path": str(tmp_path / "marks"), "line": name, "create": True, "mode": "0644"}}]))
+        mark = {"ansible.builtin.lineinfile": {"path": str(tmp_path / "marks"), "line": name, "create": True, "mode": "0644"}}
+        (tmp_path / name).write_text(yaml.safe_dump([{**mark, "tags": yaml.safe_load((ROLE / "tasks" / name).read_text())[0].get("tags", [])}]))
     variables = {**yaml.safe_load((ROLE / "defaults" / "main.yml").read_text()), "erpnext_install": True, "erpnext_enabled": True, "erpnext_installed": True,
                  "skip_role_on_error": False, "iiab_state_file": "x", "iiab_ini_file": str(tmp_path / "iiab.ini"), **local_vars}
     play = tmp_path / "play.yml"
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables,
                                      "tasks": [{"ansible.builtin.import_tasks": "main.yml"}]}]))
-    run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], capture_output=True, text=True, cwd=tmp_path)
+    run = subprocess.run(["ansible-playbook", "-i", "localhost,", "--tags", tags, str(play)], capture_output=True, text=True, cwd=tmp_path)
     assert run.returncode == 0, run.stdout + run.stderr
     return (tmp_path / "marks").read_text().split()
 
@@ -154,3 +157,79 @@ def test_a_step_that_fails_deletes_nothing_and_the_rest_goes_on(fixtures, capsys
     fixtures(site, 2)
     assert "Error creating Webshop Desktop Icon" in capsys.readouterr().out
     assert old in site.tables["Desktop Icon"] and sorted(r["name"] for r in site.tables["Desktop Icon"]) == ["POSNext", "Webshop"]
+
+
+class _Till:
+    """The till's branding record and the site's names, as the script reads and writes them."""
+
+    def __init__(self, record=None, app_name=None, company=None):
+        self.single = {"BrainWise Branding": record, "Website Settings": {"app_name": app_name}, "Global Defaults": {"default_company": company}}
+        self.db, self.commits = self, 0
+
+    def exists(self, doctype, name):
+        return doctype == "DocType" and self.single.get(name) is not None
+
+    def get_single_value(self, doctype, field):
+        return self.single[doctype].get(field)
+
+    def set_single_value(self, doctype, field, value):
+        self.single[doctype][field] = value
+
+    def commit(self):
+        self.commits += 1
+
+    def get_single(self, doctype):
+        fields = dict(self.single[doctype])
+        return types.SimpleNamespace(get=fields.get, set=fields.__setitem__, generate_signature=lambda: fields.update(encrypted_signature=f"signed {fields['brand_text']}"))
+
+
+VENDOR = {"enabled": 1, "brand_text": "Powered by", "brand_name": "BrainWise", "brand_url": "https://vendor.test", "enable_server_validation": 1, "log_tampering_attempts": 1}
+
+
+def _name_the_till(site, monkeypatch, business="", host="https://shop.test/erp"):
+    script = (ROLE / "templates" / "till_name.py.j2").read_text()
+    script = re.sub(r"\{\{ erpnext_business_name.*?\}\}", json.dumps(business), script)
+    script = re.sub(r"\{\{ erpnext_host_name.*?\}\}", json.dumps(host), script)
+    assert "{{" not in script
+    monkeypatch.setitem(sys.modules, "frappe", site)
+    module = types.ModuleType("till_name")
+    exec(script, module.__dict__)  # noqa: S102 (the role's own script)
+    module.run()
+    return site.single["BrainWise Branding"]
+
+
+@pytest.mark.parametrize("business, app_name, company, shown", [
+    ("Chez Rose", "Frappe", "Demo Company", "Chez Rose"),      # local_vars first
+    ("", "Corner Shop", "Demo Company", "Corner Shop"),                      # then the site's own name
+    ("", "Frappe", "Demo Company", "Demo Company"),                      # Frappe's default is not a shop
+])
+def test_the_till_carries_the_shops_name_and_address(monkeypatch, business, app_name, company, shown):
+    site = _Till(dict(VENDOR), app_name, company)
+    record = _name_the_till(site, monkeypatch, business)
+    assert (record["brand_text"], record["brand_name"], record["brand_url"]) == (shown, "POS", "https://shop.test")
+    assert record["enabled"] == 1                                        # off would bring the app's default back
+    assert record["encrypted_signature"] == f"signed {shown}"
+
+
+def test_a_named_till_is_written_once(monkeypatch, capsys):
+    site = _Till(dict(VENDOR))
+    first = dict(_name_the_till(site, monkeypatch, "Chez Rose"))
+    assert _name_the_till(site, monkeypatch, "Chez Rose") == first
+    assert site.commits == 1 and "already Chez Rose POS" in capsys.readouterr().out
+
+
+def test_a_name_the_site_already_has_stays_without_one_in_local_vars(monkeypatch):
+    own = {**VENDOR, "brand_text": "Corner Shop", "brand_name": "POS"}
+    site = _Till(dict(own), app_name="Another name")
+    assert _name_the_till(site, monkeypatch) == own and site.commits == 0
+
+
+@pytest.mark.parametrize("record", [None, dict(VENDOR)])
+def test_a_site_without_a_till_or_without_a_name_is_left_alone(monkeypatch, record):
+    site = _Till(copy.deepcopy(record), app_name="Frappe")
+    assert _name_the_till(site, monkeypatch) == record and site.commits == 0
+
+
+def test_every_run_names_the_till_and_the_tag_runs_that_step_alone(tmp_path):
+    assert "till-name.yml" in _files_a_run_includes(tmp_path / "all")
+    assert _files_a_run_includes(tmp_path / "tagged", tags="till-name") == ["till-name.yml"]
