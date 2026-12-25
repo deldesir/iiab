@@ -10,76 +10,14 @@
     mode: "0770"
   become: true
 
-- name: Check for valkey-server service
-  ansible.builtin.stat:
-    path: /lib/systemd/system/valkey-server.service
-  register: valkey_service
-  tags: [centrifugo] # the mailroom unit template needs valkey_service_name
-
-- name: Set valkey service name
-  ansible.builtin.set_fact:
-    valkey_service_name: "{{ 'valkey-server.service' if valkey_service.stat.exists else 'redis-server.service' }}"
-  tags: [centrifugo]
-
-- name: Create Gunicorn systemd service
-  ansible.builtin.template:
-    mode: "0644"
-    src: rapidpro-gunicorn.service.j2
-    dest: /etc/systemd/system/rapidpro-gunicorn.service
-  become: true
-
-# Mailroom and courier embed the DB URL (with password) in Environment=
-# lines — systemd only needs root to read unit files, so keep these two
-# out of reach of other local accounts.
-- name: Create Mailroom systemd service
-  ansible.builtin.template:
-    src: rapidpro-mailroom.service.j2
-    dest: /etc/systemd/system/rapidpro-mailroom.service
-    mode: "0600"
-  become: true
-  register: rapidpro_mailroom_unit # centrifugo.yml restarts mailroom on change in a tag-filtered run
-  tags: [centrifugo]
-
-- name: Create Courier systemd service
-  ansible.builtin.template:
-    src: rapidpro-courier.service.j2
-    dest: /etc/systemd/system/rapidpro-courier.service
-    mode: "0600"
-  become: true
-
-- name: Create Celery systemd service
-  ansible.builtin.template:
-    mode: "0644"
-    src: rapidpro-celery.service.j2
-    dest: /etc/systemd/system/rapidpro-celery.service
-  become: true
-
-- name: Install flow-export script (flows live only in Postgres otherwise)
-  ansible.builtin.copy:
-    src: rapidpro-flows-export
-    dest: /usr/local/sbin/rapidpro-flows-export
-    mode: "0755"
-  become: true
-
-- name: Create flow-export systemd units
-  ansible.builtin.template:
-    mode: "0644"
-    src: "rapidpro-flows-export.{{ item }}.j2"
-    dest: "/etc/systemd/system/rapidpro-flows-export.{{ item }}"
-  loop: [service, timer]
-  become: true
+- name: The unit files of the services and the flow export
+  ansible.builtin.import_tasks: unit-files.yml
 
 - name: Enable nightly flow export
   ansible.builtin.systemd:
     name: rapidpro-flows-export.timer
     enabled: true
     state: started
-    daemon_reload: true
-  become: true
-  when: not is_proot
-
-- name: Reload systemd daemon
-  ansible.builtin.systemd:
     daemon_reload: true
   become: true
   when: not is_proot
