@@ -158,6 +158,14 @@
          "later"
         ],
         "category_uuid": "84ab221c-0690-57ea-a191-95059331b777"
+       },
+       {
+        "uuid": "a0d530eb-6fff-5142-ba51-ce521328dad9",
+        "type": "has_only_text",
+        "arguments": [
+         "end"
+        ],
+        "category_uuid": "a3925cc9-1bbf-537d-8230-16b911d3de63"
        }
       ],
       "categories": [
@@ -180,9 +188,14 @@
         "uuid": "a3925cc9-1bbf-537d-8230-16b911d3de63",
         "name": "End",
         "exit_uuid": "5b67e498-f3cc-5b4d-8a51-5b50a35ae872"
+       },
+       {
+        "uuid": "2f2d9934-c581-5bc2-99e3-26bdcf4d58a4",
+        "name": "Refused",
+        "exit_uuid": "fa81277f-852e-558d-9419-2895310e1d4b"
        }
       ],
-      "default_category_uuid": "a3925cc9-1bbf-537d-8230-16b911d3de63"
+      "default_category_uuid": "2f2d9934-c581-5bc2-99e3-26bdcf4d58a4"
      },
      "exits": [
       {
@@ -200,6 +213,10 @@
       {
        "uuid": "5b67e498-f3cc-5b4d-8a51-5b50a35ae872",
        "destination_uuid": null
+      },
+      {
+       "uuid": "fa81277f-852e-558d-9419-2895310e1d4b",
+       "destination_uuid": "d44f971b-621b-5978-b51f-d12d09e5d2bf"
       }
      ]
     },
