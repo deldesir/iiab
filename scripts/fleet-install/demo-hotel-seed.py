@@ -124,6 +124,11 @@ def ensure_rows(doctype, name, table, key, rows):
     frappe.db.commit()
 
 
+# The books of every year the demo touches: its history starts five days back, and it is used for weeks
+for fiscal_year in sorted({D(-5)[:4], D(60)[:4]}):
+    ensure("Fiscal Year", {"year_start_date": f"{fiscal_year}-01-01", "year_end_date": f"{fiscal_year}-12-31"}, {"year": fiscal_year})
+
+
 def set_business_date(value):
     """Move the property's operating day the way the Night Audit does (the controller refuses
     any other writer). The history below is then written one day at a time and each day is
@@ -260,7 +265,8 @@ for code, name, kind, values in (
 ):
     ensure("Rate Policy", {"policy_code": code}, {"policy_name": name, "property": PROPERTY, "policy_type": kind, "is_active": 1,
                                                   "currency": currency, **values})
-year = int(today[:4]) if today[5:] <= "12-28" else int(today[:4]) + 1
+# The first New Year week no sample booking reaches (they run to D(23)): a build in December prices the year after
+year = int(today[:4]) + (D(23) >= f"{today[:4]}-12-29")
 NEW_YEAR = [add_days(f"{year}-12-29", i) for i in range(5)]      # 29 Dec - 2 Jan at +25 %, two nights minimum
 for date in NEW_YEAR:
     for code, t in TYPES.items():
