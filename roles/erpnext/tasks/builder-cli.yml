@@ -1,0 +1,31 @@
+---
+# The `builder` command on its own: cloned, built and installed on every run of the role, so its
+# npm updates arrive. The site and its pages are not touched (storefront-sync.yml does that).
+
+- name: Install Git if not present
+  ansible.builtin.apt:
+    name: git
+    state: present
+
+- name: Clone or pull deldesir/builder-cli (builder-cli)
+  ansible.builtin.git:
+    repo: "{{ builder_cli_repo | default('https://github.com/deldesir/builder-cli.git') }}"
+    dest: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
+    version: "{{ builder_cli_branch | default('main') }}"
+    force: true
+
+- name: Install dependencies and build builder-cli
+  ansible.builtin.shell: |
+    npm install
+    npm run build
+  args:
+    chdir: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
+  changed_when: true   # always rebuilds
+
+- name: Globally install builder-cli executable
+  ansible.builtin.shell: |
+    npm install -g .
+    chmod +x dist/index.js
+  args:
+    chdir: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
+  changed_when: true   # always reinstalls
