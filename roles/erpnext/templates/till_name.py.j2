@@ -1,0 +1,48 @@
+from urllib.parse import urlsplit
+
+import frappe
+
+# The strip at the bottom of the till (POSNext) names the shop: "Chez Rose POS", linked to the
+# shop's address. `erpnext_business_name` (local_vars) is authoritative when set; otherwise the site's
+# own name or its default Company fills in a till that still carries the app's default.
+BUSINESS_NAME = {{ erpnext_business_name | default('', true) | to_json }}
+HOST_NAME = {{ erpnext_host_name | default('', true) | to_json }}
+RECORD = "BrainWise Branding"
+
+
+def _shop_name():
+    if BUSINESS_NAME:
+        return BUSINESS_NAME
+    site = frappe.db.get_single_value("Website Settings", "app_name")
+    if site and site not in ("Frappe", "ERPNext"):
+        return site
+    return frappe.db.get_single_value("Global Defaults", "default_company") or ""
+
+
+def run():
+    if not frappe.db.exists("DocType", RECORD):
+        print("· Till name: no till on this site")
+        return
+    record = frappe.get_single(RECORD)
+    shop = _shop_name()
+    if not shop:
+        print("· Till name: the site has no name yet (erpnext_business_name unset, no default Company)")
+        return
+    if not BUSINESS_NAME and record.get("brand_name") not in (None, "", "BrainWise"):
+        print("✓ Till name: left as the site has it")
+        return
+    want = {"enabled": 1, "brand_text": shop, "brand_name": "POS", "enable_server_validation": 0, "log_tampering_attempts": 0}
+    address = urlsplit(HOST_NAME)
+    if address.scheme and address.netloc:
+        want["brand_url"] = f"{address.scheme}://{address.netloc}"
+    changed = [field for field, value in want.items() if str(record.get(field)) != str(value)]
+    if not changed:
+        print(f"✓ Till name: already {shop} POS")
+        return
+    for field in changed:
+        record.set(field, want[field])
+    record.generate_signature()          # the till's own hourly check asks for one that is there
+    for field in (*changed, "encrypted_signature"):
+        frappe.db.set_single_value(RECORD, field, record.get(field))
+    frappe.db.commit()
+    print(f"✓ Till name set: {shop} POS")

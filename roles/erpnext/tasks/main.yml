@@ -44,6 +44,12 @@
       when:
         - erpnext_enabled | bool
 
+    - name: Name the till after the shop
+      ansible.builtin.include_tasks: till-name.yml
+      when:
+        - erpnext_enabled | bool
+      tags: [till-name]
+
     - name: Add 'erpnext' variable values to {{ iiab_ini_file }}
       community.general.ini_file:
         mode: "0644"
