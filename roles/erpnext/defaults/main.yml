@@ -54,6 +54,9 @@ erpnext_about_intro_html: ""
 # signs in with a one-time code). Set it where the shop has a reliable mailbox or phone.
 erpnext_two_factor: ""
 
-storefront_repo: ""                      # the customer's storefront repository; empty = no storefront sync
+storefront_repo: ""                      # the customer's storefront repository; empty = no storefront, no builder-cli
 storefront_dir: "/opt/iiab/storefront"
 storefront_branch: "main"
+# True: every role run pushes the repository's pages to the site and publishes them live, over any
+# edit made in Builder since the last push. False: a role run updates builder-cli alone.
+storefront_publish: False

@@ -1,5 +1,11 @@
 import frappe
 
+def drop(doctype, name):
+    """Delete a record with its child rows: frappe.db.delete alone leaves them, and the next insert adds to them."""
+    for field in frappe.get_meta(doctype).get_table_fields():
+        frappe.db.delete(field.options, {"parent": name, "parenttype": doctype})
+    frappe.db.delete(doctype, {"name": name})
+
 def run():
     print("Starting IIAB database fixtures setup...")
 
@@ -30,7 +36,7 @@ def run():
 
     # 2. Update/Insert Webshop Workspace
     if frappe.db.exists("Workspace", "Webshop"):
-        frappe.db.delete("Workspace", "Webshop")
+        drop("Workspace", "Webshop")
         print("✓ Removed old Webshop Workspace to enforce correct roles child table")
 
     try:
@@ -63,7 +69,7 @@ def run():
 
     # 3. Create missing Workspace Sidebar and Sidebar Items for Webshop
     if frappe.db.exists("Workspace Sidebar", "Webshop"):
-        frappe.db.delete("Workspace Sidebar", "Webshop")
+        drop("Workspace Sidebar", "Webshop")
         print("✓ Removed old Webshop Workspace Sidebar to enforce correct sidebar items")
 
     try:

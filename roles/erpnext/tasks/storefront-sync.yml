@@ -1,6 +1,7 @@
 ---
 # Storefront Synchronization for IIAB
-# Automatically installs builder-cli and pushes/pulls the storefront repo
+# Publishes the storefront repository on the site: every page of the repository replaces the live
+# one. Runs only with storefront_publish: True, after builder-cli.yml has installed the tool.
 
 - name: Assert that erpnext is enabled
   ansible.builtin.assert:
@@ -14,40 +15,12 @@
     fail_msg: "storefront_repo is empty: set the customer's storefront repository in local_vars.yml"
     quiet: true
 
-- name: Install Git if not present
-  ansible.builtin.apt:
-    name: git
-    state: present
-
 - name: "Ensure the site name resolves to localhost, since the builder push hits port 8000 directly on {{ erpnext_site_name }}"
   ansible.builtin.lineinfile:
     path: /etc/hosts
     line: "127.0.0.1 {{ erpnext_site_name }}"
     regexp: "[[:space:]]{{ erpnext_site_name | regex_escape }}$"
     state: present
-
-- name: Clone or pull deldesir/builder-cli (builder-cli)
-  ansible.builtin.git:
-    repo: "{{ builder_cli_repo | default('https://github.com/deldesir/builder-cli.git') }}"
-    dest: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
-    version: "{{ builder_cli_branch | default('main') }}"
-    force: true
-
-- name: Install dependencies and build builder-cli
-  ansible.builtin.shell: |
-    npm install
-    npm run build
-  args:
-    chdir: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
-  changed_when: true   # always rebuilds
-
-- name: Globally install builder-cli executable
-  ansible.builtin.shell: |
-    npm install -g .
-    chmod +x dist/index.js
-  args:
-    chdir: "{{ builder_cli_dir | default('/opt/iiab/builder-cli') }}"
-  changed_when: true   # always reinstalls
 
 - name: Clone or pull storefront repository
   ansible.builtin.git:

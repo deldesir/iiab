@@ -26,11 +26,18 @@
       when:
         - erpnext_enabled | bool
 
-    - name: Sync the storefront when this box names one (storefront_repo in local_vars)
+    - name: Keep builder-cli current when this box names a storefront (storefront_repo in local_vars)
+      ansible.builtin.include_tasks: builder-cli.yml
+      when:
+        - erpnext_enabled | bool
+        - storefront_repo | default('') | length > 0
+
+    - name: Publish the storefront when asked (storefront_publish in local_vars)
       ansible.builtin.include_tasks: storefront-sync.yml
       when:
         - erpnext_enabled | bool
         - storefront_repo | default('') | length > 0
+        - storefront_publish | bool
 
     - name: Run IIAB database fixtures
       ansible.builtin.include_tasks: db-fixtures.yml
