@@ -1,4 +1,5 @@
 """The erpnext role: the storefront is published only when asked, and the desk's fixtures can run again and again."""
+import copy
 import importlib.util
 import re
 import subprocess
@@ -50,13 +51,15 @@ def test_the_builder_cli_tasks_reach_neither_the_site_nor_its_pages():
 
 
 class _Site:
-    """As much of a Frappe site as the fixtures use: records in tables, child rows kept when only their parent is deleted."""
+    """As much of a Frappe site as the fixtures use: records in tables, savepoints, child rows kept when only their parent is deleted.
+
+    With module_navigation the site has Sidebar records, and its Workspace Sidebar records are an archive that refuses a new row."""
 
     children = {"Workspace": {"roles": "Has Role"}, "Workspace Sidebar": {"items": "Workspace Sidebar Item"}}
 
-    def __init__(self):
-        self.tables = {}
-        self.db = self
+    def __init__(self, module_navigation, apps):
+        self.tables = {"DocType": [{"name": "Sidebar"}]} if module_navigation else {}
+        self.archived, self.apps, self.db, self.saved = module_navigation, apps, self, {}
 
     def _match(self, row, want):
         return row.get("name") == want if isinstance(want, str) else all(row.get(k) == v for k, v in want.items())
@@ -70,16 +73,29 @@ class _Site:
     def set_value(self, doctype, name, field, value):
         next(r for r in self.tables[doctype] if r["name"] == name)[field] = value
 
+    def savepoint(self, name):
+        self.saved[name] = copy.deepcopy(self.tables)
+
+    def rollback(self, *, save_point):
+        self.tables = copy.deepcopy(self.saved[save_point])
+
     def commit(self):
         pass
+
+    def get_installed_apps(self):
+        return self.apps
 
     def get_meta(self, doctype):
         fields = [types.SimpleNamespace(options=o) for o in self.children.get(doctype, {}).values()]
         return types.SimpleNamespace(get_table_fields=lambda: fields)
 
     def get_doc(self, record):
-        def insert(ignore_permissions=False):
+        def insert(ignore_permissions=False, ignore_links=False):
             doctype, name = record["doctype"], record.get("name") or record["label"]
+            if doctype == "Workspace Sidebar" and self.archived:
+                raise ValueError(f"{name} is an archive of the previous navigation")
+            if record.get("link_to") and not ignore_links and not self.exists(record["link_type"], record["link_to"]):
+                raise ValueError(f"Could not find Link To: {record['link_to']}")
             children = self.children.get(doctype, {})
             self.tables.setdefault(doctype, []).append({**{k: v for k, v in record.items() if k not in children}, "name": name})
             for field, child in children.items():
@@ -88,21 +104,53 @@ class _Site:
         return types.SimpleNamespace(insert=insert)
 
 
-def test_the_desk_has_each_webshop_entry_once_however_often_the_role_runs(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def fixtures(tmp_path, monkeypatch):
+    """The role's script, run a number of times on a site."""
     template = (ROLE / "templates" / "db_fixtures.py.j2").read_text()
     script = re.sub(r"\{% if erpnext_two_factor.*?\{% else %\}\n(.*?)\{% endif %\}\n", r"\1", template, flags=re.S)      # as rendered with no second factor
     assert "{%" not in script and "{{" not in script
-    site = _Site()
-    # a row of another record stays
-    site.tables["Has Role"] = [{"role": "Accounts User", "parent": "Accounting", "parenttype": "Workspace"}]
-    monkeypatch.setitem(sys.modules, "frappe", site)
     (tmp_path / "db_fixtures.py").write_text(script)
-    spec = importlib.util.spec_from_file_location("db_fixtures", tmp_path / "db_fixtures.py")
-    fixtures = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixtures)
-    for _ in range(3):
-        fixtures.run()
+
+    def run(site, times):
+        monkeypatch.setitem(sys.modules, "frappe", site)
+        spec = importlib.util.spec_from_file_location("db_fixtures", tmp_path / "db_fixtures.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for _ in range(times):
+            module.run()
+    return run
+
+
+ENTRIES = ["Items", "Collections", "Categories", "Pending Carts", "Orders", "Reviews", "Settings"]
+
+
+def test_the_desk_has_each_webshop_entry_once_however_often_the_role_runs(fixtures, capsys):
+    site = _Site(module_navigation=False, apps=["pos_next", "webshop"])
+    site.tables["Workspace Sidebar"] = [{"name": "POSNext"}]
+    site.tables["Has Role"] = [{"role": "Accounts User", "parent": "Accounting", "parenttype": "Workspace"}]      # a row of another record stays
+    fixtures(site, 3)
     assert "Error" not in capsys.readouterr().out
-    assert [r["label"] for r in site.tables["Workspace Sidebar Item"]] == ["Items", "Collections", "Categories", "Pending Carts", "Orders", "Reviews", "Settings"]
+    assert [r["label"] for r in site.tables["Workspace Sidebar Item"]] == ENTRIES
     assert [(r["parent"], r["role"]) for r in site.tables["Has Role"]] == [("Accounting", "Accounts User"), ("Webshop", "System Manager"), ("Webshop", "Website Manager")]
     assert sorted(r["name"] for r in site.tables["Workspace"]) == ["POSNext", "Webshop"]
+    assert sorted(r["name"] for r in site.tables["Desktop Icon"]) == ["POSNext", "Webshop"]
+
+
+@pytest.mark.parametrize("archive", [[], [{"name": "Webshop", "title": "as the site had it"}]])
+def test_an_archived_sidebar_is_left_as_it_is_and_the_icons_are_made(fixtures, capsys, archive):
+    site = _Site(module_navigation=True, apps=["pos_next", "webshop"])
+    site.tables["Workspace Sidebar"] = copy.deepcopy(archive)
+    fixtures(site, 2)
+    assert "Error" not in capsys.readouterr().out
+    assert site.tables["Workspace Sidebar"] == archive
+    assert sorted(r["name"] for r in site.tables["Desktop Icon"]) == ["POSNext", "Webshop"]
+
+
+def test_a_step_that_fails_deletes_nothing_and_the_rest_goes_on(fixtures, capsys):
+    site = _Site(module_navigation=True, apps=["pos_next"])                    # no webshop app, and an icon left from before
+    old = {"name": "Webshop", "label": "Webshop", "app": "webshop"}
+    site.tables["Desktop Icon"] = [dict(old)]
+    fixtures(site, 2)
+    assert "Error creating Webshop Desktop Icon" in capsys.readouterr().out
+    assert old in site.tables["Desktop Icon"] and sorted(r["name"] for r in site.tables["Desktop Icon"]) == ["POSNext", "Webshop"]
