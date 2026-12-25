@@ -1,5 +1,6 @@
 """The fork's own promises about roles it changed, read from the task files themselves."""
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -90,3 +91,26 @@ def test_the_second_factor_is_a_role_setting_applied_by_the_fixtures_script():
             assert f'"two_factor_method": "{method}"' in out and '"enable_two_factor_auth": 1' in out and "settings.save(" in out
         else:
             assert "enable_two_factor_auth" not in out and "left to the site" in out                # the site's own setting is not touched
+
+
+@pytest.mark.parametrize("wanted, moves", [({}, True), ({"update": False}, False)])
+def test_an_installed_service_tree_moves_to_its_version_unless_update_is_false(tmp_path, wanted, moves):
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                               *args], check=True, capture_output=True, text=True).stdout.strip()
+    source, tree = tmp_path / "source", tmp_path / "tree"
+    git("init", "-q", "-b", "main", str(source))
+    git("-C", str(source), "commit", "-q", "--allow-empty", "-m", "one")
+    git("clone", "-q", str(source), str(tree))
+    git("-C", str(source), "commit", "-q", "--allow-empty", "-m", "two")
+    before, newest = git("-C", str(tree), "rev-parse", "HEAD"), git("-C", str(source), "rev-parse", "HEAD")
+    # the role's own task over the role's own defaults, without the change of user
+    task = next(t for t in yaml.safe_load((ROLES / "uv-service" / "tasks" / "main.yml").read_text()) if "ansible.builtin.git" in t and t.get("register") == "uv_service_git")
+    task = {k: v for k, v in task.items() if not k.startswith("become")}
+    variables = {**yaml.safe_load((ROLES / "uv-service" / "defaults" / "main.yml").read_text()), **yaml.safe_load((ROLES / "uv-service" / "vars" / "main.yml").read_text()),
+                 "uv_service": {"name": "x", "repo": str(source), "dir": str(tree), **wanted}}
+    play = tmp_path / "play.yml"
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables, "tasks": [task]}]))
+    run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], capture_output=True, text=True, cwd=tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert git("-C", str(tree), "rev-parse", "HEAD") == (newest if moves else before)

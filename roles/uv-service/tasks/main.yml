@@ -56,7 +56,7 @@
     repo: "{{ svc.repo }}"
     dest: "{{ svc.dir }}"
     version: "{{ svc.version }}"
-    update: "{{ svc.update | bool }}"
+    update: "{{ svc['update'] | bool }}"    # svc.update is the method of the dict, never the key
     force: "{{ svc.force | bool }}"
     depth: "{{ svc.depth | int if svc.depth | int > 0 else omit }}"
   become: true
