@@ -296,6 +296,13 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   echo "rollback state recorded in $rec (backup held beside it)"
 fi
 
+# A fetch by date can leave a shallow clone with boundary marks for commits it never received, and
+# git stops the next deepening on one of them ("error in object: unshallow"). A repack drops those
+# marks and keeps the others.
+deepen() {   # app since source branch
+  asf "git -C apps/$1 repack -dq; git -C apps/$1 fetch -q --shallow-since=$2 $3 $4"
+}
+
 # A copy deployed from its fork sits on the fork's sync merge, which upstream's history does not
 # hold. It moves to upstream's commit only when it adds nothing to what it shares with the target:
 # its files are exactly those of the merge base of the deployed commit and the target. A revert or
@@ -307,8 +314,8 @@ adds_nothing() {   # app target upstream-source branch fork-source
   base=$(val "git -C apps/$a merge-base HEAD $target")
   if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ "$(val "git -C apps/$a rev-parse --is-shallow-repository")" = true ]; then
     since=$(date -u -d "@$(( $(val "git -C apps/$a log -1 --format=%ct HEAD") - 31536000 ))" +%FT%TZ)
-    [ -z "$fork" ] || asf "git -C apps/$a fetch -q --shallow-since=$since $fork $br" || echo "$a: the fork's history could not be fetched"
-    asf "git -C apps/$a fetch -q --shallow-since=$since $src $br" || echo "$a: upstream's history could not be fetched"
+    [ -z "$fork" ] || deepen "$a" "$since" "$fork" "$br" || echo "$a: the fork's history could not be fetched"
+    deepen "$a" "$since" "$src" "$br" || echo "$a: upstream's history could not be fetched"
     base=$(val "git -C apps/$a merge-base HEAD $target")
   fi
   [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "$a: no merge base with the target in reach"; return 1; }
@@ -341,7 +348,7 @@ for a in $APPS; do
     # depth-1 clone (bench get-app): deepen to just before the deployed commit so the
     # ancestry check and the fast-forward below can see how the two commits relate
     since=$(date -u -d "@$(( $(val "git -C apps/$a log -1 --format=%ct HEAD") - 172800 ))" +%FT%TZ)
-    asf "git -C apps/$a fetch -q --shallow-since=$since $remote $branch" || fail "$a: fetch (deepening shallow clone)"
+    deepen "$a" "$since" "$remote" "$branch" || fail "$a: fetch (deepening shallow clone)"
   else
     if ! asf "git -C apps/$a fetch -q $remote $branch" 2>/dev/null; then
       # A private repository the bench user cannot read (an app the hub maintains itself): acceptable
