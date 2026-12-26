@@ -47,6 +47,11 @@ location /erp/ {
 
     proxy_read_timeout 300;
 
+    # HTML is compressed by default, this adds the API's answers
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    gzip_proxied any;
+    gzip_vary on;
+
     # ── HTML-level path rewriting ──────────────────────────────────────────
     # Frappe's Python/Jinja templates hard-code root-level paths in HTML.
     # Rewrite them so browsers fetch through /erp/ instead of polluting
@@ -88,6 +93,9 @@ location ^~ /erp/assets/ {
     try_files $uri =404;
     expires 1y;
     add_header Cache-Control "public, immutable";
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    gzip_proxied any;
+    gzip_vary on;
 }
 
 # Root-level /assets/ fallback: serve directly (no redirect round trip).
@@ -99,6 +107,9 @@ location ^~ /assets/ {
     try_files $uri =404;
     expires 1y;
     add_header Cache-Control "public, immutable";
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    gzip_proxied any;
+    gzip_vary on;
 }
 
 
@@ -112,6 +123,9 @@ location ^~ /erp/files/ {
 location ^~ /erp/builder_assets/ {
     alias /home/{{ erpnext_user_name }}/frappe-bench/apps/builder/builder/www/builder_assets/;
     try_files $uri =404;
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    gzip_proxied any;
+    gzip_vary on;
 }
 
 # Root-level /files/ and /builder_assets/ fallbacks: serve directly
@@ -122,6 +136,9 @@ location ^~ /files/ {
 location ^~ /builder_assets/ {
     alias /home/{{ erpnext_user_name }}/frappe-bench/apps/builder/builder/www/builder_assets/;
     try_files $uri =404;
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    gzip_proxied any;
+    gzip_vary on;
 }
 
 
