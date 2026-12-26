@@ -7,6 +7,10 @@
 # from that backup. Everything the upgrade's migrate wrote goes with the database, which is the
 # point: code and data return together. So does everything entered since that backup.
 #
+# The bench command and uv the upgrade replaced go back with them, from the copy held beside the
+# backup. Python does not: a newer patch release of the same line runs the old code, and the plan
+# and the verdict say which one stays. A named release (MANIFEST) leaves all three alone.
+#
 # It is a tool for a person at the keyboard, and it is built to refuse. It decides from what the
 # machine holds now, never from what an earlier run noted: whether the site has a database is
 # whether that database holds tables. It never drops a database without first holding a dump of
@@ -49,7 +53,60 @@ step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 now()  { date +%Y%m%dT%H%M%S; }
 STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
-fail() { echo "ROLLBACK-FAILED: $*"; [ "$STOPPED" = 1 ] && { echo "restarting services after failure"; start_services; }; exit 1; }
+# A release refuses to build over the bundles of a newer one (a page's name is taken, under a folder
+# it doesn't know), so the build starts from none. Those there now stay aside until it has ended.
+# assets.json goes aside first and comes back last: while it is there, what is aside is whole.
+ASIDE=0
+bundles_aside() {
+  local p
+  ASIDE=1
+  [ -e "$B/sites/assets/assets.json.before" ] || rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before
+  for p in "$B"/sites/assets/assets.json "$B"/sites/assets/assets-rtl.json "$B"/sites/assets/*/dist; do
+    [ -e "$p" ] || continue
+    if [ -e "$p.before" ]; then rm -rf -- "$p"; else mv "$p" "$p.before" || return 1; fi     # a rollback cut short left the whole ones aside, and a piece here
+  done
+}
+bundles_back() {
+  local p
+  ASIDE=0
+  for p in "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before "$B"/sites/assets/assets.json.before; do
+    [ -e "$p" ] && rm -rf -- "${p%.before}" && mv "$p" "${p%.before}"
+  done
+}
+fail() {
+  trap '' TERM INT HUP        # this puts things right: nothing cuts it short
+  echo "ROLLBACK-FAILED: $*"
+  [ "$ASIDE" = 0 ] || bundles_back
+  [ "$STOPPED" = 1 ] && { STOPPED=0; echo "restarting services after failure"; start_services; }
+  exit 1
+}
+# The asset build can peak at several GB. On a box with little free memory and no swap,
+# add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
+SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}; MEMINFO=${MEMINFO:-/proc/meminfo}   # tests only: other files
+SWAP_ADDED=0
+add_swap() {
+  local avail swap
+  avail=$(awk '/MemAvailable/{print int($2/1024)}' "$MEMINFO"); swap=$(awk '/SwapTotal/{print int($2/1024)}' "$MEMINFO")
+  [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ] || return 0
+  echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"; SWAP_ADDED=1
+  fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
+}
+drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
+trap 'trap "" TERM INT HUP; drop_swap' EXIT
+# systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
+# run that is ended from outside fails like any other, and does not leave the services stopped.
+trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
+number()  { grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1; }      # the version in what a program says of itself
+bench_version() { val "bench --version" | number; }
+uv_version()    { val "uv --version" | number; }
+python_version() { val "env/bin/python -V" | number; }
+put_tools_back() {   # archive folder: the uv and bench it holds, back in place of the ones there now
+  local from t
+  rm -rf -- "$2"/.back.??????
+  from=$(mktemp -d "$2/.back.XXXXXX") && tar -xzf "$1" -C "$from" || { [ -z "$from" ] || rm -rf -- "$from"; return 1; }
+  for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
+  rmdir "$from"
+}
 site_conf() { python3 -c "import json,sys; print(json.load(open('$B/sites/$SITE/site_config.json')).get(sys.argv[1], ''))" "$1"; }
 key=""
 decrypt() {   # Frappe encrypts backups with gpg symmetric + the site's key; names carry -enc.
@@ -73,6 +130,7 @@ refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""
+PREV_PYTHON=""; PREV_UV=""; PREV_BENCH=""; TOOLS_HELD=""; TOOLS_IN=""      # a record of before these were kept has none
 dbname=""
 
 if [ -n "$MANIFEST" ]; then
@@ -121,6 +179,17 @@ for a in $APPS; do
     printf '%-9s %s (not in the target; kept)\n' "$a" "${cur:0:10}"
   fi
 done
+if [ -n "$MANIFEST" ]; then
+  PREV_PYTHON=""; TOOLS_HELD=""
+fi
+uv=$(uv_version); bench=$(bench_version); py=$(python_version); stays=""
+[ -z "$PREV_PYTHON" ] || [ "$py" = "$PREV_PYTHON" ] || stays="Python stays at $py, it was $PREV_PYTHON before the upgrade"
+if [ -n "$TOOLS_HELD" ] && [ -s "$TOOLS_HELD" ] && [ -d "$TOOLS_IN" ]; then
+  echo "uv ${uv:-(it does not run)} -> ${PREV_UV:-?} and bench ${bench:-(it does not run)} -> ${PREV_BENCH:-?}, from the copy the upgrade held"
+elif [ -n "$TOOLS_HELD" ]; then
+  stays="${stays:+$stays; }uv stays at ${uv:-?} and bench at ${bench:-?}: the copy the upgrade held is gone ($TOOLS_HELD)"; TOOLS_HELD=""
+fi
+[ -z "$stays" ] || echo "$stays"
 have=""
 if [ "$RESTORE" = 1 ]; then
   for f in "$DB_BACKUP" ${FILES_BACKUP:+"$FILES_BACKUP"} ${PRIVATE_BACKUP:+"$PRIVATE_BACKUP"}; do [ -s "$f" ] || refuse "backup file missing: $f"; done
@@ -177,11 +246,19 @@ fi
 exec 9>"$LOCK" || refuse "the lock $LOCK cannot be opened"
 flock -n 9 || refuse "another upgrade or rollback is running on this bench"
 
+# An upgrade cut short while it changed uv and bench can leave a bench that does not run, and the
+# safety backup below needs one: then the ones it held go back first, while the site runs on.
+if [ -n "$TOOLS_HELD" ] && [ -z "$bench" ]; then
+  step "uv and bench command back (the site runs on)"
+  put_tools_back "$TOOLS_HELD" "$TOOLS_IN" && [ -n "$(bench_version)" ] || fail "the bench command does not run, and the one the upgrade held could not be put back from $TOOLS_HELD. The code and the data are as they were, and nothing was stopped"
+  echo "uv $(uv_version), bench $(bench_version)"; TOOLS_HELD=""
+fi
+
 if [ "$KEEP_RUNNING" != 1 ]; then
   step "stop web + workers (redis stays up)"
+  STOPPED=1     # said first: a run ended during the stop starts them again
   systemctl stop frappe-bench-web.target frappe-bench-workers.target
   systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
-  STOPPED=1
 fi
 
 # What is in the database now is held before anything is replaced. Always: no note from an
@@ -245,10 +322,20 @@ $dirty"
 done
 
 if [ "$KEEP_RUNNING" != 1 ]; then
+  if [ -n "$TOOLS_HELD" ]; then
+    # not a reason to stop half way: the code and the data matter more, and the newer ones served until now
+    step "uv and bench command back"
+    if put_tools_back "$TOOLS_HELD" "$TOOLS_IN"; then echo "uv $(uv_version), bench $(bench_version)"
+    else stays="${stays:+$stays; }uv and bench could not be put back from $TOOLS_HELD"; echo "they could not be put back: $(uv_version), $(bench_version)"; fi
+  fi
   step "python + node requirements"
   asf "bench setup requirements" || fail "setup requirements"
   step "build assets"
+  add_swap
+  bundles_aside || fail "the bundles there now could not be put aside"
   asf "bench build" || fail "build"
+  ASIDE=0; rm -f -- "$B"/sites/assets/assets.json.before; rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before
+  drop_swap
 fi
 
 if [ "$RESTORE" = 1 ]; then
@@ -286,4 +373,5 @@ for i in $(seq 1 40); do
   sleep 10
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s (the code and the backup are back; this is the web service to look at, not a rollback to run again)"
-echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}"
+trap '' TERM INT HUP
+echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}${stays:+. $stays}"

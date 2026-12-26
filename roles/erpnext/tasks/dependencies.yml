@@ -148,18 +148,18 @@
     creates: /home/{{ erpnext_user_name }}/.local/bin
   when: erpnext_enabled | bool
 
-- name: Install frappe-bench globally for frappe user
+- name: Install frappe-bench globally for frappe user, version {{ erpnext_bench_version }}
   become: true
   become_user: "{{ erpnext_user_name }}"
-  ansible.builtin.command: pipx install frappe-bench
+  ansible.builtin.command: pipx install frappe-bench=={{ erpnext_bench_version }}
   args:
     creates: /home/{{ erpnext_user_name }}/.local/bin/bench
   when: erpnext_enabled | bool
 
-- name: Install uv via pipx for frappe user (required by modern bench init)
+- name: Install uv via pipx for frappe user (required by modern bench init), version {{ erpnext_uv_version }}
   become: true
   become_user: "{{ erpnext_user_name }}"
-  ansible.builtin.command: pipx install uv
+  ansible.builtin.command: pipx install uv=={{ erpnext_uv_version }}
   args:
     creates: /home/{{ erpnext_user_name }}/.local/bin/uv
   when: erpnext_enabled | bool
@@ -211,10 +211,10 @@
     validate: "visudo -cf %s"
   when: erpnext_enabled | bool
 
-- name: Instruct uv to fetch specific Python version if needed
+- name: Instruct uv to fetch the bench's Python if needed, version {{ erpnext_python_version }}
   become: true
   become_user: "{{ erpnext_user_name }}"
-  ansible.builtin.command: ~/.local/bin/uv python install 3.14
+  ansible.builtin.command: ~/.local/bin/uv python install {{ erpnext_python_version }}
   args:
     creates: /home/{{ erpnext_user_name }}/.local/share/uv/python
   environment:
