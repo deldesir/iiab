@@ -1,0 +1,51 @@
+name: PDF covers in Calibre-Web
+on:
+  push:
+    branches: ["smoke/ghostscript-pdf-covers*"]
+permissions:
+  contents: read
+env:
+  CLONE: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none
+jobs:
+  ubuntu-2604:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [change, upstream]
+    steps:
+      - name: Clone this branch
+        run: $CLONE --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Set up /opt/iiab/iiab and Ansible
+        run: bash src/.github/smoke/setup.sh ${{ matrix.code }}
+      - name: Install IIAB with Calibre-Web, then upload a PDF, a picture and a video
+        run: bash src/.github/smoke/smoke-pdf-covers.sh ${{ matrix.code }}
+  ubuntu-2704:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - name: Clone this branch
+        run: $CLONE --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: The same inside an Ubuntu 27.04 VM
+        run: bash src/.github/smoke/vm-2704.sh smoke-pdf-covers.sh
+  raspberry-pi-os:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Clone this branch
+        run: $CLONE --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: The same inside Raspberry Pi OS Lite (64-bit), in systemd-nspawn
+        run: bash src/.github/smoke/rpios.sh
+  existing-install:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [resolute, tenacious]
+    steps:
+      - name: Clone this branch
+        run: $CLONE --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Install IIAB from master in a VM, then bring it to this change
+        run: bash src/.github/smoke/vm-existing.sh ${{ matrix.release }}
