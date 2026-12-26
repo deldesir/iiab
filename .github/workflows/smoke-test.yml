@@ -1,0 +1,27 @@
+name: USB sticks and the next start
+on:
+  push:
+    branches: ["smoke/os-udev-service*"]
+permissions:
+  contents: read
+jobs:
+  stick:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { code: tenacious, kind: fresh }
+          - { code: tenacious, kind: existing }
+          - { code: tenacious, kind: oldest }
+          - { code: tenacious, kind: stuck }
+          - { code: resolute, kind: fresh }
+          - { code: resolute, kind: existing }
+          - { code: trixie, kind: fresh }
+          - { code: trixie, kind: existing }
+    steps:
+      - name: Clone this branch
+        run: git -c maintenance.auto=false -c gc.auto=0 clone --quiet --filter=blob:none --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - name: Plug USB sticks in, and start the VM again
+        run: bash src/.github/smoke/vm-usb-stick.sh ${{ matrix.code }} ${{ matrix.kind }}
