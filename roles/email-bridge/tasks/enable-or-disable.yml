@@ -2,7 +2,7 @@
 # Only an install asks RapidPro for the channel. A later run writes the environment file again, and
 # without the channel in it no mail comes in, so the one the file names is kept.
 - name: Which channel the installed environment file names
-  ansible.builtin.command: sed -nE 's|^EMAIL_COURIER_RECEIVE_URL=.*/c/ex/([0-9a-f-]+)/receive$|\1|p' {{ email_bridge_home }}/.env
+  ansible.builtin.command: grep -oP '^EMAIL_COURIER_RECEIVE_URL=.*/c/ex/\K[0-9a-f-]+(?=/receive$)' {{ email_bridge_home }}/.env
   register: email_bridge_installed_channel
   changed_when: false
   check_mode: false    # it only reads, so a dry run shows the file as it would be written
