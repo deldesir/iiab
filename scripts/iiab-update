@@ -17,6 +17,20 @@
         exit 1
     fi
 
+    # 2026-12-26: roles/usb_lib used to copy the OS's systemd-udevd.service here.
+    # udev 263 (Ubuntu 27.04) does not start from an older copy, and dracut puts
+    # the copy in the boot image, so no disk is found at the next boot.
+    if grep -q '^MountFlags=shared' /etc/systemd/system/systemd-udevd.service 2> /dev/null; then
+        echo -e "\n\e[4mNow running: rm /etc/systemd/system/systemd-udevd.service    # use the OS's own\e[0m\n"
+        rm /etc/systemd/system/systemd-udevd.service
+        systemctl daemon-reload
+        systemctl restart systemd-udevd
+        if command -v dracut > /dev/null; then
+            echo -e "\e[4mNow running: update-initramfs -u -k all\e[0m\n"
+            update-initramfs -u -k all
+        fi
+    fi
+
     # iiab-update replaces itself in /usr/bin below.  A running bash script keeps
     # the copy it started with, so logic added by the pull would otherwise only
     # take effect on the next run.  Re-exec once, after the self-update, when
