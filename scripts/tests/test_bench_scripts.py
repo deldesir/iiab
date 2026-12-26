@@ -962,6 +962,21 @@ def test_a_shallow_copy_moves_through_the_year_back_fetch_and_comes_back_by_the_
     assert _git(lab, app, "rev-parse", "HEAD") == merge
 
 
+def test_a_shallow_copy_with_a_mark_for_a_commit_it_never_got_still_moves(lab):
+    now = time.time()
+    up, fork, merge = _fork_merges_u2(lab, when={"u1": now - 90 * DAY, "start": now - 80 * DAY,
+                                                 "u2": now - 30 * DAY, "merge": now - 5 * DAY})
+    u2 = _git(lab, up, "rev-parse", "HEAD")
+    u3 = _commit(lab, up, "U3", when=now - DAY, version="3")
+    app = _deploy(lab, fork, "lending", merge, depth1=True)
+    with (app / ".git" / "shallow").open("a") as f:
+        f.write(f"{u2}\n")
+    assert subprocess.run(["git", "-C", str(app), "cat-file", "-e", u2], capture_output=True).returncode != 0
+    out = upgrade_with(lab, frappe=lab.B, lending=u3)
+    assert verdict(out).startswith("UPGRADE-OK"), out
+    assert _git(lab, app, "rev-parse", "HEAD") == u3
+
+
 def test_a_shallow_copy_whose_merge_base_is_out_of_reach_is_refused_before_the_stop(lab):
     now = time.time()
     up, fork, merge = _fork_merges_u2(lab, when={"u1": now - 900 * DAY, "start": now - 800 * DAY,
