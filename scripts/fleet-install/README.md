@@ -6,6 +6,7 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
 1. `uptime-kuma-install.sh` — Uptime Kuma 2.x natively under /opt/uptime-kuma, data in
    /library/uptime-kuma. Then install `fleet-units/uptime-kuma.service` (tailnet bind) and
    run `fleet-kuma-seed`.
+   Run it again when `VER` changes: it copies the database, brings the new release and restarts.
 2. `fleet-site-create.sh` — the fleet.local site on the hub bench (DB + user via the MariaDB
    socket, `bench new-site --no-setup-db`, ERPNext). Then `bench --site fleet.local
    install-app fleet_ops`, the setup wizard (`setup_complete` with your company), the
