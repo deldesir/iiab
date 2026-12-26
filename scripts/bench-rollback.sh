@@ -329,7 +329,7 @@ if [ "$KEEP_RUNNING" != 1 ]; then
     else stays="${stays:+$stays; }uv and bench could not be put back from $TOOLS_HELD"; echo "they could not be put back: $(uv_version), $(bench_version)"; fi
   fi
   step "python + node requirements"
-  asf "bench setup requirements" || fail "setup requirements"
+  asf "CYPRESS_INSTALL_BINARY=0 bench setup requirements" || fail "setup requirements"   # Cypress is a test browser, some 230 MB a release
   step "build assets"
   add_swap
   bundles_aside || fail "the bundles there now could not be put aside"

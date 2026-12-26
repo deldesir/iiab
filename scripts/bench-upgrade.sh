@@ -506,7 +506,7 @@ for a in $APPS; do
 done
 
 step "python + node requirements"
-asf "bench setup requirements" || fail "setup requirements"
+asf "CYPRESS_INSTALL_BINARY=0 bench setup requirements" || fail "setup requirements"   # Cypress is a test browser, some 230 MB a release
 # A box can carry an app the release manifest does not name (the hub's fleet_ops): the
 # requirements step can drop its editable install from the env. Put back any app
 # the env can no longer import before anything runs against it.
