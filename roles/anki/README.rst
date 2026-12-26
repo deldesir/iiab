@@ -37,6 +37,12 @@ internet. Clients point their custom sync URL at ``http://<box's tailnet or LAN 
 (the trailing slash is required behind a sub-path proxy). ``anki_public: True`` removes the
 restriction; put TLS and a strong password in front of it first.
 
+Updates
+-------
+
+``./runrole --reinstall anki`` updates the packages the server needs, moves Anki itself to
+``anki_version`` and restarts it. The collections in ``anki_home`` stay as they are.
+
 Backups
 -------
 

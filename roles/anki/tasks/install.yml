@@ -38,7 +38,8 @@
       - "{{ anki_package_spec }}"
     virtualenv: "{{ anki_venv }}"
     virtualenv_command: python3 -m venv "{{ anki_venv }}"
-    extra_args: "--no-cache-dir --prefer-binary"
+    state: latest # noqa: package-latest    # so --reinstall updates what Anki needs too; anki_version still holds Anki itself
+    extra_args: "--no-cache-dir --prefer-binary --upgrade-strategy eager"
 
 # RECORD Anki AS INSTALLED
 
