@@ -55,11 +55,13 @@ STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
 # A release refuses to build over the bundles of a newer one (a page's name is taken, under a folder
 # it doesn't know), so the build starts from none. Those there now stay aside until it has ended.
+# assets.json goes aside first and comes back last: while it is there, what is aside is whole.
 ASIDE=0
 bundles_aside() {
   local p
   ASIDE=1
-  for p in "$B"/sites/assets/*/dist "$B"/sites/assets/assets.json "$B"/sites/assets/assets-rtl.json; do
+  [ -e "$B/sites/assets/assets.json.before" ] || rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before
+  for p in "$B"/sites/assets/assets.json "$B"/sites/assets/assets-rtl.json "$B"/sites/assets/*/dist; do
     [ -e "$p" ] || continue
     if [ -e "$p.before" ]; then rm -rf -- "$p"; else mv "$p" "$p.before" || return 1; fi     # a rollback cut short left the whole ones aside, and a piece here
   done
@@ -67,11 +69,17 @@ bundles_aside() {
 bundles_back() {
   local p
   ASIDE=0
-  for p in "$B"/sites/assets/*/dist.before "$B"/sites/assets/*.json.before; do
+  for p in "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before "$B"/sites/assets/assets.json.before; do
     [ -e "$p" ] && rm -rf -- "${p%.before}" && mv "$p" "${p%.before}"
   done
 }
-fail() { echo "ROLLBACK-FAILED: $*"; [ "$ASIDE" = 0 ] || bundles_back; [ "$STOPPED" = 1 ] && { STOPPED=0; echo "restarting services after failure"; start_services; }; exit 1; }
+fail() {
+  trap '' TERM INT HUP        # this puts things right: nothing cuts it short
+  echo "ROLLBACK-FAILED: $*"
+  [ "$ASIDE" = 0 ] || bundles_back
+  [ "$STOPPED" = 1 ] && { STOPPED=0; echo "restarting services after failure"; start_services; }
+  exit 1
+}
 # The asset build can peak at several GB. On a box with little free memory and no swap,
 # add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
 SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}; MEMINFO=${MEMINFO:-/proc/meminfo}   # tests only: other files
@@ -84,7 +92,7 @@ add_swap() {
   fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
 }
 drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
-trap drop_swap EXIT
+trap 'trap "" TERM INT HUP; drop_swap' EXIT
 # systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
 # run that is ended from outside fails like any other, and does not leave the services stopped.
 trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
@@ -248,9 +256,9 @@ fi
 
 if [ "$KEEP_RUNNING" != 1 ]; then
   step "stop web + workers (redis stays up)"
+  STOPPED=1     # said first: a run ended during the stop starts them again
   systemctl stop frappe-bench-web.target frappe-bench-workers.target
   systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
-  STOPPED=1
 fi
 
 # What is in the database now is held before anything is replaced. Always: no note from an
@@ -326,7 +334,7 @@ if [ "$KEEP_RUNNING" != 1 ]; then
   add_swap
   bundles_aside || fail "the bundles there now could not be put aside"
   asf "bench build" || fail "build"
-  ASIDE=0; rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/*.json.before
+  ASIDE=0; rm -f -- "$B"/sites/assets/assets.json.before; rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/assets-rtl.json.before
   drop_swap
 fi
 
@@ -365,4 +373,5 @@ for i in $(seq 1 40); do
   sleep 10
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s (the code and the backup are back; this is the web service to look at, not a rollback to run again)"
+trap '' TERM INT HUP
 echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}${stays:+. $stays}"

@@ -88,7 +88,12 @@ exec /usr/bin/date -d "@$(cat "$LAB/clock")" "$@"
 ''',
     "fallocate": "#!/bin/bash\nexit 1\n",
 }
-STUBS["systemctl"] = '#!/bin/bash\necho "systemctl $*" >> "$LAB/calls"\n'
+STUBS["systemctl"] = r'''#!/bin/bash
+# When systemd ends the unit it ends this too, unless it was started with the signal ignored; a stop already asked for goes on.
+[ "$1" = stop ] && echo "systemctl $*" >> "$LAB/calls"
+[ -e "$LAB/TERM-in-systemctl-$1" ] && { . "$LAB/end-caller"; (end_caller "systemctl-$1"); kill -TERM $$; }
+[ "$1" = stop ] || echo "systemctl $*" >> "$LAB/calls"
+'''
 STUBS["uv"] = r'''#!/bin/bash
 # The lab's uv: its version is the installed one, or the one of the folder it was unpacked in. A Python is
 # downloaded into the cache once, and installed from there; the release line's folder is a link to it.
@@ -101,7 +106,8 @@ case "$1 $2" in
     d=$dir/cpython-$v-linux-x86_64-gnu; mkdir -p "$d/bin"
     { [ "${UV_OFFLINE:-0}" = 1 ] && [ -e "$LAB/fail-put-python" ]; } && v=broken
     printf '#!/bin/bash\nexec "$LAB/lab-python" %s "$@"\n' "$v" > "$d/bin/python3.14"; chmod +x "$d/bin/python3.14"
-    ln -sfn "$d" "$dir/cpython-3.14-linux-x86_64-gnu";;
+    ln -sfn "$d" "$dir/cpython-3.14-linux-x86_64-gnu"
+    [ "${UV_OFFLINE:-0}" = 1 ] && { . "$LAB/end-caller"; end_caller put-python; };;
 esac
 exit 0
 '''
@@ -109,6 +115,7 @@ exit 0
 # one that was not downloaded fails, as it does with no network.
 VENV_PYTHON = r'''#!/bin/bash
 site=$(dirname "$0")/../site venv=$(basename "$(dirname "$(dirname "$0")")")
+case "$1" in */bin/bench) exec "$@";; esac     # the bench command is a script of its environment's Python
 [ "$1 $2" = "-m pip" ] || PYTHONPATH=$site exec /usr/bin/python3 "$@"
 echo "pip $venv ${*:3}" >> "$LAB/calls"
 do=$3 from="" target="" want=(); shift 3
@@ -1146,6 +1153,7 @@ def test_a_uv_and_bench_that_cannot_be_held_whole_are_not_changed(lab, tools):
 
 def cut_short(lab, tools, signal="KILL", where="swap-frappe-bench"):
     """An upgrade that ends while the new bench goes in, with the old one gone already."""
+    (tools.venvs / ".back.Q1w2E3").mkdir()                                    # what an earlier cut left of a put-back
     (lab.root / f"{signal}-in-{where}").touch()
     out = lab.upgrade(lab.B)
     for left in (lab.root / "stage").iterdir():                               # what a killed run could not remove
@@ -1184,6 +1192,40 @@ def test_an_upgrade_ended_from_outside_puts_uv_and_bench_back_itself(lab, tools)
     assert tools.now() == Tools.OLD and "TOOLS_HELD" not in lab.record() and "systemctl" not in lab.calls()
 
 
+def test_an_upgrade_ended_once_the_new_python_is_in_puts_all_three_back(lab, tools):
+    (lab.root / "TERM-in-put-python").touch()
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: the run was ended from outside") and tools.now() == Tools.OLD, out
+    assert f"The env runs Python {Tools.OLD['python']} as before" in verdict(out) and lab.calls().splitlines()[-1].startswith("systemctl start")
+
+
+def test_what_an_upgrade_that_reached_the_apps_holds_is_left_to_the_rollback(lab, tools):
+    lab.fail("build")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-FAILED: build"
+    new = tools.now()
+    assert new["bench"] == named()["bench"] and Path(lab.record()["TOOLS_HELD"]).exists()       # the apps moved, so the bench that goes with them stays
+    first = lab.record()
+    lab.mend("build")
+    lab.later(24)
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and "cut short" not in out and tools.now() == new and Path(first["TOOLS_HELD"]).exists()
+
+
+@pytest.mark.parametrize("when", ["systemctl-stop", "systemctl-start"])
+def test_a_run_ended_during_the_stop_or_during_its_own_repair_still_starts_the_services(lab, when):
+    if when == "systemctl-start":
+        lab.fail("build")
+    for run, says in ((lambda: lab.upgrade(lab.B), "UPGRADE-FAILED"), (lab.rollback, "ROLLBACK-FAILED")):
+        (lab.root / f"TERM-in-{when}").touch()
+        out = run()
+        assert lab.calls().splitlines()[-1].startswith("systemctl start") and out.count("-FAILED:") == 1 and verdict(out).startswith(says), out
+        assert not (lab.root / f"TERM-in-{when}").exists()
+        if when == "systemctl-stop":                                          # an upgrade that did move the apps, for the rollback to undo
+            lab.later(1)
+            assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+        lab.later(1)
+
+
 def test_a_run_ended_from_outside_does_not_leave_the_services_stopped(lab, tools):
     (lab.root / "TERM-in-build").touch()
     out = lab.upgrade(lab.B)
@@ -1214,6 +1256,12 @@ def test_a_rollback_builds_from_no_bundles_and_keeps_those_there_until_it_has(la
     lab.mend("build")
     out = lab.rollback(SAME_CODE_OK="1")
     assert verdict(out).startswith("ROLLBACK-OK") and bundles() == dict.fromkeys(new, lab.A), out
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    (lab.root / "KILL-in-build").touch()
+    lab.rollback(RESTORE="0")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and bundles() == dict.fromkeys(new, lab.C)      # an upgrade leaves none of an earlier day aside
 
 
 def test_an_upgrade_and_a_rollback_add_swap_for_the_build_where_memory_is_short(lab):
@@ -1227,6 +1275,11 @@ def test_an_upgrade_and_a_rollback_add_swap_for_the_build_where_memory_is_short(
         assert verdict(run()).split()[0] in ("ROLLBACK-OK", "UPGRADE-OK")
         calls = lab.calls()[done:]
         assert calls.index("swapon") < calls.index("bench build") < calls.index("swapoff") and not (lab.root / "swap").exists()
+        lab.later(1)
+    lab.fail("build")
+    for run in (lambda: lab.upgrade(lab.C), lab.rollback):                    # and it goes when the build fails
+        done = len(lab.calls())
+        assert verdict(run()).endswith("-FAILED: build") and "swapoff" in lab.calls()[done:] and not (lab.root / "swap").exists()
         lab.later(1)
     (lab.root / "swap").touch()                                               # another run's swap
     lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
@@ -1258,7 +1311,7 @@ def test_a_python_that_cannot_load_an_app_is_not_put_in(lab, tools):
 def test_a_python_that_cannot_be_put_in_place_gives_way_to_the_old_one_and_the_services_start(lab, tools):
     lab.fail("put-python")
     out = lab.upgrade(lab.B)
-    assert verdict(out).startswith("UPGRADE-FAILED: Python") and "as before, and no app was touched" in verdict(out), out
+    assert verdict(out).startswith("UPGRADE-FAILED: Python") and f"no app was touched. The env runs Python {Tools.OLD['python']} as before" in verdict(out), out
     assert out.splitlines()[-1] == "restarting services after failure" and lab.calls().splitlines()[-1].startswith("systemctl start")
     assert tools.now()["python"] == Tools.OLD["python"] and lab.head() == lab.A and "schema of" not in lab.db()
     assert tools.now() == Tools.OLD and "The uv and bench of before are back" in verdict(out)       # the three go together

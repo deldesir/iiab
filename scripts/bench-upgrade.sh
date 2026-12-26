@@ -78,10 +78,14 @@ val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
 step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
-STAGE=""; SWAPPED=0     # the downloads' folder; 1 while uv and bench are the new ones and no app has moved yet
+STAGE=""                      # the downloads' folder
+SWAPPED=0; WAS_PYTHON=""      # until an app moves: 1 while uv and bench are the new ones, and what the Python line's folder was
 fail() {
+  trap '' TERM INT HUP        # this puts things right: nothing cuts it short
   local why="$*"
-  if [ "$SWAPPED" = 1 ]; then     # a run that did not reach the apps leaves the box as it found it
+  # a run that did not reach the apps leaves the box as it found it
+  if [ -n "$WAS_PYTHON" ]; then asf "ln -sfn $WAS_PYTHON $PY_LINE"; why="$why. The env runs Python $(python_version) as before"; fi
+  if [ "$SWAPPED" = 1 ]; then
     if tools_back "$REC"; then why="$why. The uv and bench of before are back"
     else why="$why. The uv and bench of before could not be put back: they are held in $hold/tools.tgz and the next upgrade tries again, but a worker that restarts needs bench"; fi
   fi
@@ -101,7 +105,7 @@ add_swap() {
   fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
 }
 drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
-trap 'drop_swap; [ -z "$STAGE" ] || rm -rf -- "$STAGE"' EXIT
+trap 'trap "" TERM INT HUP; drop_swap; [ -z "$STAGE" ] || rm -rf -- "$STAGE"' EXIT
 # systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
 # run that is ended from outside fails like any other, and does not leave the services stopped.
 trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
@@ -160,11 +164,11 @@ tools_back() {   # record: the uv and bench its run held go back, and the record
   local held in
   held=$(sed -n 's/^TOOLS_HELD=//p' "$1" | tail -n 1); in=$(sed -n 's/^TOOLS_IN=//p' "$1" | tail -n 1)
   SWAPPED=0
-  put_tools_back "$held" "$in" && [ -n "$(bench_version)" ] && sed -i --follow-symlinks '/^TOOLS_/d' "$1" && rm -f -- "$held"
+  put_tools_back "$held" "$in" && [ -n "$(bench_version)" ] && sync -f "$in" && sed -i --follow-symlinks '/^TOOLS_/d' "$1" && rm -f -- "$held"
 }
 step "python, uv and the bench command"
 CUT=""     # the last run, when it changed uv and bench and ended before it moved an app
-if [ -r "$REC" ] && grep -q '^TOOLS_HELD=' "$REC" && grep -q '^DONE=0$' "$REC" && ! grep -q '^CHANGED=1$' "$REC"; then
+if [ -r "$REC" ] && grep -q '^TOOLS_IN=' "$REC" && grep -q '^DONE=0$' "$REC" && ! grep -q '^CHANGED=1$' "$REC"; then
   CUT=$(sed -n 's/^STAMP=//p' "$REC" | tail -n 1)
   if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then echo "the upgrade begun $CUT was cut short while it changed uv and bench: an upgrade first puts back the ones it held"
   else
@@ -414,7 +418,7 @@ if [ -n "$MOVES" ]; then
     # the new bench, in a copy of the environment of the old one, down to the site
     try=$STAGE/try/frappe-bench
     asf "mkdir $STAGE/try && cp -a $VENVS/frappe-bench $try && $try/bin/python -m pip install $PIPQ --no-index --find-links $STAGE/wheels $NEW_BENCH \
-      && $try/bin/python -m pip check && $try/bin/bench --site $SITE list-apps >/dev/null" || fail "bench $BENCH_RELEASE was downloaded and does not work here. $kept"
+      && $try/bin/python -m pip check && $try/bin/python $try/bin/bench --site $SITE list-apps >/dev/null" || fail "bench $BENCH_RELEASE was downloaded and does not work here. $kept"
   fi
   if [ "$NEW_PYTHON" = 1 ]; then
     asf "UV_CACHE_DIR=$STAGE/uv-cache UV_PYTHON_INSTALL_BIN=0 UV_PYTHON_CACHE_DIR=$STAGE/python-cache $UV python install --install-dir $STAGE/python $PYTHON_RELEASE" \
@@ -461,31 +465,29 @@ d = json.load(open(sys.argv[1])); d["main_package"]["package_version"] = sys.arg
 if [ "$NEW_UV" = 1 ] || [ -n "$NEW_BENCH" ]; then
   step "new uv and bench command (the site runs on)"
   tar -czf "$hold/tools.tgz" -C "$VENVS" uv frappe-bench && gzip -t "$hold/tools.tgz" || fail "the uv and bench in use could not be held for the rollback. They stay, and nothing was stopped"
-  { echo "TOOLS_HELD=$hold/tools.tgz"; echo "TOOLS_IN=$VENVS"; } >> "$REC" || fail "cannot write to $REC. The uv and bench in use stay, and nothing was stopped"
+  # on the disk before the old ones go, so that a power cut cannot take both
+  printf 'TOOLS_HELD=%s\nTOOLS_IN=%s\n' "$hold/tools.tgz" "$VENVS" >> "$REC" && sync "$hold/tools.tgz" "$REC" || fail "cannot write to $REC. The uv and bench in use stay, and nothing was stopped"
   SWAPPED=1
   new_tools || fail "the new uv or bench does not work here. Nothing was stopped"
   echo "uv $(uv_version), bench $(bench_version)"
 fi
 
 step "stop web + workers (redis stays up)"
+STOPPED=1     # said first: a run ended during the stop starts them again
 systemctl stop frappe-bench-web.target frappe-bench-workers.target
 systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
-STOPPED=1
 
 # The newer Python goes in with nothing running on the old one, from the archive downloaded above.
 if [ "$NEW_PYTHON" = 1 ]; then
   step "Python $PYTHON_RELEASE"
-  was_python=$(readlink "$PY_LINE")
+  WAS_PYTHON=$(readlink "$PY_LINE")
   asf "UV_OFFLINE=1 UV_CACHE_DIR=$STAGE/uv-cache UV_PYTHON_INSTALL_BIN=0 UV_PYTHON_CACHE_DIR=$STAGE/python-cache $UV python install --install-dir $(dirname "$PY_LINE") $PYTHON_RELEASE"
-  if [ "$(python_version)" != "$PYTHON_RELEASE" ]; then
-    asf "ln -sfn $was_python $PY_LINE"
-    fail "Python $PYTHON_RELEASE could not be put in place. The env runs $(python_version) as before, and no app was touched"
-  fi
+  [ "$(python_version)" = "$PYTHON_RELEASE" ] || fail "Python $PYTHON_RELEASE could not be put in place, and no app was touched"
   echo "the env runs Python $(python_version)"
 fi
 
 [ ! -f "$REC" ] || echo "CHANGED=1" >> "$REC"     # from here this run changes the apps and the data; one that failed before this line left them as they were
-SWAPPED=0
+SWAPPED=0; WAS_PYTHON=""
 step "fast-forward apps"
 for a in $APPS; do
   if [ "${MOVE[$a]:-}" = switch ]; then
@@ -510,6 +512,7 @@ done
 step "build assets"
 add_swap
 asf "bench build" || fail "build"
+rm -f -- "$B"/sites/assets/*.json.before; rm -rf -- "$B"/sites/assets/*/dist.before     # a rollback cut short left the ones of its day aside
 drop_swap
 
 # A patch can leave a second DB connection open inside the migrate process; its own
@@ -570,5 +573,6 @@ for i in $(seq 1 40); do
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s"
 systemctl --no-legend list-units 'frappe-bench*' --state=failed | sed 's/^/FAILED UNIT: /'
+trap '' TERM INT HUP
 [ -f "$REC" ] && sed -i --follow-symlinks 's/^DONE=0$/DONE=1/' "$REC"   # only now is this release the state to come back to
 echo "UPGRADE-OK"
