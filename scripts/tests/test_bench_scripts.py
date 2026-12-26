@@ -6,8 +6,10 @@ leaves to a person, and that it refuses, changing nothing, whenever it cannot be
 No test reaches a real bench. The scripts are handed another BENCH, the stubs are the only bench,
 mysql, systemctl and curl on the PATH, and the lab refuses to run if either is not so."""
 import gzip
+import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import time
@@ -27,6 +29,9 @@ exec "$@"
     "bench": r'''#!/bin/bash
 # The lab's bench. Its database is the file $LAB/db (no file: no tables); a file $LAB/fail-<step> makes that step fail.
 echo "bench $*" >> "$LAB/calls"
+has=$(sed -n 's/^Version: //p' "$HOME"/.local/share/pipx/venvs/frappe-bench/site/frappe_bench.dist-info/METADATA 2>/dev/null)
+[ -n "$has" ] && [ -e "$LAB/broken-bench-$has" ] && [ "$1" != --version ] && exit 1     # a release that says its version and does nothing else
+[ "$1" = --version ] && { echo "$has"; exit 0; }
 site=site.local; [ "$1" = --site ] && { site=$2; shift 2; }
 case "$1" in
   backup)
@@ -59,6 +64,7 @@ cat "$LAB/db"
 ''',
     "tar": r'''#!/bin/bash
 # the real tar, except that an extraction can be made to fail (a full disk)
+case " $* " in *" -xzf "*) [ -e "$LAB/fail-unpack" ] && exit 2;; esac
 case " $* " in *" -xf "*) [ -e "$LAB/fail-extract" ] && exit 2;; esac
 exec /usr/bin/tar "$@"
 ''',
@@ -73,7 +79,41 @@ exec /usr/bin/date -d "@$(cat "$LAB/clock")" "$@"
     "fallocate": "#!/bin/bash\nexit 1\n",
 }
 STUBS["systemctl"] = '#!/bin/bash\necho "systemctl $*" >> "$LAB/calls"\n'
-NOOPS = ("sleep", "chown", "pkill", "uv", "mkswap", "swapon", "swapoff")
+STUBS["uv"] = r'''#!/bin/bash
+# The lab's uv: its version is the installed one, or the one of the folder it was unpacked in. A Python is
+# downloaded into the cache once, and installed from there; the release line's folder is a link to it.
+echo "uv $*" >> "$LAB/calls"
+case "$1 $2" in
+  "--version "*) echo "uv $(sed -n 's/^Version: //p' "$(dirname "$0")/../version" "$HOME/.local/share/pipx/venvs/uv/site/uv.dist-info/METADATA" 2>/dev/null | head -n 1) (lab)";;
+  "python install")
+    dir=$4; v=${5:-$4}; [ "$3" = --install-dir ] || exit 2
+    if [ ! -e "$UV_PYTHON_CACHE_DIR/$v" ]; then { [ "${UV_OFFLINE:-0}" = 1 ] || [ -e "$LAB/fail-get-python" ]; } && exit 2; mkdir -p "$UV_PYTHON_CACHE_DIR"; touch "$UV_PYTHON_CACHE_DIR/$v"; fi
+    d=$dir/cpython-$v-linux-x86_64-gnu; mkdir -p "$d/bin"
+    { [ "${UV_OFFLINE:-0}" = 1 ] && [ -e "$LAB/fail-put-python" ]; } && v=broken
+    printf '#!/bin/bash\nexec "$LAB/lab-python" %s "$@"\n' "$v" > "$d/bin/python3.14"; chmod +x "$d/bin/python3.14"
+    ln -sfn "$d" "$dir/cpython-3.14-linux-x86_64-gnu";;
+esac
+exit 0
+'''
+# An environment's own pip (python -m pip), and the real Python for all else. Wheels are empty files, and installing
+# one that was not downloaded fails, as it does with no network.
+VENV_PYTHON = r'''#!/bin/bash
+site=$(dirname "$0")/../site venv=$(basename "$(dirname "$(dirname "$0")")")
+[ "$1 $2" = "-m pip" ] || PYTHONPATH=$site exec /usr/bin/python3 "$@"
+echo "pip $venv ${*:3}" >> "$LAB/calls"
+do=$3 from="" target="" want=(); shift 3
+[ "$do" = check ] && exit 0
+while [ $# -gt 0 ]; do case "$1" in -w|--find-links) from=$2; shift 2;; --target) target=$2; shift 2;; -*) shift;; *) want+=("$1"); shift;; esac; done
+[ "$do" = wheel ] && { [ -e "$LAB/fail-get-$venv" ] && exit 1; mkdir -p "$from"; for w in "${want[@]}"; do touch "$from/$w"; done; exit 0; }
+for w in "${want[@]}"; do
+  [ -e "$from/$w" ] || exit 1
+  if [ -n "$target" ]; then mkdir -p "$target/bin"; cp "$(command -v uv)" "$target/bin/uv"; echo "Version: ${w#*==}" > "$target/version"; continue; fi
+  d=$site/$(tr 'A-Z-' 'a-z_' <<<"${w%%==*}").dist-info; mkdir -p "$d"
+  printf 'Metadata-Version: 2.1\nName: %s\nVersion: %s\n' "${w%%==*}" "${w#*==}" > "$d/METADATA"
+done
+'''
+STUBS["pipx"] = '#!/bin/bash\necho "pipx $*" >> "$LAB/calls"; exit 1\n'     # it changes more than it is asked to: the scripts leave it alone
+NOOPS = ("sleep", "chown", "pkill", "mkswap", "swapon", "swapoff")
 
 
 class Lab:
@@ -81,6 +121,7 @@ class Lab:
         self.root, self.bench, self.rec, self.hold = root, root / "bench", root / "last.env", root / "hold"
         stubs = root / "stubs"
         stubs.mkdir()
+        (root / "stage").mkdir()
         for name, body in {**STUBS, **{n: "#!/bin/bash\nexit 0\n" for n in NOOPS}}.items():
             (stubs / name).write_text(body)
             (stubs / name).chmod(0o755)
@@ -88,11 +129,11 @@ class Lab:
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                     "BENCH": str(self.bench), "BENCH_USER": pwd.getpwuid(os.geteuid()).pw_name,
                     "REC": str(self.rec), "LAST_ENV": str(self.rec), "HOLD": str(self.hold), "LOG": str(root / "log"),
-                    "SWAPFILE": str(root / "swap"), "LOCK": str(root / "lock")}
+                    "SWAPFILE": str(root / "swap"), "STAGE_IN": str(root / "stage"), "LOCK": str(root / "lock")}
         # the lab is a lab: another bench, and nothing on the PATH ahead of the stubs
         assert self.env["BENCH"] != "/home/frappe/frappe-bench"
-        seen = subprocess.run(["bash", "-c", "command -v sudo bench mysql mysqldump systemctl curl pkill"], env=self.env, capture_output=True, text=True).stdout.split()
-        assert len(seen) == 7 and all(p.startswith(str(stubs)) for p in seen), seen
+        seen = subprocess.run(["bash", "-c", "command -v sudo bench mysql mysqldump systemctl curl pkill uv pipx"], env=self.env, capture_output=True, text=True).stdout.split()
+        assert len(seen) == 9 and all(p.startswith(str(stubs)) for p in seen), seen
         # an app with three commits upstream (A, B, C), deployed at A
         self.upstream = root / "remotes" / "deldesir" / "frappe"
         self.upstream.mkdir(parents=True)
@@ -934,3 +975,220 @@ def test_a_copy_installed_ahead_of_the_release_is_told_so_and_not_moved(lab):
     assert verdict(out).startswith("UPGRADE-FAILED") and "ahead of the release" in verdict(out), out
     assert _git(lab, app, "rev-parse", "HEAD") == u3
     assert "systemctl stop" not in lab.calls()
+
+
+# ---- Python, uv and the bench command
+
+LINE = "cpython-3.14-linux-x86_64-gnu"
+
+
+def named() -> dict:
+    """The releases a new bench starts with, which an upgrade must bring to an old one."""
+    text = (SCRIPTS.parent / "roles" / "erpnext" / "defaults" / "main.yml").read_text()
+    return {k: re.search(rf'^erpnext_{k}_version: "(.+)"$', text, re.M).group(1) for k in ("python", "uv", "bench")}
+
+
+class Tools:
+    """A bench as the role leaves it: its env on the Python release line's folder, uv and bench from pipx."""
+    OLD = {"python": "3.14.5", "uv": "0.11.17", "bench": "5.29.1", "certifi": "2026.5.20"}
+
+    def __init__(self, lab, **versions):
+        self.lab, v = lab, {**self.OLD, **versions}
+        self.pythons = lab.root / ".local" / "share" / "uv" / "python"
+        self.venvs = lab.root / ".local" / "share" / "pipx" / "venvs"
+        # -V says the version; anything else loads what it is asked, unless the lab says this version cannot
+        (lab.root / "lab-python").write_text('''#!/bin/bash
+v=$1; shift; [ "$v" = broken ] && exit 1
+[ "$1" = -V ] && { echo "Python $v"; exit 0; }
+[[ "$*" == *tried* ]] && { [ -e "$LAB/cannot-load-$v" ] && echo "cannot load frappe ImportError"; echo tried; }
+exit 0
+''')
+        (lab.root / "lab-python").chmod(0o755)
+        d = self.pythons / f"cpython-{v['python']}-linux-x86_64-gnu" / "bin"
+        d.mkdir(parents=True)
+        (d / "python3.14").write_text(f'#!/bin/bash\nexec "$LAB/lab-python" {v["python"]} "$@"\n')
+        (d / "python3.14").chmod(0o755)
+        (self.pythons / LINE).symlink_to(d.parent)
+        env = lab.bench / "env" / "bin" / "python"
+        env.unlink()
+        env.symlink_to(self.pythons / LINE / "bin" / "python3.14")
+        self.install("uv", uv=v["uv"])
+        self.install("frappe-bench", **{"frappe-bench": v["bench"], "certifi": v["certifi"]})
+        # the rest of bench's own packages, as new as they come: only what is older moves
+        others = re.search(r'BENCH_PACKAGES="([^"]+)"', (SCRIPTS / "bench-upgrade.sh").read_text()).group(1).split()
+        self.install("frappe-bench", **{p.split("==")[0]: "9999" for p in others if not p.startswith(("frappe-bench=", "certifi="))})
+        (lab.root / ".local" / "bin").mkdir()
+        (lab.root / ".local" / "bin" / "bench").symlink_to(self.venvs / "frappe-bench" / "bin" / "bench")
+
+    def install(self, venv: str, **packages) -> None:
+        home = self.venvs / venv
+        (home / "bin").mkdir(parents=True, exist_ok=True)
+        (home / "bin" / "python").write_text(VENV_PYTHON)
+        (home / "bin" / "python").chmod(0o755)
+        (home / "bin" / "bench").touch()
+        for name, version in packages.items():
+            d = home / "site" / f"{name.lower().replace('-', '_')}.dist-info"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+        if not (home / "pipx_metadata.json").exists():
+            (home / "pipx_metadata.json").write_text(json.dumps({"main_package": {"package": venv, "package_version": packages[venv]}}))
+
+    def version(self, venv: str, name: str) -> str:
+        return (self.venvs / venv / "site" / f"{name.replace('-', '_')}.dist-info" / "METADATA").read_text().split("Version: ")[-1].strip()
+
+    def now(self) -> dict:
+        python = subprocess.run([str(self.lab.bench / "env" / "bin" / "python"), "-V"], env=self.lab.env, capture_output=True, text=True).stdout.split()
+        return {"python": python[-1] if python else None, "uv": self.version("uv", "uv"), "bench": self.version("frappe-bench", "frappe-bench"),
+                "certifi": self.version("frappe-bench", "certifi")}
+
+    def listed(self) -> dict:
+        """What `pipx list` would say."""
+        return {k: json.loads((self.venvs / v / "pipx_metadata.json").read_text())["main_package"]["package_version"] for k, v in (("uv", "uv"), ("bench", "frappe-bench"))}
+
+
+@pytest.fixture
+def tools(lab):
+    yield Tools(lab)
+    assert not list((lab.root / "stage").iterdir())                           # no download is left behind, however the run ended
+
+
+def test_an_upgrade_brings_the_named_python_uv_and_bench(lab, tools):
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK", out
+    now, want = tools.now(), named()
+    assert {k: now[k] for k in want} == want and now["certifi"] != Tools.OLD["certifi"]             # and the packages bench brings
+    assert tools.version("frappe-bench", "click") == "9999"                                         # one that is newer already is not taken back
+    assert tools.listed() == {"uv": want["uv"], "bench": want["bench"]}
+    assert f"Python {want['python']}, uv {want['uv']}, bench {want['bench']}" in out
+    calls = lab.calls()
+    stop, start = calls.index("systemctl stop"), calls.index("systemctl start")
+    real = calls.index(f"uv python install --install-dir {tools.pythons}")
+    assert calls.rindex("wheel") < stop and calls.rindex("pip frappe-bench install") < stop < real < start    # Python alone waits for the stop
+    assert lab.head() == lab.B and "pipx " not in calls
+    rec = lab.record()
+    assert (rec["PREV_PYTHON"], rec["PREV_UV"], rec["PREV_BENCH"]) == (Tools.OLD["python"], Tools.OLD["uv"], Tools.OLD["bench"])
+    lab.later(24)
+    out = lab.upgrade(lab.C)                                                  # the next upgrade finds them there and moves the apps alone
+    assert verdict(out) == "UPGRADE-OK" and tools.now() == now and "TOOLS_HELD" not in lab.record() and "wheel" not in lab.calls()[len(calls):]
+
+
+def test_a_preflight_says_what_would_move_and_changes_nothing(lab, tools):
+    def everything():
+        return sorted((str(p), p.lstat().st_mtime_ns, p.is_symlink() and os.readlink(p)) for p in (lab.root / ".local").rglob("*"))
+    before, want = everything(), named()
+    out = lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
+    assert verdict(out).startswith("PREFLIGHT-OK") and verdict(out).endswith("nothing was changed"), out
+    for name in want:
+        assert f"{name.replace('python', 'Python')} {Tools.OLD[name]} -> {want[name]}" in verdict(out)
+    assert "certifi 2026.5.20 -> " in out
+    assert everything() == before and lab.head() == lab.A and "systemctl" not in lab.calls() and not lab.rec.exists()
+
+
+@pytest.mark.parametrize("what, says", [("uv", "uv"), ("frappe-bench", "bench"), ("python", "Python")])
+def test_a_download_that_fails_leaves_the_old_one_in_use_and_the_till_up(lab, tools, what, says):
+    lab.fail(f"get-{what}")
+    for how in ({"PREFLIGHT_ONLY": "1"}, {}):
+        out = lab.upgrade(lab.B, **how)
+        assert verdict(out).startswith("UPGRADE-FAILED") and says in verdict(out) and "could not be downloaded" in verdict(out) and "nothing was stopped" in verdict(out), out
+        assert tools.now() == Tools.OLD and lab.head() == lab.A and "systemctl" not in lab.calls()
+    lab.mend(f"get-{what}")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()
+
+
+def test_a_bench_command_that_does_not_work_is_taken_back_before_anything_stops(lab, tools):
+    (lab.root / f"broken-bench-{named()['bench']}").touch()
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: the new uv or bench does not work here. The old ones are back"), out
+    assert tools.now() == Tools.OLD and tools.listed() == {"uv": Tools.OLD["uv"], "bench": Tools.OLD["bench"]}
+    assert lab.head() == lab.A and "systemctl" not in lab.calls() and "TOOLS_HELD" not in lab.record()
+    assert not list(tools.venvs.glob(".back*"))
+
+
+def test_a_python_that_cannot_load_an_app_is_not_put_in(lab, tools):
+    (lab.root / f"cannot-load-{named()['python']}").touch()
+    for how in ({"PREFLIGHT_ONLY": "1"}, {}):
+        out = lab.upgrade(lab.B, **how)
+        assert "cannot load what the one in use does" in verdict(out) and "cannot load frappe" in out
+        assert tools.now() == Tools.OLD and "systemctl" not in lab.calls()
+    (lab.root / f"cannot-load-{Tools.OLD['python']}").touch()                 # an app the old one cannot load either is no fault of the new one
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+
+
+def test_a_python_that_cannot_be_put_in_place_gives_way_to_the_old_one_and_the_services_start(lab, tools):
+    lab.fail("put-python")
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: Python") and "as before, and no app was touched" in verdict(out), out
+    assert out.splitlines()[-1] == "restarting services after failure" and lab.calls().splitlines()[-1].startswith("systemctl start")
+    assert tools.now()["python"] == Tools.OLD["python"] and lab.head() == lab.A and "schema of" not in lab.db()
+    lab.mend("put-python")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and tools.now()["python"] == named()["python"]
+    assert "STARTED_AFTER" not in lab.record()                                # the night before had touched no app and no data
+
+
+def test_a_rollback_puts_uv_and_bench_back_and_says_python_stays(lab, tools):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    want = named()
+    lab.later(5)
+    new = tools.now()
+    plan = lab.rollback(DRY_RUN="1")
+    stays = f"Python stays at {want['python']}, it was {Tools.OLD['python']} before the upgrade"
+    assert verdict(plan) == "ROLLBACK-PLAN-OK" and stays in plan and tools.now() == new
+    assert f"uv {want['uv']} -> {Tools.OLD['uv']} and bench {want['bench']} -> {Tools.OLD['bench']}" in plan
+    out = lab.rollback()
+    assert verdict(out) == f"ROLLBACK-OK (the upgrade to release lab is undone). {stays}", out
+    assert tools.now() == {**Tools.OLD, "python": want["python"]} and tools.listed() == {"uv": Tools.OLD["uv"], "bench": Tools.OLD["bench"]}
+    assert lab.head() == lab.A and lab.db() == "opening stock\n"
+    calls = lab.calls()
+    assert calls.rindex("bench setup requirements") > calls.rindex("bench --version", 0, calls.rindex("bench setup requirements"))   # the old bench rebuilds the old release
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and {k: tools.now()[k] for k in want} == want      # and the way forward is open again
+
+
+def test_a_rollback_goes_on_when_the_held_uv_and_bench_cannot_come_back(lab, tools):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    new = tools.now()
+    lab.later(5)
+    lab.fail("unpack")
+    out = lab.rollback()
+    assert verdict(out).startswith("ROLLBACK-OK") and "uv and bench could not be put back" in verdict(out)
+    assert tools.now() == new and lab.head() == lab.A and lab.db() == "opening stock\n"     # the newer ones still work: nothing half unpacked over them
+    lab.mend("unpack")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    assert "TOOLS_HELD" not in lab.record()                                   # nothing moved, so there is nothing to put back
+    out = lab.rollback()
+    assert verdict(out) == "ROLLBACK-OK (the upgrade to release lab is undone)" and tools.now() == new
+
+
+def test_a_named_release_leaves_python_uv_and_bench_alone(lab, tools):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    new = tools.now()
+    (lab.root / "manifest").write_text(f"release=before\nfrappe={lab.A}\n")
+    out = lab.rollback(MANIFEST=str(lab.root / "manifest"), RESTORE="0")
+    assert verdict(out) == "ROLLBACK-OK release before" and tools.now() == new and lab.head() == lab.A
+
+
+def test_what_is_newer_or_not_the_benchs_own_is_kept(lab, tools):
+    want = named()
+    tools.install("uv", uv="99.0.0")
+    tools.install("frappe-bench", **{"frappe-bench": want["bench"]})          # the named bench with an older package of its own
+    env = lab.bench / "env" / "bin" / "python"
+    env.unlink()
+    env.symlink_to((tools.pythons / LINE).resolve() / "bin" / "python3.14")   # an env tied to one patch release: a newer one would not reach it
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and "uv 99.0.0: kept" in out and "does not run the folder of the Python 3.14 line" in out
+    now = tools.now()
+    assert (now["python"], now["uv"], now["bench"]) == (Tools.OLD["python"], "99.0.0", want["bench"]) and now["certifi"] != Tools.OLD["certifi"]
+    (lab.root / ".local" / "bin" / "bench").unlink()                          # a bench that pipx did not install
+    lab.later(24)
+    out = lab.upgrade(lab.C)
+    assert verdict(out) == "UPGRADE-OK" and "pipx did not install them" in out and tools.now() == now
+
+
+def test_the_upgrade_and_a_new_install_name_the_same_releases():
+    script = (SCRIPTS / "bench-upgrade.sh").read_text()
+    want = named()
+    assert f"\nPYTHON_RELEASE={want['python']}\n" in script and f"\nUV_RELEASE={want['uv']}\n" in script
+    assert f'\nBENCH_PACKAGES="frappe-bench=={want["bench"]} ' in script

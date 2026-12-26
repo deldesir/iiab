@@ -6,6 +6,11 @@ erpnext_enabled: False
 erpnext_db_root_password: "" # Should ideally be {{ mysql_root_password }}
 erpnext_admin_password: ""   # no default: set it in /etc/iiab/local_vars.yml; the role refuses to run while it is empty
 erpnext_version: "develop"
+# What a new bench starts with. An installed bench moves to later ones with its next upgrade:
+# scripts/bench-upgrade.sh names the same three, and a test keeps the two alike.
+erpnext_python_version: "3.14.11"
+erpnext_uv_version: "0.14.0"
+erpnext_bench_version: "5.32.0"
 wkhtmltox_version: "0.12.6.1-3"    # upstream wkhtmltox release used where the OS has no wkhtmltopdf package
 erpnext_site_name: "site.local"
 erpnext_user_name: "frappe"

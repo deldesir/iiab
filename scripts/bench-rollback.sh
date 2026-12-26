@@ -7,6 +7,10 @@
 # from that backup. Everything the upgrade's migrate wrote goes with the database, which is the
 # point: code and data return together. So does everything entered since that backup.
 #
+# The bench command and uv the upgrade replaced go back with them, from the copy held beside the
+# backup. Python does not: a newer patch release of the same line runs the old code, and the plan
+# and the verdict say which one stays. A named release (MANIFEST) leaves all three alone.
+#
 # It is a tool for a person at the keyboard, and it is built to refuse. It decides from what the
 # machine holds now, never from what an earlier run noted: whether the site has a database is
 # whether that database holds tables. It never drops a database without first holding a dump of
@@ -50,6 +54,16 @@ now()  { date +%Y%m%dT%H%M%S; }
 STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
 fail() { echo "ROLLBACK-FAILED: $*"; [ "$STOPPED" = 1 ] && { echo "restarting services after failure"; start_services; }; exit 1; }
+number()  { grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1; }      # the version in what a program says of itself
+bench_version() { val "bench --version" | number; }
+uv_version()    { val "uv --version" | number; }
+python_version() { val "env/bin/python -V" | number; }
+put_tools_back() {   # archive folder: the uv and bench it holds, back in place of the ones there now
+  local from t
+  from=$(mktemp -d "$2/.back.XXXXXX") && tar -xzf "$1" -C "$from" || { [ -z "$from" ] || rm -rf -- "$from"; return 1; }
+  for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
+  rmdir "$from"
+}
 site_conf() { python3 -c "import json,sys; print(json.load(open('$B/sites/$SITE/site_config.json')).get(sys.argv[1], ''))" "$1"; }
 key=""
 decrypt() {   # Frappe encrypts backups with gpg symmetric + the site's key; names carry -enc.
@@ -73,6 +87,7 @@ refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""
+PREV_PYTHON=""; PREV_UV=""; PREV_BENCH=""; TOOLS_HELD=""; TOOLS_IN=""      # a record of before these were kept has none
 dbname=""
 
 if [ -n "$MANIFEST" ]; then
@@ -121,6 +136,16 @@ for a in $APPS; do
     printf '%-9s %s (not in the target; kept)\n' "$a" "${cur:0:10}"
   fi
 done
+if [ -n "$MANIFEST" ]; then
+  PREV_PYTHON=""; TOOLS_HELD=""
+elif [ -n "$TOOLS_HELD" ] && [ -s "$TOOLS_HELD" ] && [ -d "$TOOLS_IN" ]; then
+  echo "uv $(uv_version) -> $PREV_UV and bench $(bench_version) -> $PREV_BENCH, from the copy the upgrade held"
+elif [ -n "$TOOLS_HELD" ]; then
+  echo "uv $(uv_version) and bench $(bench_version) stay: the copy the upgrade held is gone ($TOOLS_HELD)"; TOOLS_HELD=""
+fi
+stays=""; py=$(python_version)
+[ -z "$PREV_PYTHON" ] || [ "$py" = "$PREV_PYTHON" ] || stays="Python stays at $py, it was $PREV_PYTHON before the upgrade"
+[ -z "$stays" ] || echo "$stays"
 have=""
 if [ "$RESTORE" = 1 ]; then
   for f in "$DB_BACKUP" ${FILES_BACKUP:+"$FILES_BACKUP"} ${PRIVATE_BACKUP:+"$PRIVATE_BACKUP"}; do [ -s "$f" ] || refuse "backup file missing: $f"; done
@@ -245,6 +270,12 @@ $dirty"
 done
 
 if [ "$KEEP_RUNNING" != 1 ]; then
+  if [ -n "$TOOLS_HELD" ]; then
+    # not a reason to stop half way: the code and the data matter more, and the newer ones served until now
+    step "uv and bench command back"
+    if put_tools_back "$TOOLS_HELD" "$TOOLS_IN"; then echo "uv $(uv_version), bench $(bench_version)"
+    else stays="${stays:+$stays; }uv and bench could not be put back from $TOOLS_HELD"; echo "they could not be put back: $(uv_version), $(bench_version)"; fi
+  fi
   step "python + node requirements"
   asf "bench setup requirements" || fail "setup requirements"
   step "build assets"
@@ -286,4 +317,4 @@ for i in $(seq 1 40); do
   sleep 10
 done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s (the code and the backup are back; this is the web service to look at, not a rollback to run again)"
-echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}"
+echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}${stays:+. $stays}"

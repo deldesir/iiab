@@ -169,6 +169,23 @@ transient systemd unit (it survives a dropped SSH session), follows the log unti
 `UPGRADE-OK` / `UPGRADE-FAILED`, then runs a check; the rollout stops at the first failure.
 Boxes are upgraded in ascending `canary_rank`.
 
+An upgrade also brings the bench's Python, its uv and the `bench` command to the releases named
+at the top of `bench-upgrade.sh`, with every package `bench` needs in its own environment. The
+release manifest doesn't name them. They're raised there by pull request, after an upgrade and a
+rollback with them on a practice bench, and `roles/erpnext/defaults/main.yml` names the same
+three for a new install. A bench that has a newer one keeps it.
+
+- **Before the stop.** All of it is downloaded into a temporary folder and tried there: the new
+  Python has to load every app the old one loads. Then uv and `bench` are replaced while the
+  site runs on. When a download fails or the new `bench` doesn't work, the run ends there, the
+  old ones are in use and nothing was stopped.
+- **After the stop.** Python goes in from the archive already downloaded. The bench's `env` runs
+  the folder of the release line, a link uv moves to the newer patch release, so `env` isn't
+  rebuilt. If that fails, the link goes back, the services start and no app was touched.
+- **The preflight** does the same downloads and trials, says what would move in its last line,
+  and leaves nothing behind.
+- **A push-mode box** runs its own copy of the script: `fleet deploy-agent` brings it the new one.
+
 ## Lifecycle
 
 ```
@@ -208,7 +225,10 @@ hand; the handover file says both dates.
 
 `rollback` reads what `upgrade` recorded on the box before changing anything (the commit
 each app ran, the backup it took): apps go back to those commits, requirements and assets
-are rebuilt, the database and files are restored from that backup.
+are rebuilt, the database and files are restored from that backup. The uv and `bench` the upgrade
+replaced go back too, from the copy held beside the backup. Python stays at the newer patch
+release, which runs the old code, and the plan and the last line both say so. With `--release`
+all three stay as they are.
 
 The rollback is interactive and refuses when a precondition is not met:
 
