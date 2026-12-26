@@ -28,8 +28,13 @@ exec "$@"
 ''',
     "bench": r'''#!/bin/bash
 # The lab's bench. Its database is the file $LAB/db (no file: no tables); a file $LAB/fail-<step> makes that step fail.
+# It is the bench of the environment it stands in, else the installed one; a file $LAB/<signal>-in-<step> ends the script that called it.
 echo "bench $*" >> "$LAB/calls"
-has=$(sed -n 's/^Version: //p' "$HOME"/.local/share/pipx/venvs/frappe-bench/site/frappe_bench.dist-info/METADATA 2>/dev/null)
+own=$(dirname "$0")/../site/frappe_bench.dist-info; [ -d "$own" ] || own=$HOME/.local/share/pipx/venvs/frappe-bench/site/frappe_bench.dist-info
+has=$(sed -n 's/^Version: //p' "$own/METADATA" 2>/dev/null)
+[ -d "$HOME/.local/share/pipx" ] && [ -z "$has" ] && exit 1     # half an installation does not run
+echo "$has $*" >> "$LAB/ran"
+. "$LAB/end-caller"; end_caller "$1"
 [ -n "$has" ] && [ -e "$LAB/broken-bench-$has" ] && [ "$1" != --version ] && exit 1     # a release that says its version and does nothing else
 [ "$1" = --version ] && { echo "$has"; exit 0; }
 site=site.local; [ "$1" = --site ] && { site=$2; shift 2; }
@@ -45,7 +50,11 @@ case "$1" in
   migrate)
     if [ -e "$LAB/fail-migrate" ]; then echo "half a migration" >> "$LAB/db"; exit 1; fi    # a migrate that fails leaves its mark
     echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$LAB/db";;
-  build) [ -e "$LAB/fail-build" ] && exit 1;;
+  build)     # as frappe's does, it refuses the bundles that a newer release registered, and half a build leaves a piece
+    a=$PWD/sites/assets; by=$(cat "$a/assets.json" 2>/dev/null)
+    [ -z "$by" ] || git -C apps/frappe merge-base --is-ancestor "$by" HEAD || exit 1
+    [ -e "$LAB/fail-build" ] && { echo piece > "$a/frappe/dist/desk.js"; exit 1; }
+    mkdir -p "$a/frappe/dist"; git -C apps/frappe rev-parse HEAD | tee "$a/assets.json" > "$a/frappe/dist/desk.js";;
   mariadb) echo 0;;
 esac
 exit 0
@@ -65,6 +74,7 @@ cat "$LAB/db"
     "tar": r'''#!/bin/bash
 # the real tar, except that an extraction can be made to fail (a full disk)
 case " $* " in *" -xzf "*) [ -e "$LAB/fail-unpack" ] && exit 2;; esac
+case " $* " in *" -czf "*) [ -e "$LAB/cut-archive" ] && { /usr/bin/tar "$@"; truncate -s -9 "$2"; exit 0; };; esac
 case " $* " in *" -xf "*) [ -e "$LAB/fail-extract" ] && exit 2;; esac
 exec /usr/bin/tar "$@"
 ''',
@@ -102,15 +112,26 @@ site=$(dirname "$0")/../site venv=$(basename "$(dirname "$(dirname "$0")")")
 [ "$1 $2" = "-m pip" ] || PYTHONPATH=$site exec /usr/bin/python3 "$@"
 echo "pip $venv ${*:3}" >> "$LAB/calls"
 do=$3 from="" target="" want=(); shift 3
-[ "$do" = check ] && exit 0
+[ "$do" = check ] && { [ -e "$LAB/fail-check" ] && exit 1; exit 0; }
 while [ $# -gt 0 ]; do case "$1" in -w|--find-links) from=$2; shift 2;; --target) target=$2; shift 2;; -*) shift;; *) want+=("$1"); shift;; esac; done
 [ "$do" = wheel ] && { [ -e "$LAB/fail-get-$venv" ] && exit 1; mkdir -p "$from"; for w in "${want[@]}"; do touch "$from/$w"; done; exit 0; }
+case "$target$0" in "$HOME"/.local/*) rm -rf "$site/$(tr 'A-Z-' 'a-z_' <<<"${want[0]%%==*}").dist-info"; . "$LAB/end-caller"; end_caller "swap-$venv";; esac     # the old one is gone before the new one is there
 for w in "${want[@]}"; do
   [ -e "$from/$w" ] || exit 1
   if [ -n "$target" ]; then mkdir -p "$target/bin"; cp "$(command -v uv)" "$target/bin/uv"; echo "Version: ${w#*==}" > "$target/version"; continue; fi
   d=$site/$(tr 'A-Z-' 'a-z_' <<<"${w%%==*}").dist-info; mkdir -p "$d"
   printf 'Metadata-Version: 2.1\nName: %s\nVersion: %s\n' "${w%%==*}" "${w#*==}" > "$d/METADATA"
 done
+'''
+# sourced by the stubs that can end the script which called them, as a power cut (KILL) or systemd (TERM) would
+END_CALLER = r'''end_caller() {
+  local s p=$PPID
+  for s in KILL TERM; do
+    [ -e "$LAB/$s-in-$1" ] || continue
+    while ! tr '\0' ' ' < "/proc/$p/cmdline" | grep -q '^bash [^ ]*/bench-[a-z]*\.sh'; do p=$(awk '{print $4}' "/proc/$p/stat"); done
+    rm "$LAB/$s-in-$1"; kill "-$s" "$p"; exit 1     # and itself: neither leaves the other running
+  done
+}
 '''
 STUBS["pipx"] = '#!/bin/bash\necho "pipx $*" >> "$LAB/calls"; exit 1\n'     # it changes more than it is asked to: the scripts leave it alone
 NOOPS = ("sleep", "chown", "pkill", "mkswap", "swapon", "swapoff")
@@ -122,6 +143,8 @@ class Lab:
         stubs = root / "stubs"
         stubs.mkdir()
         (root / "stage").mkdir()
+        (root / "end-caller").write_text(END_CALLER)
+        (root / "meminfo").write_text("MemAvailable:    8000000 kB\nSwapTotal:             0 kB\n")
         for name, body in {**STUBS, **{n: "#!/bin/bash\nexit 0\n" for n in NOOPS}}.items():
             (stubs / name).write_text(body)
             (stubs / name).chmod(0o755)
@@ -129,7 +152,7 @@ class Lab:
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                     "BENCH": str(self.bench), "BENCH_USER": pwd.getpwuid(os.geteuid()).pw_name,
                     "REC": str(self.rec), "LAST_ENV": str(self.rec), "HOLD": str(self.hold), "LOG": str(root / "log"),
-                    "SWAPFILE": str(root / "swap"), "STAGE_IN": str(root / "stage"), "LOCK": str(root / "lock")}
+                    "SWAPFILE": str(root / "swap"), "MEMINFO": str(root / "meminfo"), "STAGE_IN": str(root / "stage"), "LOCK": str(root / "lock")}
         # the lab is a lab: another bench, and nothing on the PATH ahead of the stubs
         assert self.env["BENCH"] != "/home/frappe/frappe-bench"
         seen = subprocess.run(["bash", "-c", "command -v sudo bench mysql mysqldump systemctl curl pkill uv pipx"], env=self.env, capture_output=True, text=True).stdout.split()
@@ -155,6 +178,10 @@ class Lab:
             for n in ("one", "two"):
                 (self.site / kind / "files" / f"{n}.txt").write_text(f"{kind} {n}\n")
         (self.bench / "sites" / "apps.txt").write_text("frappe\n")
+        self.assets = self.bench / "sites" / "assets"
+        (self.assets / "frappe" / "dist").mkdir(parents=True)
+        for built in (self.assets / "assets.json", self.assets / "frappe" / "dist" / "desk.js"):
+            built.write_text(self.A + "\n")
         (self.site / "site_config.json").write_text('{"db_name": "lab_database_that_does_not_exist"}')
         (self.bench / "env" / "bin").mkdir(parents=True)
         (self.bench / "env" / "bin" / "python").write_text("#!/bin/bash\nexit 0\n")
@@ -1000,7 +1027,7 @@ class Tools:
         (lab.root / "lab-python").write_text('''#!/bin/bash
 v=$1; shift; [ "$v" = broken ] && exit 1
 [ "$1" = -V ] && { echo "Python $v"; exit 0; }
-[[ "$*" == *tried* ]] && { [ -e "$LAB/cannot-load-$v" ] && echo "cannot load frappe ImportError"; echo tried; }
+[[ "$*" == *'addsitedir("env/lib/python3.14/site-packages")'*tried* ]] && { [ -e "$LAB/cannot-load-$v" ] && echo "cannot load frappe ImportError"; echo tried; }
 exit 0
 ''')
         (lab.root / "lab-python").chmod(0o755)
@@ -1025,7 +1052,8 @@ exit 0
         (home / "bin").mkdir(parents=True, exist_ok=True)
         (home / "bin" / "python").write_text(VENV_PYTHON)
         (home / "bin" / "python").chmod(0o755)
-        (home / "bin" / "bench").touch()
+        (home / "bin" / "bench").write_text(STUBS["bench"])
+        (home / "bin" / "bench").chmod(0o755)
         for name, version in packages.items():
             d = home / "site" / f"{name.lower().replace('-', '_')}.dist-info"
             d.mkdir(parents=True, exist_ok=True)
@@ -1049,7 +1077,7 @@ exit 0
 @pytest.fixture
 def tools(lab):
     yield Tools(lab)
-    assert not list((lab.root / "stage").iterdir())                           # no download is left behind, however the run ended
+    assert not list((lab.root / "stage").iterdir()) and not list((lab.root / ".local").rglob(".back*"))     # nothing is left behind, however the runs ended
 
 
 def test_an_upgrade_brings_the_named_python_uv_and_bench(lab, tools):
@@ -1065,6 +1093,8 @@ def test_an_upgrade_brings_the_named_python_uv_and_bench(lab, tools):
     real = calls.index(f"uv python install --install-dir {tools.pythons}")
     assert calls.rindex("wheel") < stop and calls.rindex("pip frappe-bench install") < stop < real < start    # Python alone waits for the stop
     assert lab.head() == lab.B and "pipx " not in calls
+    pip = [line for line in calls.splitlines() if line.startswith("pip ") and not line.endswith(" check")]
+    assert len(pip) == 6 and all("--no-deps" in line for line in pip) and all("--no-index" in line for line in pip if " install " in line)   # exactly what is named, and nothing fetched after the download
     rec = lab.record()
     assert (rec["PREV_PYTHON"], rec["PREV_UV"], rec["PREV_BENCH"]) == (Tools.OLD["python"], Tools.OLD["uv"], Tools.OLD["bench"])
     lab.later(24)
@@ -1096,13 +1126,123 @@ def test_a_download_that_fails_leaves_the_old_one_in_use_and_the_till_up(lab, to
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()
 
 
-def test_a_bench_command_that_does_not_work_is_taken_back_before_anything_stops(lab, tools):
-    (lab.root / f"broken-bench-{named()['bench']}").touch()
+@pytest.mark.parametrize("how", ["does nothing", "lacks a package"])
+def test_a_bench_that_does_not_work_is_found_in_a_copy_by_the_preflight_too(lab, tools, how):
+    lab.fail("check") if how == "lacks a package" else (lab.root / f"broken-bench-{named()['bench']}").touch()
+    for mode in ({"PREFLIGHT_ONLY": "1"}, {}):
+        out = lab.upgrade(lab.B, **mode)
+        assert verdict(out) == f"UPGRADE-FAILED: bench {named()['bench']} was downloaded and does not work here. The one in use stays, and nothing was stopped", out
+        assert tools.now() == Tools.OLD and tools.listed() == {"uv": Tools.OLD["uv"], "bench": Tools.OLD["bench"]}
+        assert lab.head() == lab.A and "systemctl" not in lab.calls()
+    assert not list(lab.hold.rglob("tools.tgz"))                              # nothing changed, so nothing is held
+
+
+def test_a_uv_and_bench_that_cannot_be_held_whole_are_not_changed(lab, tools):
+    (lab.root / "cut-archive").touch()
     out = lab.upgrade(lab.B)
-    assert verdict(out).startswith("UPGRADE-FAILED: the new uv or bench does not work here. The old ones are back"), out
-    assert tools.now() == Tools.OLD and tools.listed() == {"uv": Tools.OLD["uv"], "bench": Tools.OLD["bench"]}
-    assert lab.head() == lab.A and "systemctl" not in lab.calls() and "TOOLS_HELD" not in lab.record()
-    assert not list(tools.venvs.glob(".back*"))
+    assert "could not be held for the rollback" in verdict(out) and tools.now() == Tools.OLD and "systemctl" not in lab.calls()
+    assert "TOOLS_HELD" not in lab.record()
+
+
+def cut_short(lab, tools, signal="KILL", where="swap-frappe-bench"):
+    """An upgrade that ends while the new bench goes in, with the old one gone already."""
+    (lab.root / f"{signal}-in-{where}").touch()
+    out = lab.upgrade(lab.B)
+    for left in (lab.root / "stage").iterdir():                               # what a killed run could not remove
+        os.utime(left, (1, 1))
+    return out
+
+
+def test_an_upgrade_cut_short_while_bench_changes_is_put_right_by_the_next_one(lab, tools):
+    assert verdict(cut_short(lab, tools)) == ""                               # a power cut leaves no verdict
+    assert not (tools.venvs / "frappe-bench" / "site" / "frappe_bench.dist-info").exists() and "systemctl" not in lab.calls()
+    first = lab.record()
+    out = lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
+    assert verdict(out).startswith("PREFLIGHT-OK") and f"the upgrade begun {first['STAMP']} was cut short" in out and lab.record() == first
+    lab.later(24)
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and "the ones it held are back" in out, out
+    rec = lab.record()
+    assert (rec["PREV_UV"], rec["PREV_BENCH"]) == (Tools.OLD["uv"], Tools.OLD["bench"]) and "STARTED_AFTER" not in rec
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and tools.now() == {**Tools.OLD, "python": named()["python"]}
+
+
+@pytest.mark.parametrize("restore", ["1", "0"])
+def test_an_upgrade_cut_short_while_bench_changes_is_undone_by_a_rollback(lab, tools, restore):
+    cut_short(lab, tools)
+    out = lab.rollback(RESTORE=restore, SAME_CODE_OK="1")
+    assert verdict(out).startswith("ROLLBACK-OK"), out
+    assert tools.now() == Tools.OLD and lab.head() == lab.A and lab.db().startswith("opening stock\n")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+
+
+def test_an_upgrade_ended_from_outside_puts_uv_and_bench_back_itself(lab, tools):
+    out = cut_short(lab, tools, "TERM")
+    assert verdict(out).startswith("UPGRADE-FAILED: the run was ended from outside") and verdict(out).endswith("The uv and bench of before are back"), out
+    assert tools.now() == Tools.OLD and "TOOLS_HELD" not in lab.record() and "systemctl" not in lab.calls()
+
+
+def test_a_run_ended_from_outside_does_not_leave_the_services_stopped(lab, tools):
+    (lab.root / "TERM-in-build").touch()
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: the run was ended from outside") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
+    (lab.root / "TERM-in-build").touch()
+    out = lab.rollback()
+    assert verdict(out).startswith("ROLLBACK-FAILED: the run was ended from outside") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
+    assert verdict(lab.rollback(SAME_CODE_OK="1")).startswith("ROLLBACK-OK") and lab.db() == "opening stock\n"
+
+
+def test_a_rollback_builds_from_no_bundles_and_keeps_those_there_until_it_has(lab):
+    def bundles():
+        return {str(p.relative_to(lab.assets)): p.read_text().strip() for p in lab.assets.rglob("*") if p.is_file()}
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    new = bundles()
+    assert set(new.values()) == {lab.B}
+    lab.later(1)
+    lab.fail("build")
+    assert verdict(lab.rollback()) == "ROLLBACK-FAILED: build" and bundles() == new       # a site with the newer bundles, not one with a piece of the older
+    lab.mend("build")
+    (lab.root / "KILL-in-build").touch()
+    lab.rollback(SAME_CODE_OK="1")
+    assert set(bundles()) == {f"{p}.before" if p == "assets.json" else p.replace("dist", "dist.before") for p in new}
+    (lab.assets / "frappe" / "dist").mkdir()                                  # the piece it had built by then
+    (lab.assets / "frappe" / "dist" / "desk.js").write_text("piece\n")
+    lab.fail("build")
+    assert verdict(lab.rollback(SAME_CODE_OK="1")) == "ROLLBACK-FAILED: build" and bundles() == new     # the whole ones, after a power cut too
+    lab.mend("build")
+    out = lab.rollback(SAME_CODE_OK="1")
+    assert verdict(out).startswith("ROLLBACK-OK") and bundles() == dict.fromkeys(new, lab.A), out
+
+
+def test_an_upgrade_and_a_rollback_add_swap_for_the_build_where_memory_is_short(lab):
+    for name, body in (("fallocate", 'touch "$3"'), ("swapon", ""), ("swapoff", "")):
+        (lab.root / "stubs" / name).write_text(f'#!/bin/bash\necho "{name}" >> "$LAB/calls"\n{body}\n')
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "swapon" not in lab.calls()      # enough memory: none
+    (lab.root / "meminfo").write_text("MemAvailable:    2000000 kB\nSwapTotal:             0 kB\n")
+    lab.later(1)
+    for run in (lab.rollback, lambda: lab.upgrade(lab.B)):
+        done = len(lab.calls())
+        assert verdict(run()).split()[0] in ("ROLLBACK-OK", "UPGRADE-OK")
+        calls = lab.calls()[done:]
+        assert calls.index("swapon") < calls.index("bench build") < calls.index("swapoff") and not (lab.root / "swap").exists()
+        lab.later(1)
+    (lab.root / "swap").touch()                                               # another run's swap
+    lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
+    assert (lab.root / "swap").exists()
+
+
+def test_a_uv_that_does_not_run_is_replaced(lab, tools):
+    (tools.venvs / "uv" / "site" / "uv.dist-info" / "METADATA").unlink()
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and f"uv (it does not run) -> {named()['uv']}" in out and tools.now()["uv"] == named()["uv"]
+
+
+def test_a_bench_that_does_not_run_stops_the_upgrade_with_the_reason(lab, tools):
+    (tools.venvs / "frappe-bench" / "site" / "frappe_bench.dist-info" / "METADATA").unlink()
+    for mode in ({"PREFLIGHT_ONLY": "1"}, {}):
+        assert verdict(lab.upgrade(lab.B, **mode)).startswith("UPGRADE-FAILED: the bench command does not run") and "systemctl" not in lab.calls()
 
 
 def test_a_python_that_cannot_load_an_app_is_not_put_in(lab, tools):
@@ -1121,10 +1261,14 @@ def test_a_python_that_cannot_be_put_in_place_gives_way_to_the_old_one_and_the_s
     assert verdict(out).startswith("UPGRADE-FAILED: Python") and "as before, and no app was touched" in verdict(out), out
     assert out.splitlines()[-1] == "restarting services after failure" and lab.calls().splitlines()[-1].startswith("systemctl start")
     assert tools.now()["python"] == Tools.OLD["python"] and lab.head() == lab.A and "schema of" not in lab.db()
+    assert tools.now() == Tools.OLD and "The uv and bench of before are back" in verdict(out)       # the three go together
+    assert not list(lab.hold.rglob("tools.tgz"))
     lab.mend("put-python")
     lab.later(24)
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and tools.now()["python"] == named()["python"]
-    assert "STARTED_AFTER" not in lab.record()                                # the night before had touched no app and no data
+    assert "STARTED_AFTER" not in lab.record() and lab.record()["PREV_BENCH"] == Tools.OLD["bench"]  # the night before had touched no app and no data
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and tools.now()["bench"] == Tools.OLD["bench"]
 
 
 def test_a_rollback_puts_uv_and_bench_back_and_says_python_stays(lab, tools):
@@ -1140,8 +1284,8 @@ def test_a_rollback_puts_uv_and_bench_back_and_says_python_stays(lab, tools):
     assert verdict(out) == f"ROLLBACK-OK (the upgrade to release lab is undone). {stays}", out
     assert tools.now() == {**Tools.OLD, "python": want["python"]} and tools.listed() == {"uv": Tools.OLD["uv"], "bench": Tools.OLD["bench"]}
     assert lab.head() == lab.A and lab.db() == "opening stock\n"
-    calls = lab.calls()
-    assert calls.rindex("bench setup requirements") > calls.rindex("bench --version", 0, calls.rindex("bench setup requirements"))   # the old bench rebuilds the old release
+    ran = [line for line in (lab.root / "ran").read_text().splitlines() if line.endswith((" setup requirements", " build"))]
+    assert ran == [f"{v} {what}" for v in (want["bench"], Tools.OLD["bench"]) for what in ("setup requirements", "build")]      # the old bench rebuilds the old release
     lab.later(24)
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and {k: tools.now()[k] for k in want} == want      # and the way forward is open again
 
@@ -1160,6 +1304,14 @@ def test_a_rollback_goes_on_when_the_held_uv_and_bench_cannot_come_back(lab, too
     assert "TOOLS_HELD" not in lab.record()                                   # nothing moved, so there is nothing to put back
     out = lab.rollback()
     assert verdict(out) == "ROLLBACK-OK (the upgrade to release lab is undone)" and tools.now() == new
+
+
+def test_a_rollback_says_so_when_the_held_uv_and_bench_are_gone(lab, tools):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    next(lab.hold.rglob("tools.tgz")).unlink()
+    lab.later(1)
+    out = lab.rollback()
+    assert verdict(out).startswith("ROLLBACK-OK") and f"uv stays at {named()['uv']} and bench at {named()['bench']}: the copy the upgrade held is gone" in verdict(out)
 
 
 def test_a_named_release_leaves_python_uv_and_bench_alone(lab, tools):

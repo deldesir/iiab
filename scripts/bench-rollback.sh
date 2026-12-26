@@ -53,13 +53,48 @@ step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 now()  { date +%Y%m%dT%H%M%S; }
 STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
-fail() { echo "ROLLBACK-FAILED: $*"; [ "$STOPPED" = 1 ] && { echo "restarting services after failure"; start_services; }; exit 1; }
+# A release refuses to build over the bundles of a newer one (a page's name is taken, under a folder
+# it doesn't know), so the build starts from none. Those there now stay aside until it has ended.
+ASIDE=0
+bundles_aside() {
+  local p
+  ASIDE=1
+  for p in "$B"/sites/assets/*/dist "$B"/sites/assets/assets.json "$B"/sites/assets/assets-rtl.json; do
+    [ -e "$p" ] || continue
+    if [ -e "$p.before" ]; then rm -rf -- "$p"; else mv "$p" "$p.before" || return 1; fi     # a rollback cut short left the whole ones aside, and a piece here
+  done
+}
+bundles_back() {
+  local p
+  ASIDE=0
+  for p in "$B"/sites/assets/*/dist.before "$B"/sites/assets/*.json.before; do
+    [ -e "$p" ] && rm -rf -- "${p%.before}" && mv "$p" "${p%.before}"
+  done
+}
+fail() { echo "ROLLBACK-FAILED: $*"; [ "$ASIDE" = 0 ] || bundles_back; [ "$STOPPED" = 1 ] && { STOPPED=0; echo "restarting services after failure"; start_services; }; exit 1; }
+# The asset build can peak at several GB. On a box with little free memory and no swap,
+# add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
+SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}; MEMINFO=${MEMINFO:-/proc/meminfo}   # tests only: other files
+SWAP_ADDED=0
+add_swap() {
+  local avail swap
+  avail=$(awk '/MemAvailable/{print int($2/1024)}' "$MEMINFO"); swap=$(awk '/SwapTotal/{print int($2/1024)}' "$MEMINFO")
+  [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ] || return 0
+  echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"; SWAP_ADDED=1
+  fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
+}
+drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
+trap drop_swap EXIT
+# systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
+# run that is ended from outside fails like any other, and does not leave the services stopped.
+trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
 number()  { grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1; }      # the version in what a program says of itself
 bench_version() { val "bench --version" | number; }
 uv_version()    { val "uv --version" | number; }
 python_version() { val "env/bin/python -V" | number; }
 put_tools_back() {   # archive folder: the uv and bench it holds, back in place of the ones there now
   local from t
+  rm -rf -- "$2"/.back.??????
   from=$(mktemp -d "$2/.back.XXXXXX") && tar -xzf "$1" -C "$from" || { [ -z "$from" ] || rm -rf -- "$from"; return 1; }
   for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
   rmdir "$from"
@@ -138,13 +173,14 @@ for a in $APPS; do
 done
 if [ -n "$MANIFEST" ]; then
   PREV_PYTHON=""; TOOLS_HELD=""
-elif [ -n "$TOOLS_HELD" ] && [ -s "$TOOLS_HELD" ] && [ -d "$TOOLS_IN" ]; then
-  echo "uv $(uv_version) -> $PREV_UV and bench $(bench_version) -> $PREV_BENCH, from the copy the upgrade held"
-elif [ -n "$TOOLS_HELD" ]; then
-  echo "uv $(uv_version) and bench $(bench_version) stay: the copy the upgrade held is gone ($TOOLS_HELD)"; TOOLS_HELD=""
 fi
-stays=""; py=$(python_version)
+uv=$(uv_version); bench=$(bench_version); py=$(python_version); stays=""
 [ -z "$PREV_PYTHON" ] || [ "$py" = "$PREV_PYTHON" ] || stays="Python stays at $py, it was $PREV_PYTHON before the upgrade"
+if [ -n "$TOOLS_HELD" ] && [ -s "$TOOLS_HELD" ] && [ -d "$TOOLS_IN" ]; then
+  echo "uv ${uv:-(it does not run)} -> ${PREV_UV:-?} and bench ${bench:-(it does not run)} -> ${PREV_BENCH:-?}, from the copy the upgrade held"
+elif [ -n "$TOOLS_HELD" ]; then
+  stays="${stays:+$stays; }uv stays at ${uv:-?} and bench at ${bench:-?}: the copy the upgrade held is gone ($TOOLS_HELD)"; TOOLS_HELD=""
+fi
 [ -z "$stays" ] || echo "$stays"
 have=""
 if [ "$RESTORE" = 1 ]; then
@@ -201,6 +237,14 @@ fi
 # One run at a time on a bench: an upgrade and a rollback together leave one's code over the other's database.
 exec 9>"$LOCK" || refuse "the lock $LOCK cannot be opened"
 flock -n 9 || refuse "another upgrade or rollback is running on this bench"
+
+# An upgrade cut short while it changed uv and bench can leave a bench that does not run, and the
+# safety backup below needs one: then the ones it held go back first, while the site runs on.
+if [ -n "$TOOLS_HELD" ] && [ -z "$bench" ]; then
+  step "uv and bench command back (the site runs on)"
+  put_tools_back "$TOOLS_HELD" "$TOOLS_IN" && [ -n "$(bench_version)" ] || fail "the bench command does not run, and the one the upgrade held could not be put back from $TOOLS_HELD. The code and the data are as they were, and nothing was stopped"
+  echo "uv $(uv_version), bench $(bench_version)"; TOOLS_HELD=""
+fi
 
 if [ "$KEEP_RUNNING" != 1 ]; then
   step "stop web + workers (redis stays up)"
@@ -279,7 +323,11 @@ if [ "$KEEP_RUNNING" != 1 ]; then
   step "python + node requirements"
   asf "bench setup requirements" || fail "setup requirements"
   step "build assets"
+  add_swap
+  bundles_aside || fail "the bundles there now could not be put aside"
   asf "bench build" || fail "build"
+  ASIDE=0; rm -rf -- "$B"/sites/assets/*/dist.before "$B"/sites/assets/*.json.before
+  drop_swap
 fi
 
 if [ "$RESTORE" = 1 ]; then

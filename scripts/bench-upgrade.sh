@@ -78,7 +78,33 @@ val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
 step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 STOPPED=0
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
-fail() { echo "UPGRADE-FAILED: $*"; [ "$STOPPED" = 1 ] && { echo "restarting services after failure"; start_services; }; exit 1; }
+STAGE=""; SWAPPED=0     # the downloads' folder; 1 while uv and bench are the new ones and no app has moved yet
+fail() {
+  local why="$*"
+  if [ "$SWAPPED" = 1 ]; then     # a run that did not reach the apps leaves the box as it found it
+    if tools_back "$REC"; then why="$why. The uv and bench of before are back"
+    else why="$why. The uv and bench of before could not be put back: they are held in $hold/tools.tgz and the next upgrade tries again, but a worker that restarts needs bench"; fi
+  fi
+  echo "UPGRADE-FAILED: $why"
+  [ "$STOPPED" = 1 ] && { STOPPED=0; echo "restarting services after failure"; start_services; }
+  exit 1
+}
+# The asset build can peak at several GB. On a box with little free memory and no swap,
+# add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
+SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}; MEMINFO=${MEMINFO:-/proc/meminfo}   # tests only: other files
+SWAP_ADDED=0
+add_swap() {
+  local avail swap
+  avail=$(awk '/MemAvailable/{print int($2/1024)}' "$MEMINFO"); swap=$(awk '/SwapTotal/{print int($2/1024)}' "$MEMINFO")
+  [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ] || return 0
+  echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"; SWAP_ADDED=1
+  fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
+}
+drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
+trap 'drop_swap; [ -z "$STAGE" ] || rm -rf -- "$STAGE"' EXIT
+# systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
+# run that is ended from outside fails like any other, and does not leave the services stopped.
+trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
 
 step "pre-state ($(hostname -f 2>/dev/null || hostname))"
 for a in $APPS; do printf '%-9s %s\n' "$a" "$(val "git -C apps/$a log -1 --format='%h %cd' --date=short")"; done
@@ -95,50 +121,6 @@ if [ -n "$foreign" ]; then
 fi
 echo "ownership: env/ and apps/ belong to the bench user"
 
-# What Python, uv and the bench command are now, and which of them move. The bench's env runs the
-# folder of a Python release line (cpython-3.14-linux-x86_64-gnu), a link to the newest patch
-# release there, so a newer one reaches it without a rebuild. uv and bench are pipx's.
-older() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
-number()  { grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1; }      # the version in what a program says of itself
-bench_version()  { val "bench --version" | number; }
-uv_version()     { val "uv --version" | number; }
-python_version() { val "env/bin/python -V" | number; }
-step "python, uv and the bench command"
-PREV_PYTHON=$(python_version); PREV_UV=$(uv_version); PREV_BENCH=$(bench_version)
-MOVES=""; NEW_PYTHON=0; NEW_UV=0; NEW_BENCH=""
-PY_LINE=$(readlink "$B/env/bin/python" 2>/dev/null); PY_LINE=${PY_LINE%/bin/*}
-if ! [[ "$(basename "$PY_LINE")" =~ ^cpython-${PYTHON_RELEASE%.*}-linux- ]] || [ ! -L "$PY_LINE" ]; then
-  echo "Python ${PREV_PYTHON:-?}: kept, as env/ does not run the folder of the Python ${PYTHON_RELEASE%.*} line"
-elif older "$PREV_PYTHON" "$PYTHON_RELEASE"; then
-  NEW_PYTHON=1; MOVES="Python $PREV_PYTHON -> $PYTHON_RELEASE"; echo "$MOVES"
-else
-  echo "Python $PREV_PYTHON: kept"
-fi
-VENVS=$(readlink -f "$(val 'echo "$HOME"')/.local/bin/bench" 2>/dev/null)
-case "$VENVS" in */venvs/frappe-bench/bin/bench) VENVS=${VENVS%/frappe-bench/bin/bench};; *) VENVS="";; esac
-if [ -z "$VENVS" ] || [ ! -d "$VENVS/uv" ]; then
-  echo "uv ${PREV_UV:-?} and bench ${PREV_BENCH:-?}: kept, as pipx did not install them"
-else
-  if older "$PREV_UV" "$UV_RELEASE"; then NEW_UV=1; MOVES="${MOVES:+$MOVES, }uv $PREV_UV -> $UV_RELEASE"; echo "uv $PREV_UV -> $UV_RELEASE"
-  else echo "uv $PREV_UV: kept"; fi
-  # shellcheck disable=SC2086  # the list is words
-  has=$(asf "$VENVS/frappe-bench/bin/python -c 'import sys
-from importlib.metadata import PackageNotFoundError, version
-for p in sys.argv[1:]:
-    try: print(p, version(p.split(\"==\")[0]))
-    except PackageNotFoundError: print(p, \"none\")'" $BENCH_PACKAGES)
-  while read -r p v; do
-    [[ "$p" == *==* ]] || continue
-    [ "$v" = none ] || older "$v" "${p#*==}" || continue
-    NEW_BENCH="$NEW_BENCH $p"; echo "bench: ${p%%==*} $v -> ${p#*==}"
-  done <<<"$has"
-  case "$NEW_BENCH" in
-    "") echo "bench $PREV_BENCH: kept";;
-    *" frappe-bench=="*) MOVES="${MOVES:+$MOVES, }bench $PREV_BENCH -> $BENCH_RELEASE";;
-    *) MOVES="${MOVES:+$MOVES, }packages of bench $PREV_BENCH";;
-  esac
-fi
-
 # A site whose database holds no tables has nothing to upgrade: a backup of it would be a
 # backup of nothing, and a migrate would build an empty site. (This is what a rollback leaves
 # when it dropped the database and stopped before putting it back.) Read from the database
@@ -153,6 +135,80 @@ fi
 # again, holds what is in the database before it replaces anything.
 if [ -r "$REC" ] && grep -q '^ROLLBACK_STARTED=' "$REC" && ! grep -q '^ROLLED_BACK=' "$REC"; then
   fail "a rollback with a restore began here ($(sed -n 's/^ROLLBACK_STARTED=//p' "$REC" | tail -n 1)) and did not end. Run that rollback again first. Nothing was touched"
+fi
+
+# What Python, uv and the bench command are now, and which of them move. The bench's env runs the
+# folder of a Python release line (cpython-3.14-linux-x86_64-gnu), a link to the newest patch
+# release there, so a newer one reaches it without a rebuild. uv and bench are pipx's.
+older() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+number()  { grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1; }      # the version in what a program says of itself
+bench_version()  { val "bench --version" | number; }
+uv_version()     { val "uv --version" | number; }
+python_version() { val "env/bin/python -V" | number; }
+# uv and bench change while the site runs on: the web service uses neither, and a worker reads
+# bench once, when it starts. The ones they replace are held beside the backup, whole, for the
+# rollback and for the case where this run does not reach the apps. The record names them before
+# they change, so that a run cut short there (a power cut) is put right by the next one.
+put_tools_back() {   # archive folder: the uv and bench it holds, back in place of the ones there now
+  local from t
+  rm -rf -- "$2"/.back.??????
+  from=$(mktemp -d "$2/.back.XXXXXX") && tar -xzf "$1" -C "$from" || { [ -z "$from" ] || rm -rf -- "$from"; return 1; }
+  for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
+  rmdir "$from"
+}
+tools_back() {   # record: the uv and bench its run held go back, and the record forgets them
+  local held in
+  held=$(sed -n 's/^TOOLS_HELD=//p' "$1" | tail -n 1); in=$(sed -n 's/^TOOLS_IN=//p' "$1" | tail -n 1)
+  SWAPPED=0
+  put_tools_back "$held" "$in" && [ -n "$(bench_version)" ] && sed -i --follow-symlinks '/^TOOLS_/d' "$1" && rm -f -- "$held"
+}
+step "python, uv and the bench command"
+CUT=""     # the last run, when it changed uv and bench and ended before it moved an app
+if [ -r "$REC" ] && grep -q '^TOOLS_HELD=' "$REC" && grep -q '^DONE=0$' "$REC" && ! grep -q '^CHANGED=1$' "$REC"; then
+  CUT=$(sed -n 's/^STAMP=//p' "$REC" | tail -n 1)
+  if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then echo "the upgrade begun $CUT was cut short while it changed uv and bench: an upgrade first puts back the ones it held"
+  else
+    tools_back "$REC" || fail "the upgrade begun $CUT was cut short while it changed uv and bench, and the ones it held could not be put back: $(sed -n 's/^TOOLS_HELD=//p' "$REC" | tail -n 1). Nothing was stopped, but a worker that restarts needs bench"
+    echo "the upgrade begun $CUT was cut short while it changed uv and bench: the ones it held are back"
+  fi
+fi
+PREV_PYTHON=$(python_version); PREV_UV=$(uv_version); PREV_BENCH=$(bench_version)
+MOVES=""; NEW_PYTHON=0; NEW_UV=0; NEW_BENCH=""
+PY_LINE=$(readlink "$B/env/bin/python" 2>/dev/null); PY_LINE=${PY_LINE%/bin/*}
+if ! [[ "$(basename "$PY_LINE")" =~ ^cpython-${PYTHON_RELEASE%.*}-linux- ]] || [ ! -L "$PY_LINE" ]; then
+  echo "Python ${PREV_PYTHON:-?}: kept, as env/ does not run the folder of the Python ${PYTHON_RELEASE%.*} line"
+elif [ -z "$PREV_PYTHON" ]; then
+  fail "env/bin/python does not run. Nothing was stopped"
+elif older "$PREV_PYTHON" "$PYTHON_RELEASE"; then
+  NEW_PYTHON=1; MOVES="Python $PREV_PYTHON -> $PYTHON_RELEASE"; echo "$MOVES"
+else
+  echo "Python $PREV_PYTHON: kept"
+fi
+VENVS=$(readlink -f "$(val 'echo "$HOME"')/.local/bin/bench" 2>/dev/null)
+case "$VENVS" in */venvs/frappe-bench/bin/bench) VENVS=${VENVS%/frappe-bench/bin/bench};; *) VENVS="";; esac
+if [ -z "$VENVS" ] || [ ! -d "$VENVS/uv" ]; then
+  echo "uv ${PREV_UV:-?} and bench ${PREV_BENCH:-?}: kept, as pipx did not install them"
+else
+  [ -n "$PREV_BENCH" ] || [ -n "$CUT" ] || fail "the bench command does not run, so nothing here can be backed up. Nothing was stopped"
+  if [ -z "$PREV_UV" ] || older "$PREV_UV" "$UV_RELEASE"; then
+    NEW_UV=1; m="uv ${PREV_UV:-(it does not run)} -> $UV_RELEASE"; MOVES="${MOVES:+$MOVES, }$m"; echo "$m"
+  else echo "uv $PREV_UV: kept"; fi
+  # shellcheck disable=SC2086  # the list is words
+  has=$(asf "$VENVS/frappe-bench/bin/python -c 'import sys
+from importlib.metadata import PackageNotFoundError, version
+for p in sys.argv[1:]:
+    try: print(p, version(p.split(\"==\")[0]))
+    except PackageNotFoundError: print(p, \"none\")'" $BENCH_PACKAGES)
+  while read -r p v; do
+    [[ "$p" == *==* ]] || continue
+    [ "$v" = none ] || older "$v" "${p#*==}" || continue
+    NEW_BENCH="$NEW_BENCH $p"; echo "bench: ${p%%==*} $v -> ${p#*==}"
+  done <<<"$has"
+  case "$NEW_BENCH" in
+    "") echo "bench $PREV_BENCH: kept";;
+    *" frappe-bench=="*) MOVES="${MOVES:+$MOVES, }bench ${PREV_BENCH:-(it does not run)} -> $BENCH_RELEASE";;
+    *) MOVES="${MOVES:+$MOVES, }packages of bench $PREV_BENCH";;
+  esac
 fi
 
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
@@ -223,7 +279,8 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   } > "$rec" && chmod 600 "$rec" && ln -sfn "$rec" "$REC" || fail "could not write the record $rec"
   # History is kept until an upgrade ends well: every set older than the newest earlier run
   # that reached UPGRADE-OK goes, and nothing else. While upgrades keep failing nothing is
-  # pruned (a set is a few megabytes), so the last state known to work stays on disk.
+  # pruned (a set is a few megabytes, and some fifty more when it holds a uv and a bench), so
+  # the last state known to work stays on disk.
   sets=("$HOLD"/*/); newest_ok=""
   for ((i = ${#sets[@]} - 1; i >= 0; i--)); do
     d=${sets[i]%/}; [ "$d" = "$hold" ] && continue
@@ -333,15 +390,16 @@ $dirty"
 done
 
 # Python, uv and bench are downloaded whole into a folder of their own, and tried there, while the
-# site runs on the old ones. A download that fails, or a Python that cannot load an app the old one
-# loads, stops the run here with nothing touched. What follows needs no network.
+# site runs on the old ones. A download that fails, a bench that does not reach the site, or a
+# Python that cannot load an app the old one loads, stops the run here with nothing touched.
+# Putting these three in place needs no network after this.
 STAGE_IN=${STAGE_IN:-/var/tmp}   # tests only: another folder
-STAGE=""
-trap '[ -z "$STAGE" ] || rm -rf -- "$STAGE"' EXIT
 PIPQ="-q --disable-pip-version-check --no-deps"   # each environment's own pip: 'pipx runpip' may first upgrade the pip that all of them share
 UV=uv
 if [ -n "$MOVES" ]; then
   step "download $MOVES"
+  # what a run cut short left there
+  [ "${PREFLIGHT_ONLY:-0}" = 1 ] || find "$STAGE_IN" -maxdepth 1 -type d -name 'bench-tools.??????' -user "$U" -mmin +1440 -exec rm -rf -- {} +
   STAGE=$(val "mktemp -d $STAGE_IN/bench-tools.XXXXXX")
   [[ "$STAGE" == "$STAGE_IN"/bench-tools.?????? ]] || { STAGE=""; fail "no temporary folder under $STAGE_IN for the downloads"; }
   kept="The one in use stays, and nothing was stopped"
@@ -353,6 +411,10 @@ if [ -n "$MOVES" ]; then
   fi
   if [ -n "$NEW_BENCH" ]; then
     asf "$VENVS/frappe-bench/bin/python -m pip wheel $PIPQ --no-cache-dir -w $STAGE/wheels $NEW_BENCH" || fail "the bench command's packages could not be downloaded. $kept"
+    # the new bench, in a copy of the environment of the old one, down to the site
+    try=$STAGE/try/frappe-bench
+    asf "mkdir $STAGE/try && cp -a $VENVS/frappe-bench $try && $try/bin/python -m pip install $PIPQ --no-index --find-links $STAGE/wheels $NEW_BENCH \
+      && $try/bin/python -m pip check && $try/bin/bench --site $SITE list-apps >/dev/null" || fail "bench $BENCH_RELEASE was downloaded and does not work here. $kept"
   fi
   if [ "$NEW_PYTHON" = 1 ]; then
     asf "UV_CACHE_DIR=$STAGE/uv-cache UV_PYTHON_INSTALL_BIN=0 UV_PYTHON_CACHE_DIR=$STAGE/python-cache $UV python install --install-dir $STAGE/python $PYTHON_RELEASE" \
@@ -364,12 +426,14 @@ for a in sys.argv[1:]:
     try: __import__(a)
     except BaseException as e: print(\"cannot load\", a, type(e).__name__)
 print(\"tried\")' $APPS frappe.app gunicorn.app.wsgiapp" 2>/dev/null | grep -E '^(cannot load|tried)' | sort; }
-    new=$(unloaded "$STAGE/python/$(basename "$PY_LINE")/bin/python${PYTHON_RELEASE%.*}")
+    old=$(unloaded env/bin/python); new=$(unloaded "$STAGE/python/$(basename "$PY_LINE")/bin/python${PYTHON_RELEASE%.*}")
+    [[ "$old" == *tried* ]] || fail "the Python in use, $PREV_PYTHON, could not be asked what it loads. $kept"
     [[ "$new" == *tried* ]] || fail "Python $PYTHON_RELEASE does not run here. $kept"
-    worse=$(comm -13 <(unloaded env/bin/python) <(echo "$new"))
+    worse=$(comm -13 <(echo "$old") <(echo "$new"))
     [ -z "$worse" ] || fail "Python $PYTHON_RELEASE cannot load what the one in use does. $kept:
 $worse"
   fi
+  rm -rf -- "$STAGE/try" "$STAGE/python"     # tried: the room they take is for the real ones
   echo "downloaded and tried"
 fi
 
@@ -378,15 +442,6 @@ if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
   exit 0
 fi
 
-# uv and bench change while the site runs on: the web service uses neither, and a worker reads
-# bench once, when it starts. The ones they replace are held beside the backup, whole, for the
-# rollback and for the case where the new ones do not work.
-put_tools_back() {   # archive folder: the uv and bench it holds, back in place of the ones there now
-  local from t
-  from=$(mktemp -d "$2/.back.XXXXXX") && tar -xzf "$1" -C "$from" || { [ -z "$from" ] || rm -rf -- "$from"; return 1; }
-  for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
-  rmdir "$from"
-}
 new_tools() {
   local p set_version
   # pipx keeps the version it installed in a file of its own, which 'pipx list' reads
@@ -406,14 +461,10 @@ d = json.load(open(sys.argv[1])); d["main_package"]["package_version"] = sys.arg
 if [ "$NEW_UV" = 1 ] || [ -n "$NEW_BENCH" ]; then
   step "new uv and bench command (the site runs on)"
   tar -czf "$hold/tools.tgz" -C "$VENVS" uv frappe-bench && gzip -t "$hold/tools.tgz" || fail "the uv and bench in use could not be held for the rollback. They stay, and nothing was stopped"
-  if new_tools; then
-    { echo "TOOLS_HELD=$hold/tools.tgz"; echo "TOOLS_IN=$VENVS"; } >> "$REC"
-    echo "uv $(uv_version), bench $(bench_version)"
-  else
-    put_tools_back "$hold/tools.tgz" "$VENVS" && [ "$(bench_version)" = "$PREV_BENCH" ] \
-      || fail "the new uv or bench does not work, and the old ones could not be put back in $VENVS: they are in $hold/tools.tgz. Nothing was stopped, but a worker that restarts needs bench"
-    fail "the new uv or bench does not work here. The old ones are back, and nothing was stopped"
-  fi
+  { echo "TOOLS_HELD=$hold/tools.tgz"; echo "TOOLS_IN=$VENVS"; } >> "$REC" || fail "cannot write to $REC. The uv and bench in use stay, and nothing was stopped"
+  SWAPPED=1
+  new_tools || fail "the new uv or bench does not work here. Nothing was stopped"
+  echo "uv $(uv_version), bench $(bench_version)"
 fi
 
 step "stop web + workers (redis stays up)"
@@ -434,6 +485,7 @@ if [ "$NEW_PYTHON" = 1 ]; then
 fi
 
 [ ! -f "$REC" ] || echo "CHANGED=1" >> "$REC"     # from here this run changes the apps and the data; one that failed before this line left them as they were
+SWAPPED=0
 step "fast-forward apps"
 for a in $APPS; do
   if [ "${MOVE[$a]:-}" = switch ]; then
@@ -455,18 +507,9 @@ for a in $APPS; do
   asf "uv pip install --quiet -e apps/$a --python env/bin/python" || fail "re-install $a"
 done
 
-# The asset build can peak at several GB. On a box with little free memory and no swap,
-# add temporary swap for the build (as the erpnext role does) rather than risk the OOM killer.
-SWAPFILE=${SWAPFILE:-/var/tmp/.bench_upgrade_swap}
-avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); swap=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
-if [ "$avail" -lt 5000 ] && [ "$swap" -lt 1024 ]; then
-  echo "only ${avail} MB available and ${swap} MB swap: adding 4G of temporary swap for the build"
-  fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
-fi
-drop_swap() { [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
-
 step "build assets"
-asf "bench build" || { drop_swap; fail "build"; }
+add_swap
+asf "bench build" || fail "build"
 drop_swap
 
 # A patch can leave a second DB connection open inside the migrate process; its own
@@ -487,7 +530,7 @@ migrate_once() {
         break
       fi
     done
-  ) &
+  ) 9>&- &     # without the lock: its last sleep outlives it, and a rollback must not wait for that
   local wd=$!
   wait "$mp"; local rc=$?
   kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
