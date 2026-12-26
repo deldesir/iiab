@@ -67,34 +67,12 @@
     state: absent
 
 
-# 2026-12-26: Earlier installs copied the OS's systemd-udevd.service to
-# /etc/systemd/system, with 'MountFlags=shared' added.  usbmount@.service mounts
-# USB sticks without that.  The copy stays behind when the OS upgrades systemd:
-# udev 263 (Ubuntu 27.04) does not start from an older copy, and dracut puts the
-# copy in the boot image, so no disk is found at boot.
-# iiab-update does the same, for those who don't run this role again.
-- name: Does /etc/systemd/system/systemd-udevd.service come from an earlier IIAB install?
-  command: grep -q '^MountFlags=shared' /etc/systemd/system/systemd-udevd.service
-  register: udevd_copy
-  changed_when: False
-  failed_when: False
-
-- name: Use the OS's own systemd-udevd.service again
-  when: udevd_copy.rc == 0
-  block:
-    - name: Remove /etc/systemd/system/systemd-udevd.service
-      file:
-        path: /etc/systemd/system/systemd-udevd.service
-        state: absent
-
-    - name: Restart systemd-udevd (with daemon-reload)
-      systemd:
-        name: systemd-udevd
-        state: restarted
-        daemon_reload: yes
-
-    - name: Write the boot images again without it, if dracut makes them
-      shell: if command -v dracut; then update-initramfs -u -k all; fi
+# 2026-12-26: Earlier installs put a copy of the OS's systemd-udevd.service in
+# /etc/systemd/system.  The top of scripts/os-udev-unit says why it's removed.
+- name: Run {{ iiab_dir }}/scripts/os-udev-unit, to use the OS's own systemd-udevd.service
+  command: "{{ iiab_dir }}/scripts/os-udev-unit"    # /opt/iiab/iiab
+  register: os_udev_unit
+  changed_when: os_udev_unit.stdout | length > 0
 
 
 - name: Add 'usb_lib' variable values to {{ iiab_ini_file }}
