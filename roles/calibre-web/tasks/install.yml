@@ -79,7 +79,7 @@
         path: /etc/apparmor.d/local/gs
         marker: "# {mark} IIAB CALIBRE-WEB"
         block: |
-          owner "{{ '/library/downloads/calibre-web' | realpath }}/**" rw,
+          "{{ '/library/downloads/calibre-web' | realpath }}/**" rw,
         create: yes
 
     - name: Is AppArmor enabled? (aa-enabled)
@@ -90,6 +90,7 @@
 
     - name: Reload AppArmor profile /etc/apparmor.d/gs, if AppArmor is enabled
       command: apparmor_parser -r /etc/apparmor.d/gs
+      ignore_errors: True    # Fails if a rule of the admin's is mistyped: only PDF covers need this
       when: calibreweb_aa_enabled.rc == 0
 
 - name: "Create 2 Calibre-Web folders to store data and config files: {{ calibreweb_home }}, {{ calibreweb_config }} (each set to {{ calibreweb_user }}:{{ apache_user }}, default to 0755)"
