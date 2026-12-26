@@ -8,6 +8,7 @@ rapidpro_db_pass: ""   # no default: set it in /etc/iiab/local_vars.yml; the rol
 nodejs_version: "24"
 rapidpro_dir: "/opt/iiab/rapidpro"
 rapidpro_uv_bin: /usr/local/bin/uv   # the pinned uv (roles/uv); the role's own name for it, as every service role has
+rapidpro_python: "3.14"               # the venv's interpreter, named because uv would pick the newest line by itself
 rapidpro_install: True
 rapidpro_enabled: True
 
