@@ -1,4 +1,22 @@
 ---
+# Only an install asks RapidPro for the channel. A later run writes the environment file again, and
+# without the channel in it no mail comes in, so the one the file names is kept.
+- name: Which channel the installed environment file names
+  ansible.builtin.command: sed -nE 's|^EMAIL_COURIER_RECEIVE_URL=.*/c/ex/([0-9a-f-]+)/receive$|\1|p' {{ email_bridge_home }}/.env
+  register: email_bridge_installed_channel
+  changed_when: false
+  check_mode: false    # it only reads, so a dry run shows the file as it would be written
+  failed_when: false
+  become: true
+  when: email_bridge_channel_uuid | length == 0
+
+- name: Keep that channel
+  ansible.builtin.set_fact:
+    email_bridge_channel_uuid: "{{ email_bridge_installed_channel.stdout }}"
+  when:
+    - email_bridge_channel_uuid | length == 0
+    - email_bridge_installed_channel.stdout | default('') | length > 0
+
 - name: Enable and restart, or disable and stop, the email bridge (roles/uv-service)
   ansible.builtin.include_role:
     name: uv-service
