@@ -41,3 +41,25 @@
     path: "/tmp/uv-{{ uv_version }}-{{ uv_triple }}.tar.gz"
     state: absent
   become: true
+
+# A venv links to the folder of its release line (cpython-3.14-linux-x86_64-gnu), so every venv made
+# there follows, and a service runs the newer Python from its next restart.
+- name: Which folders hold a Python {{ uv_python_version }}
+  ansible.builtin.stat:
+    path: "{{ item }}/cpython-{{ uv_python_version }}-linux-{{ uv_arch }}-gnu"
+  loop: "{{ uv_python_dirs }}"
+  register: uv_pythons
+  become: true
+
+- name: Bring those folders, as their owner, to the newest patch release of Python {{ uv_python_version }}
+  ansible.builtin.command: "{{ uv_bin }} python upgrade --install-dir {{ item.item }} {{ uv_python_version }}"
+  environment:
+    UV_PYTHON_INSTALL_BIN: "0"    # no python3.14 command in anyone's ~/.local/bin
+  loop: "{{ uv_pythons.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: uv_python_upgrade
+  changed_when: "'Installed' in uv_python_upgrade.stderr"
+  become: true
+  become_user: "{{ item.stat.pw_name }}"
+  when: item.stat.exists

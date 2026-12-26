@@ -1,8 +1,16 @@
 # uv, the Python project tool the service roles build their venvs with: one pinned release,
 # verified against the publisher's checksum, installed system-wide. Bump the version and both
 # checksums together (https://github.com/astral-sh/uv/releases, the *.tar.gz.sha256 assets).
-uv_version: "0.11.17"
+uv_version: "0.14.0"
 uv_bin: /usr/local/bin/uv
 uv_checksums:
-  x86_64: "0017ccecaeb4d431d7f93b583ebff0c5c38e00eb734fcf13d05f72ca419125fe"
-  aarch64: "de008880a903ac2c5654647dc19a75c0d6652313c977a2bc5ce05e1e3a93429e"
+  x86_64: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+  aarch64: "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
+
+# The release line of the Pythons uv keeps, brought to its newest patch release, in the folders of
+# the service roles, of root and of the admin user. Only a folder that already holds one is touched.
+uv_python_version: "3.14"
+uv_python_dirs:
+  - /usr/local/share/uv/python
+  - /root/.local/share/uv/python
+  - "/home/{{ iiab_admin_user }}/.local/share/uv/python"
