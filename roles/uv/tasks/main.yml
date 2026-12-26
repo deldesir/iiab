@@ -51,7 +51,7 @@
   register: uv_pythons
   become: true
 
-- name: Bring Python {{ uv_python_version }} to its newest patch release there, as the owner of the folder
+- name: Bring those folders, as their owner, to the newest patch release of Python {{ uv_python_version }}
   ansible.builtin.command: "{{ uv_bin }} python upgrade --install-dir {{ item.item }} {{ uv_python_version }}"
   environment:
     UV_PYTHON_INSTALL_BIN: "0"    # no python3.14 command in anyone's ~/.local/bin
