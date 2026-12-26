@@ -35,7 +35,15 @@ jobs:
           echo "$PWD/.ci/bin" >> "$GITHUB_PATH"
           sudo apt-get install -y -q shellcheck >/dev/null
       - name: The collections the fork roles use (the syntax check resolves their modules)
-        run: ansible-galaxy collection install -p "$HOME/.ansible/collections" community.general community.postgresql ansible.posix ansible.mysql >/dev/null
+        # Each at its latest release, from its own repository, so a Galaxy outage stops no check.
+        run: |
+          for c in community.general community.postgresql ansible.posix ansible.mysql; do
+            url="https://github.com/ansible-collections/$c"
+            tag=$(git ls-remote --tags --refs "$url" | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+            [ -n "$tag" ] || { echo "::error::No release tag found for $c"; exit 1; }
+            git -c advice.detachedHead=false clone -q --depth=1 --branch "$tag" "$url" "$HOME/.ansible/collections/ansible_collections/${c/.//}"
+            echo "$c $tag"
+          done
       - name: yamllint on the fork roles
         run: yamllint -f parsable $(for r in $FORK_ROLES; do echo roles/$r; done)
       - name: every fork task file parses by import (not only by role)
