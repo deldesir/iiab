@@ -11,7 +11,7 @@
 # All above are set in: vars/default_vars.yml
 # If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
 
-anki_version: latest          # read by the first install only; a re-run never upgrades
+anki_version: latest          # read by the install only: ./runrole --reinstall anki updates, a plain re-run does not
 anki_venv: /opt/iiab/anki-sync
 anki_user: anki               # a system user the role creates; the server never runs as root
 anki_env_file: /etc/anki-sync.env   # the credentials, root-only (0600), read by systemd
