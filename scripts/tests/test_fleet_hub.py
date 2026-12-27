@@ -228,6 +228,13 @@ def test_the_role_and_the_command_name_the_same_timers_and_file():
     assert d["fleet_hub_quiet_file"] == "/etc/iiab/fleet-quiet" and all((UNITS / f).exists() for f in d["fleet_hub_unit_files"])
 
 
+def test_the_task_console_installs_on_a_machine_that_never_had_one(tmp_path):
+    lines = (SCRIPTS / "fleet-install" / "semaphore-install.sh").read_text().replace("/usr/local/bin/semaphore", str(tmp_path / "semaphore")).splitlines()
+    head = [ln for ln in lines if ln.startswith(("set -", "fingerprint()", "BEFORE="))]
+    r = subprocess.run(["bash", "-c", f"CONF={tmp_path}/config.json\n" + "\n".join(head) + '\necho "on: $BEFORE"'], capture_output=True, text=True)
+    assert len(head) == 3 and r.returncode == 0 and r.stdout.startswith("on: "), r.stderr
+
+
 # ---- the import, in a tree of its own
 
 STUBS = {"id": "echo 0", "systemctl": "", "sudo": "",

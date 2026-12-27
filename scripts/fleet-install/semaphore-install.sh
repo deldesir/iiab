@@ -9,7 +9,7 @@ VER=2.19.16; CONF_DIR=/etc/semaphore; CONF=$CONF_DIR/config.json; FLEET_CONF=/et
 # The address the console's door opens on: this machine's on the VPN; before it has joined, no door.
 TAILIP=$(tailscale ip -4 2>/dev/null | head -1 || true); TAILIP=${TAILIP:-127.0.0.1}; PORT=3002
 QUIET=/etc/iiab/fleet-quiet     # a hub that shows the fleet and acts on nothing: the console stays off
-fingerprint() { cat /usr/local/bin/semaphore "$CONF" 2>/dev/null | sha256sum; }
+fingerprint() { { cat /usr/local/bin/semaphore "$CONF" 2>/dev/null || true; } | sha256sum; }   # on a first install neither is there
 BEFORE=$(fingerprint)
 echo "=== $(date +%T) binary"
 id semaphore >/dev/null 2>&1 || useradd -r -m -d /var/lib/semaphore -s /usr/sbin/nologin semaphore
