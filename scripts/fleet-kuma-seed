@@ -51,6 +51,7 @@ from fleet_tool.monitors import catalog_kinds, monitor_kind, monitor_name, plann
 
 INVENTORY = Path("/etc/iiab/fleet.yml")
 CONF = Path("/etc/iiab/fleet.conf")
+QUIET = Path(os.environ.get("FLEET_QUIET", "/etc/iiab/fleet-quiet"))
 BACKUP_CONF = Path("/etc/iiab/fleet-backup.conf")
 BRIDGE_ENV = Path("/opt/iiab/email-bridge/.env")
 BRIDGE_URL = "http://127.0.0.1:8096/send-json"
@@ -103,6 +104,8 @@ def parse_args():
 def main() -> int:
     global CONF
     args = parse_args()
+    if QUIET.exists():
+        sys.exit("fleet-kuma-seed: this hub is quiet (restored from an export, or put quiet by hand): the monitor is the acting hub's to change")
     CONF = Path(args.conf)
     conf = read_kv(CONF)
     url = args.url or conf.get("KUMA_URL") or sys.exit("fleet-kuma-seed: pass --url or set KUMA_URL in the fleet configuration")

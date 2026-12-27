@@ -1,6 +1,8 @@
 [Unit]
 Description=Nightly control-plane export (the hub's own state, encrypted with the fleet passphrase)
 # The observer's fleet-backup-mail pulls the newest bundle and mails it (BOXES entry "hub=<this host>").
+# a quiet hub (fleet hub) starts nothing
+ConditionPathExists=!/etc/iiab/fleet-quiet
 
 [Service]
 Type=oneshot

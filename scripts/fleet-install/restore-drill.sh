@@ -3,6 +3,7 @@
 # this bench, prove it serves, time every step, then remove it. Nothing here touches the
 # source box or the live sites. Prints no secrets.
 set -uo pipefail
+[ ! -e /etc/iiab/fleet-quiet ] || { echo "this hub is quiet (fleet hub): the drill may have to reach a box, so it runs on the acting hub"; exit 2; }
 LOG=${FLEET_STATE:-/var/lib/fleet}/restore-drill-$(date +%F).log; exec >>"$LOG" 2>&1
 B=/home/frappe/frappe-bench; SITE=drill.local; DB=_drill_local
 SRC_HOST=${1:?usage: restore-drill.sh <box host>}

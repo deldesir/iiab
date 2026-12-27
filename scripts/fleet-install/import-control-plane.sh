@@ -1,82 +1,242 @@
 #!/bin/bash
-# import-control-plane.sh — make this machine the fleet hub from an export bundle.
+# import-control-plane.sh: restore a fleet hub from its export (export-control-plane.sh) on this machine,
+# and leave it quiet: it shows the fleet and acts on nothing until `fleet hub act`.
 #
-# Prerequisites on this machine: IIAB installed with the erpnext role (a bench at
-# /home/frappe/frappe-bench, MariaDB; the IIAB Postgres cluster is installed here if the hub
-# preset's postgresql_install did not bring it, since no install stage runs that role), tailscale joined, root
-# SSH key that the boxes accept, the fleet passphrase at /etc/iiab/fleet-backup.passphrase,
-# and this repository checked out at /opt/iiab/iiab. Run as root:
-#   import-control-plane.sh /path/to/control-plane-export-<stamp>.tar.gpg
-# Steps: restore /etc/iiab fleet files and /var/lib/fleet; create fleet.local and restore its
-# database + files; install the fleet_ops app from the bundle; Semaphore (binary, config, db);
-# nginx tailnet listener; units; fleet command copies. Then review /etc/iiab/fleet.conf
-# (FLEET_PUBLIC_URL, SEMAPHORE_URL point at THIS machine's tailnet address; KUMA_URL stays
-# on the observer) and /etc/iiab/fleet.yml roles (this box = hub, the previous hub = observer).
-set -euo pipefail
-BUNDLE=${1:?usage: import-control-plane.sh <bundle.tar.gpg>}
-B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passphrase; R=/opt/iiab/iiab
-[ -s "$PASS" ] || { echo "put the fleet passphrase at $PASS first"; exit 2; }
-[ -d "$B/apps/erpnext" ] || { echo "no bench with ERPNext at $B (run the erpnext role first)"; exit 2; }
-T=$(mktemp -d /var/tmp/cp-import.XXXXXX); trap 'rm -rf "$T"' EXIT
-gpg --batch --quiet --passphrase-file "$PASS" -d "$BUNDLE" | tar -C "$T" -xf -
-cat "$T/MANIFEST.txt"
-echo "=== /etc/iiab + /var/lib/fleet"
-install -d -m 0750 /etc/iiab; install -d -m 0755 /var/lib/fleet
-# This machine's own files are never overwritten, but a kept file that differs from the bundle's is
-# named: a stale inventory left here from an earlier life would otherwise become the fleet's truth.
-# (fleet.conf is compared without the two addresses this script rewrites below, or a second run
-# of the import would always end with a warning about its own first run.)
-same() { if [ "${1##*/}" = fleet.conf ]; then cmp -s <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$1") <(grep -vE '^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=' "$2"); else cmp -s "$1" "$2"; fi; }
-KEPT=$(cd "$T/etc/iiab" && find . -type f | while read -r f; do [ -e "/etc/iiab/$f" ] && ! same "$f" "/etc/iiab/$f" && echo "/etc/iiab/${f#./}"; done || true)
-cp -an "$T/etc/iiab/." /etc/iiab/
-rsync -a "$T/var/lib/fleet/" /var/lib/fleet/
-chmod 0640 /etc/iiab/fleet.yml; chmod 0600 /etc/iiab/fleet.conf
-TAILIP=$(tailscale ip -4 2>/dev/null || hostname -I | cut -d' ' -f1)
-sed -i "s#^FLEET_PUBLIC_URL=.*#FLEET_PUBLIC_URL=http://$TAILIP:8931#; s#^SEMAPHORE_URL=.*#SEMAPHORE_URL=http://$TAILIP:3002#" /etc/iiab/fleet.conf
-echo "=== fleet site"
+#   import-control-plane.sh BUNDLE.tar.gpg                    the hub: inventory, releases, checks, fleet site, task console
+#   import-control-plane.sh BUNDLE.tar.gpg --own-sites        and the other sites of the bench the export came from
+#   import-control-plane.sh BUNDLE.tar.gpg --lease-secrets    only the lease signing key and the day-code secrets
+#
+# Before it: ./runrole erpnext and ./runrole fleet_hub on this machine, and the fleet passphrase at
+# /etc/iiab/fleet-backup.passphrase. Everything it installs comes from those two roles and the bundle, so it
+# needs no Internet. Run it again with a newer bundle to bring a quiet hub up to date: the bundle's records win.
+# On a machine that acts as a hub it refuses.
+#
+# The lease signing key and the day-code secrets stay in the bundle, and are named at the end.
+# Prints no secrets. Exit 0 restored, 1 restored with warnings, 2 refused with nothing changed, 3 stopped on
+# the way: the machine is quiet and not complete, and the same command again starts over.
+set -Eeuo pipefail
+USAGE="usage: import-control-plane.sh BUNDLE.tar.gpg [--own-sites | --lease-secrets]"
+BUNDLE=${1:?$USAGE}; MODE=${2:-}
+case "$MODE" in ""|--own-sites|--lease-secrets) ;; *) echo "$USAGE"; exit 2 ;; esac
+ROOT=${FLEET_IMPORT_ROOT:-}     # the tests' own tree; empty on a machine
+ETC=$ROOT/etc/iiab; STATE=$ROOT/var/lib/fleet; QUIET=$ETC/fleet-quiet; PASS=$ETC/fleet-backup.passphrase
+B=$ROOT/home/frappe/frappe-bench; SITE=fleet.local; FLEET=$ROOT/usr/local/sbin/fleet
+NGINX_SITES=$ROOT/etc/nginx/sites-enabled; CONSOLE_CONF=$ROOT/etc/semaphore/config.json
+LEASE_SECRETS=(./etc/iiab/fleet-lease.key ./etc/iiab/fleet-lease-codes)
+
+T=""; UNFINISHED=0
+end() {     # whatever ends the run, nothing unpacked stays behind, and a run that did not end says so
+  local rc=$?
+  [ -z "$T" ] || rm -rf "$T"
+  [ "$UNFINISHED" = 0 ] || { echo "IMPORT-STOPPED: this hub is quiet and not complete (above says where it stopped). Run the same command again"; exit 3; }
+  exit "$rc"
+}
+trap end EXIT; trap 'exit 130' INT TERM
+refuse() { echo "IMPORT-REFUSED: $*"; exit 2; }
 WARN=0; warn() { echo "IMPORT-WARN: $*" >&2; WARN=1; }
-[ -z "$KEPT" ] || warn "kept this machine's own copy where the bundle's differs (compare, then choose): $(echo $KEPT)"
-bash "$R/scripts/fleet-install/fleet-site-create.sh" || warn "fleet site creation failed"   # creates DB/user/site with a fresh password (kept in fleet.conf)
-db=$(ls "$T"/site/*-database.sql.gz | head -1)
-gunzip -c "$db" | mysql "$(python3 -c "import json;print(json.load(open('$B/sites/$SITE/site_config.json'))['db_name'])")"
-for x in files private-files; do f=$(ls "$T"/site/*-$x.tar 2>/dev/null | head -1); [ -n "$f" ] && tar -xf "$f" -C "$B/sites/$SITE/" --strip-components=2 && chown -R frappe:frappe "$B/sites/$SITE"; done   # the archive names ./<site>/public/files/...: land it in this site whatever it was called
-python3 - "$T/site/site_config.json" "$B/sites/$SITE/site_config.json" <<'PY'
-import json, sys
-old, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
-new["encryption_key"] = old.get("encryption_key", new.get("encryption_key"))   # stored passwords / API secrets stay readable
-json.dump(new, open(sys.argv[2], "w"), indent=1)
-PY
-echo "=== fleet_ops app"
-rsync -a --delete "$T/app/fleet_ops/" "$B/apps/fleet_ops/"; chown -R frappe:frappe "$B/apps/fleet_ops"
-sudo -u frappe -H bash -lc "cd $B && bench pip install -q -e apps/fleet_ops && (grep -qx fleet_ops sites/apps.txt || { sed -i -e '\$a\\' sites/apps.txt; echo fleet_ops >> sites/apps.txt; }) && bench --site $SITE migrate && bench --site $SITE set-config host_name http://$TAILIP:8931 && bench --site $SITE enable-scheduler && bench --site $SITE clear-cache" >/dev/null
-systemctl restart frappe-bench-web.target
-echo "=== semaphore"
-if [ -f "$T/semaphore/config.json" ]; then
-  if ! systemctl is-active -q postgresql-iiab; then
-    # local_vars_fleet_hub.yml sets postgresql_install, but upstream's install stages no longer run the
-    # postgresql role (only Moodle includes it): run it here so Semaphore has its cluster.
-    echo "    postgresql-iiab is not running: running the postgresql role"
-    (cd "$R" && ./runrole postgresql) >"$T/postgresql-role.log" 2>&1 || { tail -n 20 "$T/postgresql-role.log"; echo "postgresql role failed"; exit 1; }
-    systemctl is-active -q postgresql-iiab || { echo "postgresql-iiab still not running"; exit 1; }
-  fi
-  bash "$R/scripts/fleet-install/semaphore-install.sh" || warn "console install failed"
-  systemctl stop semaphore
-  sudo -u postgres psql -c "DROP DATABASE IF EXISTS semaphore" >/dev/null; sudo -u postgres psql -c "CREATE DATABASE semaphore OWNER semaphore" >/dev/null
-  sudo -u postgres pg_restore -d semaphore < "$T/semaphore/semaphore.pgdump" || warn "console database restore reported errors"   # via stdin: the postgres user cannot read root's temp dir
-  python3 - "$T/semaphore/config.json" /etc/semaphore/config.json "$TAILIP" <<'PY'
-import json, sys
-old, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
-for k in ("access_key_encryption", "cookie_hash", "cookie_encryption"):   # the restored rows were encrypted with the old keys
-    new[k] = old[k]
-new["interface"] = "127.0.0.1"; new["web_host"] = f"http://{sys.argv[3]}:3002"
-json.dump(new, open(sys.argv[2], "w"), indent=2)
-PY
-  chown semaphore:semaphore /etc/semaphore/config.json; systemctl start semaphore
+step() { echo "=== $(date +%T) $*"; }
+asf() { sudo -u frappe -H bash -lc "cd $B && $*"; }
+open_bundle() { gpg --batch --quiet --passphrase-file "$PASS" -d "$BUNDLE"; }
+
+[ "$(id -u)" = 0 ] || refuse "run it as root"
+[ -r "$BUNDLE" ] || refuse "no bundle at $BUNDLE"
+[ -s "$PASS" ] || refuse "put the fleet passphrase at $PASS first"
+"$FLEET" hub --help >/dev/null 2>&1 || refuse "the fleet command here cannot keep a hub quiet: run ./runrole fleet_hub first"
+[ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || refuse "this machine acts as a hub (it has an inventory and is not quiet). Its records would be replaced: run 'fleet hub quiet' first if that is what is wanted"
+
+if [ "$MODE" = --lease-secrets ]; then
+  [ -s "$ETC/fleet-lease.pub" ] || refuse "no $ETC/fleet-lease.pub here to check the key against: restore the hub first (the same command without --lease-secrets)"
+  T=$(mktemp -d "$ROOT/run/cp-import.XXXXXX")     # in memory: nothing is written in $ETC before the pair is checked
+  open_bundle | tar -C "$T" -xpf - --wildcards './etc/iiab/fleet-lease*' || refuse "the bundle does not open, or holds no lease signing key"
+  [ -s "$T/etc/iiab/fleet-lease.key" ] || refuse "the bundle holds no lease signing key"
+  openssl pkey -in "$T/etc/iiab/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the bundle's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
+  cp -a "$T/etc/iiab/fleet-lease.key" "$ETC/"; chmod 0600 "$ETC/fleet-lease.key"
+  [ ! -d "$T/etc/iiab/fleet-lease-codes" ] || { cp -a "$T/etc/iiab/fleet-lease-codes" "$ETC/"; chmod -R go= "$ETC/fleet-lease-codes"; }
+  echo "IMPORT-OK: the lease signing key and $(find "$ETC/fleet-lease-codes" -name '*.code' 2>/dev/null | wc -l) day-code secrets are in $ETC. Next: fleet hub act"
+  exit 0
 fi
-echo "=== nginx + units + commands"
-[ -f "$T/nginx/fleet-tailnet.conf" ] && sed "s/listen [0-9.]*:8931/listen $TAILIP:8931/" "$T/nginx/fleet-tailnet.conf" > /etc/nginx/sites-enabled/fleet-tailnet.conf && nginx -t && systemctl reload nginx
-for u in fleet-check.service fleet-check.timer fleet-digest.service fleet-backup-pull.service fleet-backup-pull.timer fleet-export.service fleet-export.timer; do cp -a "$R/scripts/fleet-units/$u" /etc/systemd/system/; done
-systemctl daemon-reload; systemctl enable --now fleet-check.timer fleet-backup-pull.timer fleet-export.timer   # backup-pull needs backup_mail_box in the inventory
-install -m 0755 "$R/scripts/fleet" /usr/local/sbin/fleet; install -m 0755 "$R/scripts/fleet-kuma-seed" /usr/local/sbin/fleet-kuma-seed
-if [ "${WARN:-0}" = 1 ]; then echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is not complete"; exit 1; fi
-echo "IMPORT-OK. Now: edit /etc/iiab/fleet.yml (this machine = hub, local: true; the previous hub = observer), run 'fleet check --all', then on the previous hub disable fleet-check.timer and semaphore."
+
+[ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
+T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX")
+step "the bundle"
+LEAVE=(); for s in "${LEASE_SECRETS[@]}"; do LEAVE+=(--exclude "$s"); done
+[ "$MODE" = --own-sites ] || LEAVE+=(--exclude ./erp)
+open_bundle | tar -C "$T" -xf - "${LEAVE[@]}" --exclude ./snipeit || refuse "the bundle does not open, or is not whole"
+sed -n 1,2p "$T/MANIFEST.txt" 2>/dev/null || true
+for need in etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "the bundle holds no $need"; done
+ls "$T"/site/*-database.sql.gz >/dev/null 2>&1 || refuse "the bundle holds no database of the fleet site"
+# Whether a site's database is in use: a company in it, or anything this cannot read. A database that is not there is not.
+in_use() {
+  local n
+  n=$(mysql -N -e "select count(*) from information_schema.tables where table_schema = '$1'" 2>/dev/null) || return 0
+  [ "$n" != 0 ] || return 1
+  n=$(mysql -N -e "select count(*) from \`$1\`.tabCompany" 2>/dev/null) || return 0
+  [ "$n" != 0 ]
+}
+key() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or '')" "$1" "$2"; }
+[ -e "$QUIET" ] || [ ! -f "$B/sites/$SITE/site_config.json" ] || ! in_use "$(key "$B/sites/$SITE/site_config.json" db_name)" \
+  || refuse "the fleet site on this machine is in use, and this machine is not a quiet hub: run 'fleet hub quiet' first if its records are to be replaced"
+conf() { sed -n "s/^$1=//p" "$2" | tail -1; }
+
+step "quiet, before anything is restored"
+OTHER=$(conf FLEET_PUBLIC_URL "$T/etc/iiab/fleet.conf")
+UNFINISHED=1
+( umask 077; printf 'restored from %s\nsince=%s\nother=%s\nunfinished=yes\n' "$(basename "$BUNDLE")" "$(date -u +%FT%TZ)" "$OTHER" > "$QUIET.new" ); mv -f "$QUIET.new" "$QUIET"
+"$FLEET" hub quiet || { echo "something of the hub still runs here (above)"; exit 3; }
+
+step "$ETC and $STATE"
+# Two of the files also belong to a machine that mails backups or keeps a copy off the site: its own stay.
+for f in fleet-backup.conf second-brain-offsite.conf; do
+  if [ -e "$T/etc/iiab/$f" ] && [ -e "$ETC/$f" ] && ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the bundle's: this machine's was kept"; fi
+done
+cp -a "$T/etc/iiab/." "$ETC/"
+# Not the state of the agent, which is about the machine it runs on (scripts/fleet-agent).
+AGENT=(); for x in /lease-state.json /lease-clock /lease-unlock /suspended.json /.lease.lock '/agent-*'; do AGENT+=(--exclude "$x"); done
+rsync -a --delete --exclude /venv --exclude '*.log' --exclude /.lock --exclude /ssh "${AGENT[@]}" "$T/var/lib/fleet/" "$STATE/"
+chmod 0640 "$ETC/fleet.yml"; chmod 0600 "$ETC/fleet.conf"
+# This machine's address on the VPN, where its consoles answer; without one they answer on this machine only.
+ADDR=$(tailscale ip -4 2>/dev/null | head -1 || true)
+[ -n "$ADDR" ] || { ADDR=127.0.0.1; warn "this machine is not on the VPN: the consoles answer here only. Join it, then run this import again"; }
+sed -i "s#^FLEET_PUBLIC_URL=.*#FLEET_PUBLIC_URL=http://$ADDR:8931#; s#^SEMAPHORE_URL=.*#SEMAPHORE_URL=http://$ADDR:3002#" "$ETC/fleet.conf"
+
+# The boxes' host keys: the fleet command's ssh refuses a machine it does not know.
+if [ -f "$T/reference/known_hosts" ]; then
+  install -d -m 0700 "$ROOT/root/.ssh"; touch "$ROOT/root/.ssh/known_hosts"
+  grep -vxFf "$ROOT/root/.ssh/known_hosts" "$T/reference/known_hosts" > "$T/known" || true
+  cat "$T/known" >> "$ROOT/root/.ssh/known_hosts"; chmod 0600 "$ROOT/root/.ssh/known_hosts"
+fi
+
+step "the console's app"
+rsync -a --delete --exclude /.git "$T/app/fleet_ops/" "$B/apps/fleet_ops/"; chown -R frappe:frappe "$B/apps/fleet_ops"
+importable() { asf "env/bin/python -c 'import fleet_ops'" 2>/dev/null; }
+importable || asf "\$HOME/.local/bin/uv pip install -q --offline --python env/bin/python --no-deps --no-build-isolation -e apps/fleet_ops" >"$T/pip.log" 2>&1 || tail -3 "$T/pip.log"
+if importable; then
+  grep -qx fleet_ops "$B/sites/apps.txt" || { sed -i -e '$a\' "$B/sites/apps.txt"; echo fleet_ops >> "$B/sites/apps.txt"; }
+else
+  sed -i '/^fleet_ops$/d' "$B/sites/apps.txt"; warn "the console's app (fleet_ops) was not installed in the bench: run './runrole --reinstall fleet_hub', then this import again"
+fi
+ln -sfn "$B/apps/fleet_ops/fleet_ops/public" "$B/sites/assets/fleet_ops"
+
+# One site from its part of the bundle. Its configuration is the export's own (so stored passwords stay readable),
+# quiet, without the keys that reach another machine; its database is replaced.
+without() { [ "$1" != "$SITE" ] || { echo "$1: $2"; exit 3; }; warn "$1: $2"; }     # the hub is nothing without the fleet site's records
+restore_site() {
+  local site=$1 dir=$2 url=$3 cfg="$B/sites/$1/site_config.json" db dump missing f x other
+  dump=$(find "$dir" -maxdepth 1 -name '*-database.sql.gz' | head -1)
+  [ -n "$dump" ] && [ -f "$dir/site_config.json" ] || { warn "$site: the bundle holds no backup of it (it failed when the export was made)"; return 0; }
+  db=$(key "$dir/site_config.json" db_name)
+  other=$(python3 - "$B/sites" "$site" "$db" <<'PY'
+import glob, json, os, sys
+for p in glob.glob(os.path.join(sys.argv[1], "*", "site_config.json")):
+    name = os.path.basename(os.path.dirname(p))
+    if name != sys.argv[2] and json.load(open(p)).get("db_name") == sys.argv[3]:
+        print(name)
+PY
+)
+  [ -z "$other" ] || { without "$site" "its database has the name of the one $other uses on this machine; nothing of it was restored"; return 0; }
+  if [ "$site" != "$SITE" ] && [ -f "$cfg" ] && [ -z "$(key "$cfg" restored_from_export)" ] && in_use "$(key "$cfg" db_name)"; then
+    warn "$site: a site of that name is in use on this machine; it was left as it is"; return 0
+  fi
+  install -d -o frappe -g frappe "$B/sites/$site" "$B/sites/$site"/{public,private,logs,locks} "$B/sites/$site"/{public,private}/files "$B/sites/$site/private/backups"
+  python3 - "$dir/site_config.json" "$cfg" "$url" "$(basename "$BUNDLE")" "$T/site.sql" <<'PY'
+import json, os, sys
+old = json.load(open(sys.argv[1]))
+for k in ("fleet_tasks_url", "fleet_tasks_token", "fleet_monitor_url", "fleet_admin_console_url"):
+    old.pop(k, None)
+old.pop("came_with_the_hub", None)
+old.setdefault("before_fleet_quiet", {k: old[k] for k in ("pause_scheduler", "mute_emails") if k in old})   # put back by fleet hub act
+old.update(pause_scheduler=1, mute_emails=1, restored_from_export=sys.argv[4])
+if sys.argv[3]:
+    old["host_name"] = sys.argv[3]
+fd = os.open(sys.argv[2] + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+with os.fdopen(fd, "w") as fh:
+    json.dump(old, fh, indent=1)
+os.replace(sys.argv[2] + ".new", sys.argv[2])
+c = lambda s: s.replace("\\", "\\\\").replace("'", "\\'")
+db, user, pw = old["db_name"], old.get("db_user") or old["db_name"], old["db_password"]
+fd = os.open(sys.argv[5], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as fh:
+    fh.write(f"DROP DATABASE IF EXISTS `{db}`;\nCREATE DATABASE `{db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+             f"CREATE USER IF NOT EXISTS '{c(user)}'@'localhost' IDENTIFIED BY '{c(pw)}';\nALTER USER '{c(user)}'@'localhost' IDENTIFIED BY '{c(pw)}';\n"
+             f"GRANT ALL ON `{db}`.* TO '{c(user)}'@'localhost';\nFLUSH PRIVILEGES;\n")
+PY
+  chown frappe:frappe "$cfg"
+  mysql < "$T/site.sql"; rm -f "$T/site.sql"
+  gunzip -c "$dump" | mysql "$db" || { without "$site" "its database was not restored"; return 0; }
+  # Mail that was waiting when the export was made has been sent by the hub that made it.
+  mysql "$db" -e "update \`tabEmail Queue\` set status = 'Error', error = 'Restored from an export: not sent from this machine' where status in ('Not Sent', 'Sending', 'Partially Sent')" || warn "$site: mail that was waiting in the export may go out once this hub acts"
+  for x in files private-files; do                       # the archive names ./<site>/public/files/...
+    f=$(ls "$dir"/*-"$x.tar" 2>/dev/null | head -1 || true)
+    [ -z "$f" ] || tar -xf "$f" -C "$B/sites/$site/" --strip-components=2 || warn "$site: $x were not restored whole"
+  done
+  chown -R frappe:frappe "$B/sites/$site"
+  missing=$(comm -23 <(mysql -N "$db" -e 'select app_name from `tabInstalled Application`' | sort -u) <(sort -u "$B/sites/apps.txt") | xargs)
+  if [ -n "$missing" ]; then
+    warn "$site: its data is here, and the bench lacks the apps it uses: $missing. Add them to erpnext_profile_apps in $ETC/local_vars.yml, run './runrole --reinstall erpnext', then this import again"
+    for x in $missing; do sed -n "s/^$x \([^ ]*\) \([^ ]*\) .*/  $x: \1 (\2)/p" "$T/reference/apps.txt" 2>/dev/null || true; done
+    return 0
+  fi
+  asf "bench --site $site migrate && bench --site $site clear-cache" >"$T/migrate-$site.log" 2>&1 \
+    || { tail -5 "$T/migrate-$site.log"; warn "$site: its data is here, and its migration to this bench's version failed"; }
+}
+
+step "the fleet site"
+restore_site "$SITE" "$T/site" "http://$ADDR:8931"
+if [ "$MODE" = --own-sites ]; then
+  for d in "$T"/erp/*/; do [ -d "$d" ] || continue; s=$(basename "$d"); step "the bench's own site $s"; restore_site "$s" "${d%/}" ""; done
+fi
+systemctl try-restart 'frappe-bench-frappe-*.service' frappe-bench-node-socketio.service 2>/dev/null || true
+systemctl start frappe-bench-web.target || warn "the bench's web service did not start"
+
+step "the task console"
+if [ ! -f "$T/semaphore/config.json" ]; then echo "none in the bundle"
+elif [ ! -f "$CONSOLE_CONF" ]; then echo "none on this machine (fleet_hub_console in $ETC/local_vars.yml): its tasks and their history stay in the bundle"
+else
+  systemctl stop semaphore
+  sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS semaphore" -c "CREATE DATABASE semaphore OWNER semaphore" 2>&1 | grep -v NOTICE || true
+  sudo -u postgres pg_restore -d semaphore < "$T/semaphore/semaphore.pgdump" || warn "the task console's database was not restored whole"   # on standard input: the postgres user cannot read root's folder
+  # A task that waited or ran when the export was made is the other hub's: it does not start here.
+  sudo -u postgres psql -q -d semaphore -c "update task set status = 'stopped' where status not in ('success', 'error', 'stopped')" || warn "a task that waited in the export may start once this hub acts"
+  python3 - "$T/semaphore/config.json" "$CONSOLE_CONF" "$ADDR" <<'PY'
+import json, os, sys
+old, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+for k in ("access_key_encryption", "cookie_hash", "cookie_encryption"):   # the restored rows were encrypted with these
+    new[k] = old[k]
+new["interface"], new["web_host"] = "127.0.0.1", f"http://{sys.argv[3]}:3002"
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_TRUNC)
+with os.fdopen(fd, "w") as fh:
+    json.dump(new, fh, indent=2)
+PY
+  echo "restored; it stays off while this hub is quiet"
+fi
+
+step "the console's door"
+DOOR=$NGINX_SITES/fleet-tailnet.conf
+if [ ! -f "$T/nginx/fleet-tailnet.conf" ]; then warn "the bundle holds no web server file for the console"
+elif [ "$ADDR" != 127.0.0.1 ] && [ ! -e "$NGINX_SITES/tailnet-fence.conf" ]; then
+  rm -f "$DOOR"; warn "every machine on the VPN would reach the console, so it has no door yet: list the addresses to admit in tailscale_web_admit ($ETC/local_vars.yml), run ./runrole tailscale, then this import again"
+else
+  sed -E "s/listen [0-9.]+:8931/listen $ADDR:8931/" "$T/nginx/fleet-tailnet.conf" > "$DOOR"
+  if nginx -t 2>"$T/nginx.log"; then systemctl reload nginx; else tail -2 "$T/nginx.log"; rm -f "$DOOR"; warn "the web server refused the console's file; it was taken out"; fi
+fi
+
+step "what is here"
+[ ! -d "$B/apps/fleet_ops/.git" ] || echo "the console's app: the export's files, in the clone that was here (its history was kept)"
+FDB=$(key "$B/sites/$SITE/site_config.json" db_name)
+count() { mysql -N -e "select count(*) from \`$FDB\`.\`tab$1\`" 2>/dev/null || true; }
+[ -n "$(count 'Managed Box')" ] || without "$SITE" "its records cannot be read"
+WANT=$(python3 -c "import sys, yaml; print(len((yaml.safe_load(open(sys.argv[1])) or {}).get('boxes') or []))" "$T/etc/iiab/fleet.yml")
+GOT=$("$FLEET" list | tail -n +2 | wc -l) || GOT=0
+[ "$GOT" = "$WANT" ] || warn "the inventory names $WANT boxes and the fleet command here shows $GOT"
+echo "boxes: $GOT   releases: $(find "$ETC/fleet-releases" -name '*.manifest' 2>/dev/null | wc -l)   leases: $(find "$STATE/leases" -name '*.json' 2>/dev/null | wc -l)   newest check: $(find "$STATE/checks" -name '*.json' -printf '%TF %.5TT\n' 2>/dev/null | sort | tail -1)"
+LINE="fleet site:"
+for d in 'Managed Box' Customer Subscription 'Sales Invoice' 'Fleet Check'; do n=$(count "$d"); LINE+=" $d ${n:-unreadable},"; [ -n "$n" ] || warn "the fleet site's $d records cannot be read"; done
+echo "${LINE%,}"
+echo "left in the bundle: the lease signing key and the day-code secrets (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one"
+[ ! -d "$T/reference" ] || echo "beside it in the bundle: reference/, the other hub's local_vars.yml, web server files and list of apps"
+echo "not in the bundle: the hub's own key, which every box must accept before this machine can act on it"
+[ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until 'fleet hub act --own-sites', and 'fleet hub quiet --own-sites' pauses them on the other one"
+sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
+"$FLEET" hub || warn "this hub is not quiet yet (above)"
+[ "$WARN" = 0 ] || { echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is quiet and not complete"; exit 1; }
+echo "IMPORT-OK: this hub is quiet. See it with: fleet status, or http://$ADDR:8931"

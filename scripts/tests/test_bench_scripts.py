@@ -767,25 +767,6 @@ def test_a_safety_dump_that_is_not_whole_stops_the_rollback_before_the_drop(lab)
     assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
 
 
-def test_the_import_does_not_warn_about_the_lines_its_own_first_run_rewrote(tmp_path):
-    same = next(line for line in (SCRIPTS / "fleet-install" / "import-control-plane.sh").read_text().splitlines() if line.startswith("same() {"))
-
-    def is_same(a: Path, b: Path) -> bool:
-        return subprocess.run(["bash", "-c", same + '\nsame "$1" "$2"', "_", str(a), str(b)]).returncode == 0
-    for d in ("bundle", "here"):
-        (tmp_path / d).mkdir()
-    bundle, here = tmp_path / "bundle" / "fleet.conf", tmp_path / "here" / "fleet.conf"
-    bundle.write_text("FLEET_PUBLIC_URL=http://old-hub.example.test:8931\nSEMAPHORE_URL=http://old-hub.example.test:3002\nKUMA_URL=http://observer.example.test:3001\n")
-    here.write_text("FLEET_PUBLIC_URL=http://new-hub.example.test:8931\nSEMAPHORE_URL=http://new-hub.example.test:3002\nKUMA_URL=http://observer.example.test:3001\n")
-    assert is_same(bundle, here)                                              # only what the import rewrites differs
-    here.write_text(here.read_text().replace("observer", "elsewhere"))
-    assert not is_same(bundle, here)                                          # a real difference is still named
-    a, b = tmp_path / "bundle" / "fleet.yml", tmp_path / "here" / "fleet.yml"
-    a.write_text("FLEET_PUBLIC_URL=one\n")
-    b.write_text("FLEET_PUBLIC_URL=two\n")
-    assert not is_same(a, b)                                                  # and the exception is fleet.conf's alone
-
-
 # ---- a copy: a fork that adds nothing, taken from its upstream
 
 def add_copy(lab, name="lending", owner="frappe", own_change=False):

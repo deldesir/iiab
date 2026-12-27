@@ -6,7 +6,7 @@
 # backup conf + passphrase files, the lease signing key), /var/lib/fleet state (no venv), the fleet site (database +
 # files + site_config), every other site on the hub bench the same way (under erp/<site>/), Snipe-IT's database and
 # uploads when roles/snipeit is on the hub, the fleet_ops app source, Semaphore config
-# + database dump, the tailnet nginx listener, Uptime Kuma data (only if it moves too).
+# + database dump, the tailnet nginx listener, the hub's own settings (reference/), Uptime Kuma data (only if it moves too).
 # Output: /library/backups/control-plane-export-<stamp>.tar.gpg. Prints no secrets.
 # Run nightly by fleet-export.timer: the bundle doubles as the hub's own backup, which the observer's
 # fleet-backup-mail pulls and mails; the newest KEEP (7) bundles stay under /library/backups.
@@ -14,6 +14,7 @@ set -euo pipefail
 STAMP=$(date +%Y%m%d-%H%M%S); OUT=${1:-/library/backups/control-plane-export-$STAMP.tar.gpg}
 B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passphrase
 [ -s "$PASS" ] || { echo "missing $PASS"; exit 2; }
+[ ! -e /etc/iiab/fleet-quiet ] || { echo "this hub is quiet (fleet hub): the acting hub's export is the one to keep"; exit 2; }
 T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T" "$OUT.part"' EXIT
 mkdir -p "$T/etc/iiab" "$T/var/lib" "$T/site" "$T/app" "$T/semaphore" "$T/nginx" "$T/kuma"
 for f in fleet.yml fleet.conf fleet-catalog.yml second-brain-offsite.conf fleet-backup.conf fleet-backup.passphrase fleet-lease.key fleet-lease.pub; do
@@ -57,13 +58,25 @@ if [ -f /opt/iiab/snipe-it/.env ]; then
 fi
 echo "=== app source (private repository)"
 rsync -a --exclude __pycache__ --exclude .git $B/apps/fleet_ops/ "$T/app/fleet_ops/"
-git -C $B/apps/fleet_ops rev-parse HEAD > "$T/app/fleet_ops.commit" 2>/dev/null || true
+COMMIT=$(sudo -u frappe git -C $B/apps/fleet_ops rev-parse HEAD) || echo "WARN: the commit of fleet_ops is not known"
+echo "${COMMIT:-}" > "$T/app/fleet_ops.commit"
 if [ -f /etc/semaphore/config.json ]; then
   echo "=== semaphore"; cp -a /etc/semaphore/config.json "$T/semaphore/"
   # shellcheck disable=SC2024  # the redirect runs as root on purpose: the postgres user cannot write root's temp dir
   sudo -u postgres pg_dump -Fc semaphore > "$T/semaphore/semaphore.pgdump"
 fi
 [ -f /etc/nginx/sites-enabled/fleet-tailnet.conf ] && cp -a /etc/nginx/sites-enabled/fleet-tailnet.conf "$T/nginx/"
+# What another machine needs to take this one's place, beside the records: the hub's own IIAB settings, its web
+# server files, the bench's apps with their commits, and the boxes' host keys (the hub's ssh asks for a known host).
+echo "=== the hub's own settings (reference/)"; mkdir -p "$T/reference/nginx"
+for f in /etc/iiab/local_vars.yml /root/.ssh/known_hosts; do [ ! -f "$f" ] || cp -a "$f" "$T/reference/"; done
+ADDR=$(tailscale ip -4 2>/dev/null | head -1 || true)       # and this hub's own, which the next one asks whether it is quiet
+[ -z "$ADDR" ] || for k in /etc/ssh/ssh_host_*_key.pub; do [ ! -f "$k" ] || echo "$ADDR $(cut -d' ' -f1,2 "$k")"; done >> "$T/reference/known_hosts"
+cp -a /etc/nginx/sites-enabled/. "$T/reference/nginx/" 2>/dev/null || true
+for a in "$B"/apps/*/; do
+  g() { sudo -u frappe git -C "$a" "$@" 2>/dev/null; }
+  echo "$(basename "$a") $( (g remote get-url upstream || g remote get-url origin || echo -) | sed 's#//[^/@]*@#//#') $(g symbolic-ref -q --short HEAD || echo -) $(g rev-parse HEAD || echo -)"
+done > "$T/reference/apps.txt"
 if [ "${WITH_KUMA:-0}" = 1 ] && [ -d /library/uptime-kuma ]; then
   echo "=== uptime kuma data"; systemctl stop uptime-kuma; cp -a /library/uptime-kuma "$T/kuma/"; systemctl start uptime-kuma
 fi
@@ -71,7 +84,8 @@ cat > "$T/MANIFEST.txt" <<M
 control-plane export from $(hostname -f 2>/dev/null || hostname) at $STAMP
 site: $SITE  app commit: $(cat "$T/app/fleet_ops.commit" 2>/dev/null)
 snipeit/: Snipe-IT database dump + files.tar (.env, storage/app, public/uploads), when installed; restore = import the dump, untar over the install; workdir.tar = the folder named by SNIPEIT_WORKDIR, when set; restore = untar beside its parent into /root
-erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by hand: bench --site <site> restore erp/<site>/<db>.sql.gz --with-public-files ... --with-private-files ...
+erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by import-control-plane.sh --own-sites on a bench that carries their apps
+reference/: the hub's local_vars.yml, web server files, known_hosts, and the bench's apps (name, address, branch, commit)
 import with: import-control-plane.sh $OUT
 M
 # Written beside its final name and read back to its end before it takes that name: the mailer and

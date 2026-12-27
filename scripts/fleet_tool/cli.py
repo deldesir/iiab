@@ -66,6 +66,9 @@ accept id, alias or host; output shows "id alias".
   fleet keys trust NAME FILE.pub [--box ID]   put a public key on the list, for every box or one
   fleet keys apply [ID...|--all]          add the listed keys that are missing; removes nothing
 
+  fleet hub [quiet|act]                   whether this machine acts as the hub; a hub restored from an
+                                          export is quiet: it shows the fleet and acts on nothing
+
 Roles: hub (runs this control plane), observer (runs the monitor and
 fleet-backup-mail), till, customer.
 Connectivity: public boxes are probed over https on their host; tailnet boxes over http on
@@ -81,6 +84,7 @@ from .checks import cmd_check, cmd_digest, cmd_list, cmd_status, cmd_tailnet
 from .config import MUTATING, acquire_lock, load_inventory
 from .deploy import cmd_agent_token, cmd_deploy_agent, cmd_hostname, cmd_vars
 from .editions import cmd_edition
+from .hub import cmd_hub, refuse_when_quiet
 from .identity import cmd_onboard, cmd_rename
 from .lifecycle import cmd_dunning, cmd_export, cmd_offboard, cmd_resume, cmd_suspend
 from .apps import cmd_apps
@@ -100,7 +104,7 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
             "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys, "apps": cmd_apps,
-            "edition": cmd_edition}
+            "edition": cmd_edition, "hub": cmd_hub}
 
 
 BY_ROLE_HELP = ("move the box onto the agent's IIAB role: its checkout brought to master first (a box on an edition "
@@ -113,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="the inventory, in canary order")
     sub.add_parser("status", help="the last check of every box")
     sub.add_parser("tailnet", help="our nodes as the tailnet sees them from this hub")
+    p = sub.add_parser("hub", help="whether this machine acts as the hub; quiet stops it, act starts it when no other hub acts")
+    p.add_argument("action", nargs="?", choices=["quiet", "act"]); p.add_argument("--reason", default="put quiet by hand")
+    p.add_argument("--own-sites", action="store_true", help="quiet: pause the other sites of this bench too, when another machine takes them over; act: wake those that wait")
+    p.add_argument("--other-hub", choices=["off", "quiet", "none"], help="act: where the other hub stands, which is checked (two hubs never act at once)")
+    p.add_argument("--other-url", metavar="URL", help="where the other hub's console answers, http://ADDRESS:8931 (an import writes it down, and so does quiet with this option)")
     p = sub.add_parser("check", help="check boxes: OK / WARN / CRIT / STALE with findings; feeds the monitors and the digest")
     p.add_argument("ids", nargs="*", help="box ids, aliases or hosts (none = every box)")
     p.add_argument("--all", action="store_true", help="every box (also sends the fleet-wide heartbeat)")
@@ -240,6 +249,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
+    refuse_when_quiet(a)              # a hub restored from an export reads its own files and acts on nothing
+    if a.cmd == "hub":                # answers on a machine that has no inventory too
+        return cmd_hub(a)
     if a.cmd in MUTATING:
         _HELD.append(acquire_lock())   # held until exit: the nightly check and a console command never interleave their writes
     inv = load_inventory()

@@ -6,7 +6,11 @@
 set -euo pipefail
 LOG=${FLEET_STATE:-/var/lib/fleet}/semaphore-install.log; exec >>"$LOG" 2>&1
 VER=2.19.16; CONF_DIR=/etc/semaphore; CONF=$CONF_DIR/config.json; FLEET_CONF=/etc/iiab/fleet.conf
-TAILIP=$(tailscale ip -4); PORT=3002
+# The address the console's door opens on: this machine's on the VPN; before it has joined, no door.
+TAILIP=$(tailscale ip -4 2>/dev/null | head -1 || true); TAILIP=${TAILIP:-127.0.0.1}; PORT=3002
+QUIET=/etc/iiab/fleet-quiet     # a hub that shows the fleet and acts on nothing: the console stays off
+fingerprint() { { cat /usr/local/bin/semaphore "$CONF" 2>/dev/null || true; } | sha256sum; }   # on a first install neither is there
+BEFORE=$(fingerprint)
 echo "=== $(date +%T) binary"
 id semaphore >/dev/null 2>&1 || useradd -r -m -d /var/lib/semaphore -s /usr/sbin/nologin semaphore
 install -d -o semaphore -g semaphore -m 0750 /var/lib/semaphore /var/lib/semaphore/tmp
@@ -53,14 +57,17 @@ k() { head -c 32 /dev/urandom | base64; }
   "max_parallel_tasks": 2
 }
 JSON
-# an install made before the console moved behind NGINX still names the tailnet address
-python3 - "$CONF" <<'PY'
+# an install made before the console moved behind NGINX still names the tailnet address, and one made before this
+# machine joined the VPN names no address the browsers can reach
+python3 - "$CONF" "$TAILIP" "$PORT" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
-if c.get("interface") != "127.0.0.1":
-    c["interface"] = "127.0.0.1"
-    json.dump(c, open(sys.argv[1], "w"), indent=2)
-    print("the console now answers on this machine only")
+new = {**c, "interface": "127.0.0.1"}
+if c.get("web_host") == f"http://127.0.0.1:{sys.argv[3]}":
+    new["web_host"] = f"http://{sys.argv[2]}:{sys.argv[3]}"
+if new != c:
+    json.dump(new, open(sys.argv[1], "w"), indent=2)
+    print("the console answers on this machine only, and names itself", new["web_host"])
 PY
 chown semaphore:semaphore $CONF; chmod 0600 $CONF
 grep -q "^SEMAPHORE_URL=" $FLEET_CONF 2>/dev/null || printf 'SEMAPHORE_URL=http://%s:%s\nSEMAPHORE_ADMIN_USER=fleet\nSEMAPHORE_ADMIN_PASSWORD=%s\n' "$TAILIP" "$PORT" "$ADMPW" >> $FLEET_CONF
@@ -92,6 +99,8 @@ cat > /etc/systemd/system/semaphore.service <<UNIT
 Description=Semaphore UI (fleet runbooks; behind NGINX)
 After=network-online.target tailscaled.service postgresql-iiab.service
 Wants=network-online.target
+# a quiet hub (fleet hub) starts nothing
+ConditionPathExists=!$QUIET
 
 [Service]
 User=semaphore
@@ -108,9 +117,17 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload; systemctl enable -q semaphore; systemctl restart semaphore
-for _ in $(seq 1 20); do curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/api/ping" && break; sleep 2; done
-echo "ping on this machine: $(curl -s -m 5 http://127.0.0.1:$PORT/api/ping)"
+systemctl daemon-reload
+if [ -e "$QUIET" ]; then
+  systemctl disable -q --now semaphore; echo "this hub is quiet (fleet hub): the console is installed and stays off"
+else
+  systemctl enable -q semaphore
+  # A restart ends the task that runs in the console, so only a new version or configuration asks for one.
+  if [ "$BEFORE" = "$(fingerprint)" ] && systemctl is-active -q semaphore; then echo "nothing changed: not restarted"; else systemctl restart semaphore; fi
+  for _ in $(seq 1 20); do curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/api/ping" && break; sleep 2; done
+  echo "ping on this machine: $(curl -s -m 5 http://127.0.0.1:$PORT/api/ping)"
+fi
+[ "$TAILIP" != 127.0.0.1 ] || { echo "not on the VPN yet: no door; run this again once it has joined"; echo "=== $(date +%T) SEMAPHORE-INSTALL-OK on this machine only"; exit 0; }
 echo "=== $(date +%T) the door on the tailnet address"
 DOOR=/etc/nginx/sites-enabled/semaphore-tailnet.conf
 cat > $DOOR <<NGINX
@@ -141,6 +158,7 @@ NGINX
 chmod 0644 $DOOR
 nginx -t 2>&1 || { rm -f $DOOR; echo "SEMAPHORE-INSTALL-FAILED: NGINX refused the door; it was removed"; exit 1; }
 systemctl reload nginx
+[ ! -e "$QUIET" ] || { echo "=== $(date +%T) SEMAPHORE-INSTALL-OK, off while this hub is quiet"; exit 0; }
 for _ in $(seq 1 10); do PONG=$(curl -s -m 5 "http://$TAILIP:$PORT/api/ping" || true); [ -n "$PONG" ] && break; sleep 1; done
 echo "ping through the door: ${PONG:-no answer after ten seconds}"
 echo "=== $(date +%T) SEMAPHORE-INSTALL-OK http://$TAILIP:$PORT"

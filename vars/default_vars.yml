@@ -614,6 +614,10 @@ olivetin_enabled: False
 fleet_agent_install: False
 fleet_agent_enabled: False
 
+# The machine a fleet is managed from: the fleet command, its timers, the fleet site and the task console -- see roles/fleet_hub
+fleet_hub_install: False
+fleet_hub_enabled: False
+
 # One fixed command that prints a status page made by a script from a git repository -- see roles/status_page
 status_page_install: False
 status_page_enabled: False

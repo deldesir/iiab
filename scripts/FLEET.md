@@ -12,6 +12,7 @@ and contacts live in the hub's private inventory, never in this repository.
 | Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), platform (frappe / iiab), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
 | Agent role | `roles/fleet_agent` (its README) | installs the agent on a box the IIAB way, from a marked block of the box's `local_vars.yml` and a root-only secret file the hub writes; `fleet deploy-agent` and `fleet lease deploy` run it where the box's checkout carries it, and move a box onto it with `--by-role` |
+| Hub role | `roles/fleet_hub` (its README) | installs the hub's side on a machine with ERPNext: the command, its units, the fleet site, the task console |
 | Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
 | Editions | `/etc/iiab/fleet-releases/edition-YYYY.MM.manifest` (`kind=edition`) and `scripts/edition-run.sh` | the distribution's dated release for a box without a bench: cut, rehearsed, published to a line; the script moves a box to it, checks first, returns it |
@@ -864,8 +865,8 @@ today's arrivals, future and tentative bookings, housekeeping and a room out of 
 
 ## Installing the control plane on a hub
 
-To rebuild or move an existing control plane, use `scripts/fleet-install/export-control-plane.sh`
-on the old hub and `import-control-plane.sh` on the new one. The list below is what those scripts install, for a first build by hand.
+On a machine with ERPNext, `./runrole fleet_hub` installs the fleet command, its units, the fleet site and
+the task console (`roles/fleet_hub`). The list below says what each piece is, and covers the ones the role leaves out.
 
 - `bash scripts/fleet-install/install-fleet.sh`: the entry point to `/usr/local/sbin/fleet`, the
   package to `/usr/local/lib/fleet_tool`, `fleet-kuma-seed` beside the entry point (copies, not
@@ -915,6 +916,84 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
   box are lists built from the inventory, each entry `id · alias (business)`, so a box is
   told apart by whichever of the three one knows; `install-fleet.sh` re-runs the seed, so
   the lists follow the inventory at every update of the tool.
+
+## A hub restored from its export
+
+`fleet-export.timer` writes the hub's own state each night as one encrypted file
+(`/library/backups/control-plane-export-*.tar.gpg`). `import-control-plane.sh` restores it on another machine,
+to have a second hub at hand or to move the hub. Two hubs never act at once, so the restored one is quiet: it
+shows the fleet and acts on nothing.
+
+On the other machine, with this repository's checkout:
+
+1. `./runrole erpnext`, then `./runrole fleet_hub`. Everything that needs the Internet happens here.
+2. The fleet passphrase in `/etc/iiab/fleet-backup.passphrase` (0600), and the newest export. A machine that holds
+   both holds the whole fleet's records, so its disk should be encrypted.
+3. `bash scripts/fleet-install/import-control-plane.sh BUNDLE.tar.gpg`. It says what came back and what did not.
+
+The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
+`--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
+one for good. They then exist twice: here they wait, paused, until `fleet hub act --own-sites`, and on the other
+machine they go on until `fleet hub quiet --own-sites` pauses them there. A site already in use on this machine is
+left as it is.
+
+What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
+
+- `fleet` answers what it reads on this machine (`list`, `status`, `digest`, `lease status|show`,
+  `manifest list|show`, `edition list|show`, `vars show`) and refuses every other command;
+- the nightly units and the task console look for the file and do not start, after a restart too;
+- the restored sites run no scheduled job and send no mail (Frappe's `pause_scheduler` and `mute_emails`);
+- after an import, the lease signing key and the day-code secrets are not on the machine. They stay in the export.
+
+`fleet hub` says whether a machine acts or is quiet, since when, and from which export. It reads the units, the
+sites and the running fleet commands, and names whatever still acts.
+
+### To let the restored hub act
+
+When the first hub still runs, these come first, on it, since a quiet hub does none of them:
+
+1. The new machine in the inventory (`fleet onboard`), and its root key on every box: `fleet keys trust "second hub"
+   KEY.pub`, then `fleet keys apply --all`.
+2. A last export, `systemctl start fleet-export.service`, then `fleet hub quiet --other-url http://ADDRESS:8931` with
+   the new machine's address (and `--own-sites` when it takes those over too). The address is what this machine asks
+   before it ever acts again.
+
+When it is lost, the newest export is last night's, the new machine's record is written into the inventory by
+hand, and a machine that already has a key on the boxes puts the new one there. An export carries no root key.
+
+Then on the new machine:
+
+3. The newest export once more: `import-control-plane.sh BUNDLE.tar.gpg` (with `--own-sites` when this machine takes
+   those over), then `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`.
+4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
+   which has its address as `host`. The other record takes `role: customer`. A record of the other machine's own ERP
+   site loses `local: true` too, or keeps it and gets this machine's address when the site moves here. `fleet hub
+   act` refuses until then.
+5. `fleet hub act --other-hub quiet`, or `off` (with `--own-sites` when the other sites start here now). With `quiet` it asks the other hub over ssh and takes only its own
+   answer. With `off` it tries the other hub's web address, a ping and its ssh port, refuses on any answer, and
+   refuses too when no box of the inventory answers, since this machine may then be the one without a network.
+   Silence is still no proof that the other machine is off. It may only have lost its network, and its timers go
+   on without one, so look at the machine.
+6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
+   observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
+   the task console (`console-link.py`).
+   The check now names the other hub's root key as not on the list, on every box, until that key is trusted (`fleet
+   keys trust`) or taken off.
+
+The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its
+place. A clone that was there keeps its history.
+
+### When the first hub comes back
+
+It still has its timers, and they catch up on what they missed as soon as it starts. So, before it is connected
+again, create `/etc/iiab/fleet-quiet` on it, then run `fleet hub quiet --other-url http://ADDRESS:8931` with the
+address of the hub that acts, which it asks before it acts again. The file does nothing on a hub whose tool is older than it, so a first hub gets this
+version while it still acts.
+
+To make it the acting hub again, the same steps run the other way round, with a last export of the hub that acted
+meanwhile. Its bench is brought up to date first: a database does not go back to an older version of its apps. The
+other sites of the bench do not come back by the import, which leaves the first hub's own copies as they are. When
+people worked in them on the other machine, a backup of each is restored here by hand before `--own-sites`.
 
 ## Manifest format
 

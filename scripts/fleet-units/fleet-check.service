@@ -2,6 +2,8 @@
 Description=Fleet health check across every managed Frappe box (writes /var/lib/fleet, then sends the digest)
 After=network-online.target
 Wants=network-online.target
+# a quiet hub (fleet hub) starts nothing
+ConditionPathExists=!/etc/iiab/fleet-quiet
 
 [Service]
 Type=oneshot
