@@ -53,6 +53,12 @@
     virtualenv_command: python3 -m venv
   when: fleet_hub_venv.rc != 0
 
+# The console's app comes from an export as plain files, on a machine that may be offline by then.
+- name: Install what builds a Frappe app (flit_core) in the bench's environment
+  ansible.builtin.command: sudo -u frappe -H bash -lc 'cd {{ fleet_hub_bench }} && ~/.local/bin/uv pip install --python env/bin/python "flit_core>=3.4,<4"'
+  register: fleet_hub_flit
+  changed_when: "'Installed' in fleet_hub_flit.stderr"
+
 - name: Is the fleet site on the bench, with ERPNext in it?
   ansible.builtin.command: sudo -u frappe -H bash -lc 'cd {{ fleet_hub_bench }} && bench --site fleet.local list-apps'
   register: fleet_hub_site_apps
@@ -76,7 +82,7 @@
 
 - name: Install the task console, Semaphore (log in /var/lib/fleet/semaphore-install.log)
   ansible.builtin.command: bash {{ fleet_hub_scripts }}/fleet-install/semaphore-install.sh
-  changed_when: true   # it brings the version the script names, keeps the keys and the database, and restarts the service
+  changed_when: true   # it brings the version the script names and keeps the keys and the database; it restarts the console only when one of them changed
   when: fleet_hub_console
 
 - name: Record (final) disk space used
