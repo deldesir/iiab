@@ -99,6 +99,13 @@ ADDR=$(tailscale ip -4 2>/dev/null | head -1 || true)
 [ -n "$ADDR" ] || { ADDR=127.0.0.1; warn "this machine is not on the VPN: the consoles answer here only. Join it, then run this import again"; }
 sed -i "s#^FLEET_PUBLIC_URL=.*#FLEET_PUBLIC_URL=http://$ADDR:8931#; s#^SEMAPHORE_URL=.*#SEMAPHORE_URL=http://$ADDR:3002#" "$ETC/fleet.conf"
 
+# The boxes' host keys: the fleet command's ssh refuses a machine it does not know.
+if [ -f "$T/reference/known_hosts" ]; then
+  install -d -m 0700 "$ROOT/root/.ssh"; touch "$ROOT/root/.ssh/known_hosts"
+  grep -vxFf "$ROOT/root/.ssh/known_hosts" "$T/reference/known_hosts" > "$T/known" || true
+  cat "$T/known" >> "$ROOT/root/.ssh/known_hosts"; chmod 0600 "$ROOT/root/.ssh/known_hosts"
+fi
+
 step "the console's app"
 rsync -a --delete "$T/app/fleet_ops/" "$B/apps/fleet_ops/"; chown -R frappe:frappe "$B/apps/fleet_ops"
 importable() { asf "env/bin/python -c 'import fleet_ops'" 2>/dev/null; }
@@ -161,7 +168,11 @@ PY
   done
   chown -R frappe:frappe "$B/sites/$site"
   missing=$(comm -23 <(mysql -N "$db" -e 'select app_name from `tabInstalled Application`' | sort -u) <(sort -u "$B/sites/apps.txt") | xargs)
-  [ -z "$missing" ] || { warn "$site: its data is here, and the bench lacks the apps it uses: $missing. Add them to erpnext_extra_apps in $ETC/local_vars.yml, run './runrole --reinstall erpnext', then this import again"; return 0; }
+  if [ -n "$missing" ]; then
+    warn "$site: its data is here, and the bench lacks the apps it uses: $missing. Add them to erpnext_profile_apps in $ETC/local_vars.yml, run './runrole --reinstall erpnext', then this import again"
+    for x in $missing; do sed -n "s/^$x \([^ ]*\) \([^ ]*\) .*/  $x: \1 (\2)/p" "$T/reference/apps.txt" 2>/dev/null || true; done
+    return 0
+  fi
   asf "bench --site $site migrate && bench --site $site clear-cache" >"$T/migrate-$site.log" 2>&1 \
     || { tail -5 "$T/migrate-$site.log"; warn "$site: its data is here, and its migration to this bench's version failed"; }
 }
@@ -217,6 +228,7 @@ LINE="fleet site:"
 for d in 'Managed Box' Customer Subscription 'Sales Invoice' 'Fleet Check'; do n=$(count "$d"); LINE+=" $d ${n:-unreadable},"; [ -n "$n" ] || warn "the fleet site's $d records cannot be read"; done
 echo "${LINE%,}"
 echo "left in the bundle: the lease signing key and the day-code secrets (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one"
+[ ! -d "$T/reference" ] || echo "beside it in the bundle: reference/, the other hub's local_vars.yml, web server files and list of apps"
 echo "not in the bundle: the hub's own key, which every box must accept before this machine can act on it"
 sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
 "$FLEET" hub || warn "this hub is not quiet yet (above)"

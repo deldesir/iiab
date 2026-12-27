@@ -253,7 +253,7 @@ def test_the_task_console_installs_on_a_machine_that_never_had_one(tmp_path):
 
 STUBS = {"id": "echo 0", "systemctl": "", "sudo": "",
          # a new bench: its databases hold tables and no company; everything else is swallowed
-         "mysql": 'case "$*" in *information_schema*) echo 90 ;; *tabCompany*) cat "$(dirname "$0")/companies" ;; *"count(*)"*) echo 3 ;; *-e*) ;; *) cat ;; esac', "nginx": "", "chown": "", "tailscale": "exit 1",
+         "mysql": 'case "$*" in *information_schema*) echo 90 ;; *tabCompany*) cat "$(dirname "$0")/companies" ;; *"count(*)"*) echo 3 ;; *app_name*) cat "$(dirname "$0")/apps" ;; *-e*) ;; *) cat ;; esac', "nginx": "", "chown": "", "tailscale": "exit 1",
          "install": 'while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift ;; -*) ;; *) mkdir -p "$1" ;; esac; shift; done'}
 
 
@@ -270,6 +270,7 @@ def lab(tmp_path):
     stubs = tmp_path / "bin"
     stubs.mkdir()
     (stubs / "companies").write_text("0\n")
+    (stubs / "apps").write_text("frappe\nerpnext\n")
     log = tmp_path / "calls"
     for name, body in STUBS.items():
         (stubs / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{body}\n')
@@ -278,7 +279,7 @@ def lab(tmp_path):
                                                  f'[ "$1" != list ] || {{ echo id; grep -o "box-[0-9]*" "{root}/etc/iiab/fleet.yml"; }}\n')
     for p in [*stubs.iterdir(), root / "usr/local/sbin/fleet"]:
         p.chmod(0o755)
-    for d in ("etc/iiab/fleet-releases", "etc/iiab/fleet-lease-codes", "var/lib/fleet/leases", "var/lib/fleet/checks/box-002", "site", "app/fleet_ops/fleet_ops/public", "semaphore", "nginx",
+    for d in ("etc/iiab/fleet-releases", "etc/iiab/fleet-lease-codes", "var/lib/fleet/leases", "var/lib/fleet/checks/box-002", "site", "app/fleet_ops/fleet_ops/public", "semaphore", "nginx", "reference",
               "erp/shop.local", "snipeit"):
         (src / d).mkdir(parents=True)
     key_pair(src / "etc/iiab/fleet-lease.key")
@@ -289,7 +290,9 @@ def lab(tmp_path):
                       "var/lib/fleet/leases/box-002.json": "{}", "var/lib/fleet/checks/box-002/one.json": "{}", "app/fleet_ops/pyproject.toml": "",
                       "site/site_config.json": json.dumps(site), "erp/shop.local/site_config.json": json.dumps({**site, "db_name": "_shop"}),
                       "semaphore/config.json": '{"access_key_encryption": "old", "cookie_hash": "old", "cookie_encryption": "old"}', "semaphore/semaphore.pgdump": "",
-                      "nginx/fleet-tailnet.conf": "server {\n    listen 10.9.0.99:8931;\n}\n", "snipeit/files.tar": ""}.items():
+                      "nginx/fleet-tailnet.conf": "server {\n    listen 10.9.0.99:8931;\n}\n", "snipeit/files.tar": "",
+                      "reference/known_hosts": "shop.example.test ssh-ed25519 AAAA\nother.example.test ssh-ed25519 BBBB\n",
+                      "reference/apps.txt": "crm https://example.test/crm.git develop abc\nerpnext https://example.test/erpnext.git develop def\n"}.items():
         (src / rel).write_text(text)
     for d in ("site", "erp/shop.local"):
         subprocess.run(["bash", "-c", f"echo 'select 1;' | gzip > '{src}/{d}/20261226-x-database.sql.gz'"], check=True)
@@ -447,6 +450,22 @@ def test_records_that_cannot_be_read_are_not_called_restored(lab):
     fleet.write_text(fleet.read_text().replace('[ "$1" != list ]', '[ "$1" != list ] || exit 1; [ "$1" != list ]'))
     rc, out = lab.run()
     assert rc == 1 and "the inventory names 1 boxes and the fleet command here shows 0" in out and "IMPORT-OK" not in out
+
+
+def test_the_boxes_host_keys_are_added_once(lab):
+    (lab.root / "root/.ssh").mkdir(parents=True)
+    (lab.root / "root/.ssh/known_hosts").write_text("mine.example.test ssh-ed25519 CCCC\nshop.example.test ssh-ed25519 AAAA\n")
+    lab.run()
+    lab.run()
+    assert (lab.root / "root/.ssh/known_hosts").read_text().splitlines() == [
+        "mine.example.test ssh-ed25519 CCCC", "shop.example.test ssh-ed25519 AAAA", "other.example.test ssh-ed25519 BBBB"]
+
+
+def test_a_site_whose_app_is_missing_is_named_with_where_the_app_comes_from(lab):
+    (lab.companies.parent / "apps").write_text("crm\nerpnext\n")
+    rc, out = lab.run()
+    assert rc == 1 and "lacks the apps it uses: crm." in out and "  crm: https://example.test/crm.git (develop)" in out
+    assert not [c for c in lab.calls() if "bench --site fleet.local migrate" in c]
 
 
 def test_mail_and_tasks_that_waited_in_the_export_do_not_start_here(lab):
