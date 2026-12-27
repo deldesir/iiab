@@ -95,6 +95,26 @@
     - name: "Stop: wkhtmltopdf could not be installed on this OS"
       ansible.builtin.debug:
         msg: "wkhtmltopdf is unavailable here: PDF printing (invoices, receipts) will not work until it is installed by hand. The ERPNext install continues."
+
+# Frappe downloads Chromium for the PDFs its own engine leaves out, without the system
+# libraries it loads. scripts/bench-upgrade.sh adds the same list to a box installed earlier.
+- name: Install the libraries Chromium needs
+  ansible.builtin.apt:
+    name:
+      - libasound2t64
+      - libatk-bridge2.0-0t64
+      - libatk1.0-0t64
+      - libatspi2.0-0t64
+      - libgbm1
+      - libnss3
+      - libxcomposite1
+      - libxdamage1
+      - libxfixes3
+      - libxkbcommon0
+      - libxrandr2
+    state: present
+  when: erpnext_enabled | bool
+
 - name: GIT HOOKS - run 'git_hooks' role (the system-wide hooks; ./runrole git_hooks updates them on their own)
   ansible.builtin.include_role:
     name: git_hooks
