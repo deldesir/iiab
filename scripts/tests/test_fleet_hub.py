@@ -367,7 +367,7 @@ class Tree:
             self.program(name)
         self.program("id", "echo 0")
         self.program("tailscale", "echo 10.9.0.7")
-        self.program("hostname", "echo 192.0.2.5 10.9.0.7")
+        self.program("hostname", "echo 10.8.0.5 10.9.0.7")
 
     def program(self, name, body=""):
         (self.bin / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{self.log}"\n{body}\n')
@@ -402,14 +402,14 @@ def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, 
     (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
     (tree.root / "scripts/fleet-kuma-seed").write_text("")
     (tree.root / "etc/semaphore/config.json").write_text("{}")
-    (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://192.0.2.5:8931\nSEMAPHORE_URL=http://127.0.0.1:3002\nKUMA_URL=http://192.0.2.5:3001\n")
+    (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://10.8.0.5:8931\nSEMAPHORE_URL=http://127.0.0.1:3002\nKUMA_URL=http://10.8.0.5:3001\n")
     if is_quiet:
         (tree.root / "etc/iiab/fleet-quiet").write_text("restored\n")
     tree.program("systemctl", "exit 0" if runs else "exit 3")
     rc, out = tree.run("install-fleet.sh")
     assert rc == 0 and bool([c for c in tree.asked("python3") if "semaphore-seed.py" in c]) == filled, out
     assert (tree.root / "etc/iiab/fleet.conf").read_text() == (                # written before it joined the VPN, brought to its address there
-        "FLEET_PUBLIC_URL=http://10.9.0.7:8931\nSEMAPHORE_URL=http://10.9.0.7:3002\nKUMA_URL=http://192.0.2.5:3001\n")
+        "FLEET_PUBLIC_URL=http://10.9.0.7:8931\nSEMAPHORE_URL=http://10.9.0.7:3002\nKUMA_URL=http://10.8.0.5:3001\n")
 
 
 def test_an_address_somebody_chose_stays(tree):
