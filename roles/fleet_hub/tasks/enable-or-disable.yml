@@ -7,8 +7,10 @@
   register: fleet_hub_files
 
 # A hub restored from an export is quiet: a run of this role never starts it (fleet hub act does).
-- name: Whether this machine acts as the hub (enabled, with an inventory, and not quiet)
+# A new hub has no inventory yet and keeps its task console, which install-fleet.sh fills.
+- name: Whether the task console runs here (enabled, not quiet), and whether this machine acts as the hub (with an inventory too)
   ansible.builtin.set_fact:
+    fleet_hub_console_runs: "{{ fleet_hub_console and fleet_hub_enabled and not fleet_hub_files.results[1].stat.exists }}"
     fleet_hub_acts: "{{ fleet_hub_enabled and fleet_hub_files.results[0].stat.exists and not fleet_hub_files.results[1].stat.exists }}"
 
 - name: Install the units in /etc/systemd/system, from the hub's checkout
@@ -25,32 +27,23 @@
     daemon_reload: true
   when: fleet_hub_units.changed
 
+# Before the fleet command, whose script fills the console's forms when it runs.
+- name: Start the task console, or stop it when 'fleet_hub_enabled' is False or this hub is quiet
+  ansible.builtin.systemd:
+    name: semaphore.service
+    enabled: "{{ fleet_hub_console_runs }}"
+    state: "{{ 'started' if fleet_hub_console_runs else 'stopped' }}"
+  when: fleet_hub_console
+
 # Copies, so the running hub never depends on which branch the checkout is on. The script also brings the task
-# console's forms to the inventory, on a hub that is not quiet.
+# console's forms to the inventory, when the console runs.
 - name: Install the fleet command in /usr/local/sbin and its package in /usr/local/lib, from the hub's checkout
   ansible.builtin.command: bash {{ fleet_hub_scripts }}/fleet-install/install-fleet.sh
   changed_when: true
 
-- name: Enable & (Re)Start the task console and the nightly timers, when this machine acts as the hub
+- name: Start the nightly timers when this machine acts as the hub, or stop them
   ansible.builtin.systemd:
     name: "{{ item }}"
-    enabled: true
-    state: started
-  with_items: "{{ (['semaphore.service'] if fleet_hub_console else []) + fleet_hub_timers }}"
-  when: fleet_hub_acts
-
-- name: Disable & Stop the nightly timers, when it does not
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    enabled: false
-    state: stopped
+    enabled: "{{ fleet_hub_acts }}"
+    state: "{{ 'started' if fleet_hub_acts else 'stopped' }}"
   with_items: "{{ fleet_hub_timers }}"
-  when: not fleet_hub_acts
-
-# A new hub has no inventory yet and keeps its task console, which install-fleet.sh fills.
-- name: Disable & Stop the task console, when fleet_hub_enabled is False or this hub is quiet
-  ansible.builtin.systemd:
-    name: semaphore.service
-    enabled: false
-    state: stopped
-  when: fleet_hub_console and (not fleet_hub_enabled or fleet_hub_files.results[1].stat.exists)

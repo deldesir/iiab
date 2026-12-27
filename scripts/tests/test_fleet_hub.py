@@ -1,14 +1,15 @@
 """A hub restored from its export stays quiet: the fleet command's gate, the units, the role, and the import
 itself, run in a tree of its own with the machine's programs replaced by ones that write down what they are asked."""
-import fcntl
 import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from jinja2.nativetypes import NativeEnvironment
 
 from fleet_tool import cli, hub, lease
 
@@ -28,19 +29,23 @@ def key_pair(key):
 def machine(scratch, fake, monkeypatch):
     """This machine's own files in the scratch tree: a fleet site with one setting, the signing key and its pair, the task console, no quiet file.
     The inventory's own machine (hub.example.test) is this one."""
-    for name, path in {"QUIET": "fleet-quiet", "SITES": "sites", "LEASE_KEY": "fleet-lease.key", "PUSH_CONF": "fleet.conf", "INVENTORY": "fleet.yml", "STATE": "state",
+    for name, path in {"QUIET": "fleet-quiet", "SITES": "sites", "LEASE_KEY": "fleet-lease.key", "PUSH_CONF": "fleet.conf", "INVENTORY": "fleet.yml", "PROC": "proc",
                        "CONSOLE_CONF": "semaphore.json"}.items():
         monkeypatch.setattr(hub, name, scratch / path)
     monkeypatch.setattr(lease, "LEASE_KEY", scratch / "fleet-lease.key")
     monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "hub.example.test"})
     asked = fake.run_local
-    fake.alive = set()              # the programs that find the other hub's machine on: ping, timeout (its ssh port)
+    fake.alive = {("ping", "shop.example.test")}    # what finds a machine on: ping, or timeout (its ssh port); a shop answers
+    fake.seen = []                                  # each program asked for, and whether the quiet file was there by then
 
     def run_local(argv):
+        fake.seen.append((argv, hub.QUIET.exists()))
         if argv[0] == "openssl":
             return 0, subprocess.run(argv, capture_output=True, text=True).stdout, ""
-        return (0 if argv[0] in fake.alive else 1, "", "") if argv[0] in ("ping", "timeout") else asked(argv)
+        return (0 if (argv[0], argv[-1]) in fake.alive else 1, "", "") if argv[0] in ("ping", "timeout") else asked(argv)
     monkeypatch.setattr(fake, "run_local", run_local)
+    fake.hosts["hub-one.example.test"] = {"run": {"fleet hub": (0, "this machine acts as the hub")}}
+    (scratch / "proc").mkdir()
     (scratch / "sites" / "fleet.local").mkdir(parents=True)
     (scratch / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local"}')
     (scratch / "semaphore.json").write_text("{}")
@@ -114,11 +119,15 @@ def test_an_empty_or_unreadable_quiet_file_still_keeps_the_hub_quiet(machine):
 def test_quiet_stops_the_units_and_the_site_and_act_starts_them_again(machine, fake, capsys):
     assert cli.main(["hub", "quiet", "--reason", "back on the shelf"]) == 0
     assert hub.quiet_reason() == "back on the shelf"
-    assert site_conf(machine) == {"db_name": "_fleet_local", "pause_scheduler": 1, "mute_emails": 1}
+    assert site_conf(machine) == {"db_name": "_fleet_local", "pause_scheduler": 1, "mute_emails": 1, "before_fleet_quiet": {}}
     off = [c[1][3] for c in fake.calls if c[0] == "run_local" and c[1][:3] == ["systemctl", "disable", "--now"]]
     assert {"fleet-check.timer", "fleet-backup-pull.timer", "fleet-export.timer", "fleet-check.service", "semaphore.service"} <= set(off)
+    bench = ["systemctl", "try-restart", "frappe-bench-frappe-*.service"]          # its processes keep the settings they started with
+    assert all(there for argv, there in fake.seen if argv[:2] == ["systemctl", "disable"]) and (bench, True) in fake.seen
     fake.calls.clear()
+    fake.seen.clear()
     assert cli.main(["hub", "act", "--other-hub", "none"]) == 0
+    assert not any(there for argv, there in fake.seen if argv[:2] == ["systemctl", "enable"]) and (bench, False) in fake.seen
     assert hub.quiet_reason() is None and site_conf(machine) == {"db_name": "_fleet_local"}
     assert started(fake) == ["semaphore.service", *hub.TIMERS]
 
@@ -144,12 +153,42 @@ def test_a_scheduler_switched_on_again_in_the_site_is_seen(machine, capsys):
     assert "fleet.local has no pause_scheduler: 1" in capsys.readouterr().out
 
 
-def test_a_command_still_at_work_keeps_the_hub_from_being_called_quiet(machine, capsys):
-    with open(machine / "state" / ".lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        assert cli.main(["hub", "quiet"]) == 1
-    assert "a fleet command started earlier is still at work" in capsys.readouterr().out
+def process(machine, number, *argv):
+    (machine / "proc" / str(number)).mkdir()
+    (machine / "proc" / str(number) / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+
+
+@pytest.mark.parametrize("command", [["runrole", "box-002", "nginx"], ["backup-pull"], ["assistant", "setup", "box-002"], ["check", "--all"]], ids=" ".join)
+def test_a_command_still_at_work_keeps_the_hub_from_being_called_quiet(machine, capsys, command):
+    process(machine, 41, "python3", "/usr/local/sbin/fleet", *command)
+    assert cli.main(["hub", "quiet"]) == 1
+    assert f"`fleet {' '.join(command[:2])}` is at work (process 41)" in capsys.readouterr().out
+
+
+def test_a_command_that_reads_and_other_programs_do_not_count_as_at_work(machine):
+    process(machine, 41, "python3", "/usr/local/sbin/fleet", "hub", "quiet")
+    process(machine, 42, "bash", "-c", "fleet check --all")
+    process(machine, 43)
     assert cli.main(["hub", "quiet"]) == 0
+
+
+def test_a_site_muted_on_purpose_stays_muted_when_the_hub_acts_again(machine, fake):
+    (machine / "sites/fleet.local/site_config.json").write_text('{"mute_emails": 1}')
+    for _ in range(2):                                                          # a second quiet keeps what the first one found
+        assert cli.main(["hub", "quiet"]) == 0
+    assert site_conf(machine)["pause_scheduler"] == 1
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and site_conf(machine) == {"mute_emails": 1}
+
+
+def test_the_benchs_other_sites_are_named_and_paused_when_asked(machine, fake, capsys):
+    shop = machine / "sites/shop.local/site_config.json"
+    shop.parent.mkdir()
+    shop.write_text('{"db_name": "_shop"}')
+    assert cli.main(["hub", "quiet"]) == 0 and json.loads(shop.read_text()) == {"db_name": "_shop"}
+    assert "go on with their jobs and their mail: shop.local" in capsys.readouterr().out
+    assert cli.main(["hub", "quiet", "--own-sites"]) == 0 and json.loads(shop.read_text())["pause_scheduler"] == 1
+    assert "go on with" not in capsys.readouterr().out
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and json.loads(shop.read_text()) == {"db_name": "_shop"}
 
 
 OTHER = "http://hub-one.example.test:8931"
@@ -173,15 +212,46 @@ def test_any_answer_of_the_other_hub_means_that_it_is_on(machine, fake, code):
 def test_a_hub_whose_web_server_is_down_is_still_on(machine, fake, program, sign):
     quiet(machine, OTHER)
     fake.hosts["hub-one.example.test:8931"] = {"http": {}}
-    fake.alive = {program}
+    fake.alive.add((program, "hub-one.example.test"))
     assert sign in refused(["--other-hub", "off"]) and not started(fake)
+
+
+@pytest.mark.parametrize("says", [(0, "this machine acts as the hub"), (1, "NOT QUIET YET: put quiet by hand"), (2, "fleet: error: invalid choice: 'hub'"), (255, "Permission denied")])
+def test_the_other_hub_is_quiet_only_when_it_says_so_itself(machine, fake, says):
+    quiet(machine, OTHER)
+    fake.hosts["hub-one.example.test"]["run"]["fleet hub"] = says
+    assert says[1] in refused(["--other-hub", "quiet"]) and not started(fake)
+    fake.hosts["hub-one.example.test"]["run"]["fleet hub"] = (0, "QUIET: put quiet by hand")
+    assert cli.main(["hub", "act", "--other-hub", "quiet"]) == 0 and started(fake)
+
+
+def test_a_restored_hub_does_not_act_on_the_word_that_there_is_no_other(machine, fake):
+    quiet(machine, OTHER)
+    assert "so there is another" in refused(["--other-hub", "none"]) and not started(fake)
+    quiet(machine, "http://hub.example.test:8931")                             # its own address: the same machine, built again
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake)
+
+
+def test_silence_does_not_count_on_a_machine_that_hears_nobody(machine, fake):
+    quiet(machine, OTHER)
+    fake.hosts["hub-one.example.test:8931"] = {"http": {}}
+    fake.alive = {("ping", "127.0.0.1"), ("ping", "hub.example.test")}          # itself is no proof of a network
+    assert "this machine may be the one without a network" in refused(["--other-hub", "off"]) and not started(fake)
+    fake.alive = {("timeout", "hotel-tailnet.example.test")}
+    assert cli.main(["hub", "act", "--other-hub", "off"]) == 0 and started(fake)
+
+
+@pytest.mark.parametrize("url", ["hub-one.example.test:8931", "http://", "ftp://hub-one.example.test"])
+def test_an_address_nobody_can_ask_is_refused(machine, fake, url):
+    quiet(machine)
+    assert "is no address of a console" in refused(["--other-hub", "off", "--other-url", url]) and not started(fake)
 
 
 def test_a_hub_that_does_not_know_the_other_ones_address_asks_for_it(machine, fake):
     quiet(machine)
     fake.hosts["hub-one.example.test:8931"] = {"http": {}}
     assert "Say where the other one stands" in refused([])
-    assert "add --other-url" in refused(["--other-hub", "off"])
+    assert "add --other-url" in refused(["--other-hub", "off"]) and "add --other-url" in refused(["--other-hub", "quiet"])
     assert cli.main(["hub", "act", "--other-hub", "off", "--other-url", OTHER]) == 0 and started(fake)
 
 
@@ -191,6 +261,13 @@ def test_a_machine_that_is_not_the_inventorys_own_does_not_act(machine, fake, mo
     assert "is box-001, and it is not this one" in refused(["--other-hub", "none"])
     (machine / "fleet.yml").unlink()
     assert "no inventory" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_a_machine_the_inventory_does_not_name_as_the_hub_does_not_act(machine, fake):
+    quiet(machine)
+    inv = machine / "fleet.yml"
+    inv.write_text(inv.read_text().replace("role: hub", "role: customer").replace("role: till", "role: hub"))
+    assert "`role: hub` goes to it" in refused(["--other-hub", "none"]) and not started(fake)
 
 
 def test_a_hub_without_the_right_signing_key_does_not_act(machine, fake):
@@ -208,22 +285,22 @@ def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
     assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
 
 
-def test_acting_wakes_every_restored_site_and_leaves_the_others(machine, fake):
+def test_acting_wakes_every_restored_site_and_leaves_the_others(machine, fake, capsys):
     quiet(machine)
     for name, conf in {"shop.local": {"pause_scheduler": 1, "mute_emails": 1, "restored_from_export": "b"}, "paused.local": {"pause_scheduler": 1}}.items():
         (machine / "sites" / name).mkdir()
         (machine / "sites" / name / "site_config.json").write_text(json.dumps(conf))
     assert cli.main(["hub", "act", "--other-hub", "none"]) == 0
     read = {n: json.loads((machine / "sites" / n / "site_config.json").read_text()) for n in ("shop.local", "paused.local")}
-    assert read == {"shop.local": {}, "paused.local": {"pause_scheduler": 1}}
+    assert read == {"shop.local": {"came_with_the_hub": "b"}, "paused.local": {"pause_scheduler": 1}}
+    assert cli.main(["hub", "quiet"]) == 0                                    # a site that came with the hub goes quiet with it
+    assert json.loads((machine / "sites/shop.local/site_config.json").read_text())["mute_emails"] == 1
 
 
 def test_a_hub_without_a_task_console_acts(machine, fake):
     quiet(machine)
     (machine / "semaphore.json").unlink()
     assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) == hub.TIMERS
-    seed = (SCRIPTS / "fleet-install" / "install-fleet.sh").read_text()
-    assert "[ -e /etc/semaphore/config.json ] && grep -q '^SEMAPHORE_URL='" in seed
 
 
 # ---- the units and the role
@@ -247,6 +324,115 @@ def test_the_task_console_installs_on_a_machine_that_never_had_one(tmp_path):
     head = [ln for ln in lines if ln.startswith(("set -", "fingerprint()", "BEFORE="))]
     r = subprocess.run(["bash", "-c", f"CONF={tmp_path}/config.json\n" + "\n".join(head) + '\necho "on: $BEFORE"'], capture_output=True, text=True)
     assert len(head) == 3 and r.returncode == 0 and r.stdout.startswith("on: "), r.stderr
+
+
+@pytest.mark.parametrize("enabled, inventory, is_quiet, console, timers", [
+    (True, True, False, "started", "started"), (True, True, True, "stopped", "stopped"), (False, True, False, "stopped", "stopped"),
+    (True, False, False, "started", "stopped")], ids=["acts", "quiet", "disabled", "new"])
+def test_what_the_role_starts(enabled, inventory, is_quiet, console, timers):
+    tasks = yaml.safe_load((ROLE / "tasks" / "enable-or-disable.yml").read_text())
+    known = {"fleet_hub_enabled": enabled, "fleet_hub_console": True, "fleet_hub_files": {"results": [{"stat": {"exists": inventory}}, {"stat": {"exists": is_quiet}}]}}
+    jinja = NativeEnvironment()
+    known |= {k: jinja.from_string(v).render(known) for t in tasks for k, v in t.get("ansible.builtin.set_fact", {}).items()}
+    units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "name" in t.get("ansible.builtin.systemd", {})}
+    assert {n: (jinja.from_string(u["state"]).render(known), jinja.from_string(u["enabled"]).render(known)) for n, u in units.items()} == {
+        "semaphore.service": (console, console == "started"), "{{ item }}": (timers, timers == "started")}
+    order = [t.get("ansible.builtin.systemd", {}).get("name") or ("command" if "ansible.builtin.command" in t else "") for t in tasks]
+    assert order.index("semaphore.service") < order.index("command")          # the command's script fills the console's forms
+
+
+# ---- the scripts that look for the quiet file, each run in a tree of its own
+
+class Tree:
+    """A script of fleet-install with the machine's folders replaced by a scratch tree, and the machine's programs by ones that write down what they are asked."""
+
+    def __init__(self, base):
+        self.root, self.log, self.bin = base / "tree", base / "asked", base / "programs"
+        for d in ("etc/iiab", "etc/semaphore", "etc/sudoers.d", "etc/systemd/system", "etc/nginx/sites-enabled", "usr/local/sbin", "usr/local/bin", "usr/local/lib", "var/lib/fleet",
+                  "var/tmp", "library/backups/fleet", "home/frappe/frappe-bench/sites", "scripts/fleet-install", "scripts/fleet_tool"):
+            (self.root / d).mkdir(parents=True)
+        self.bin.mkdir()
+        for name in ("sudo", "systemctl", "mysql", "nginx", "chown", "visudo", "curl", "ssh", "gpg", "python3", "useradd", "rsync"):
+            self.program(name)
+        self.program("id", "echo 0")
+        self.program("tailscale", "echo 10.9.0.7")
+        self.program("hostname", "echo 192.0.2.5 10.9.0.7")
+
+    def program(self, name, body=""):
+        (self.bin / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{self.log}"\n{body}\n')
+        (self.bin / name).chmod(0o755)
+
+    def run(self, script, *args):
+        text = re.sub(r"(?<![\w.$}])/(etc|usr/local|var|library|home/frappe)/", rf"{self.root}/\1/", (SCRIPTS / "fleet-install" / script).read_text())
+        (self.root / "scripts/fleet-install" / script).write_text(text)
+        env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(self.root)}
+        r = subprocess.run(["bash", str(self.root / "scripts/fleet-install" / script), *args], capture_output=True, text=True, env=env, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def asked(self, program=""):
+        return [ln for ln in (self.log.read_text().splitlines() if self.log.exists() else []) if ln.startswith(program)]
+
+
+@pytest.fixture
+def tree(tmp_path):
+    return Tree(tmp_path)
+
+
+@pytest.mark.parametrize("script", ["export-control-plane.sh", "restore-drill.sh"])
+def test_a_quiet_hub_makes_no_export_and_no_drill(tree, script):
+    (tree.root / "etc/iiab/fleet-backup.passphrase").write_text("p")
+    (tree.root / "etc/iiab/fleet-quiet").write_text("restored\n")
+    rc, out = tree.run(script, *(["shop.example.test"] if script == "restore-drill.sh" else []))
+    assert rc == 2 and "this hub is quiet" in out and not tree.asked()
+
+
+@pytest.mark.parametrize("is_quiet, runs, filled", [(False, True, True), (True, True, False), (False, False, False)], ids=["acts", "quiet", "console off"])
+def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, filled):
+    (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
+    (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "etc/semaphore/config.json").write_text("{}")
+    (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://192.0.2.5:8931\nSEMAPHORE_URL=http://127.0.0.1:3002\nKUMA_URL=http://192.0.2.5:3001\n")
+    if is_quiet:
+        (tree.root / "etc/iiab/fleet-quiet").write_text("restored\n")
+    tree.program("systemctl", "exit 0" if runs else "exit 3")
+    rc, out = tree.run("install-fleet.sh")
+    assert rc == 0 and bool([c for c in tree.asked("python3") if "semaphore-seed.py" in c]) == filled, out
+    assert (tree.root / "etc/iiab/fleet.conf").read_text() == (                # written before it joined the VPN, brought to its address there
+        "FLEET_PUBLIC_URL=http://10.9.0.7:8931\nSEMAPHORE_URL=http://10.9.0.7:3002\nKUMA_URL=http://192.0.2.5:3001\n")
+
+
+def test_an_address_somebody_chose_stays(tree):
+    (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
+    (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://hub.example.test:8931\n")
+    assert tree.run("install-fleet.sh")[0] == 0 and (tree.root / "etc/iiab/fleet.conf").read_text() == "FLEET_PUBLIC_URL=http://hub.example.test:8931\n"
+
+
+@pytest.mark.parametrize("is_quiet", [False, True])
+def test_the_task_console_is_installed_and_stays_off_on_a_quiet_hub(tree, is_quiet):
+    (tree.root / "usr/local/bin/semaphore").write_text("#!/bin/bash\necho 2.19.16\n")
+    (tree.root / "usr/local/bin/semaphore").chmod(0o755)
+    (tree.root / "etc/semaphore/config.json").write_text('{"postgres": {"pass": "p"}, "interface": "127.0.0.1", "web_host": "http://127.0.0.1:3002"}')
+    tree.program("install", "true")
+    tree.program("sudo", "echo 1")
+    tree.program("curl", "echo pong")
+    tree.program("python3", f'exec {sys.executable} "$@"')
+    if is_quiet:
+        (tree.root / "etc/iiab/fleet-quiet").write_text("restored\n")
+    rc, _ = tree.run("semaphore-install.sh")
+    said = (tree.root / "var/lib/fleet/semaphore-install.log").read_text()
+    started_it = [c for c in tree.asked("systemctl") if re.search(r"(enable|restart).* semaphore", c)]
+    assert rc == 0 and "SEMAPHORE-INSTALL-OK" in said and bool(started_it) != is_quiet, said
+    assert ("systemctl disable -q --now semaphore" in tree.asked()) == is_quiet
+    assert json.loads((tree.root / "etc/semaphore/config.json").read_text())["web_host"] == "http://10.9.0.7:3002"     # it joined the VPN after its first install
+
+
+def test_a_quiet_hub_leaves_the_monitor_alone(tmp_path):
+    (tmp_path / "socketio.py").write_text("")
+    (tmp_path / "quiet").write_text("restored\n")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "fleet-kuma-seed"), "--conf", str(tmp_path / "none")], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(tmp_path), "FLEET_QUIET": str(tmp_path / "quiet")}, timeout=60)
+    assert r.returncode == 1 and "this hub is quiet" in r.stderr, r.stderr
 
 
 # ---- the import, in a tree of its own
@@ -288,7 +474,7 @@ def lab(tmp_path):
     for rel, text in {"MANIFEST.txt": "control-plane export\nsite: fleet.local\n", "etc/iiab/fleet.yml": "boxes: [{id: box-002}]\n", "etc/iiab/fleet-lease-codes/box-002.code": "c\n",
                       "etc/iiab/fleet.conf": "FLEET_PUBLIC_URL=http://hub.example.test:8931\nSEMAPHORE_URL=http://hub.example.test:3002\nKUMA_URL=http://monitor.example.test:3001\n",
                       "var/lib/fleet/leases/box-002.json": "{}", "var/lib/fleet/checks/box-002/one.json": "{}", "app/fleet_ops/pyproject.toml": "",
-                      "site/site_config.json": json.dumps(site), "erp/shop.local/site_config.json": json.dumps({**site, "db_name": "_shop"}),
+                      "site/site_config.json": json.dumps(site), "erp/shop.local/site_config.json": json.dumps({**site, "db_name": "_shop", "mute_emails": 1, "came_with_the_hub": "an older one"}),
                       "semaphore/config.json": '{"access_key_encryption": "old", "cookie_hash": "old", "cookie_encryption": "old"}', "semaphore/semaphore.pgdump": "",
                       "nginx/fleet-tailnet.conf": "server {\n    listen 10.9.0.99:8931;\n}\n", "snipeit/files.tar": "",
                       "reference/known_hosts": "shop.example.test ssh-ed25519 AAAA\nother.example.test ssh-ed25519 BBBB\n",
@@ -387,7 +573,7 @@ def test_the_other_sites_come_only_when_asked_for_and_the_asset_register_never(l
     assert not (lab.bench / "sites/shop.local").exists() and "the other sites of its bench (--own-sites)" in out
     lab.run("--own-sites")
     conf = json.loads((lab.bench / "sites/shop.local/site_config.json").read_text())
-    assert (conf["pause_scheduler"], conf["mute_emails"], conf["db_name"]) == (1, 1, "_shop")
+    assert (conf["pause_scheduler"], conf["mute_emails"], conf["db_name"], conf["before_fleet_quiet"]) == (1, 1, "_shop", {"mute_emails": 1})
 
 
 def in_use(lab, site, db):
@@ -445,6 +631,23 @@ def test_a_run_that_stops_on_the_way_says_so_and_the_next_one_ends(lab):
     assert lab.run()[0] == 1 and "unfinished" not in (lab.etc / "fleet-quiet").read_text()
 
 
+@pytest.mark.parametrize("broken", ["_fleet_local) exit 1", "*tabManaged*) exit 1"], ids=["its database does not load", "its boxes cannot be read"])
+def test_a_hub_without_its_fleet_sites_records_is_not_finished(lab, broken):
+    mysql = lab.companies.parent / "mysql"
+    mysql.write_text(mysql.read_text().replace('case "$*" in ', 'case "$*" in ' + broken + " ;; "))
+    rc, out = lab.run()
+    assert rc == 3 and "IMPORT-STOPPED" in out and "unfinished=yes" in (lab.etc / "fleet-quiet").read_text(), out
+
+
+def test_the_history_of_a_clone_that_was_here_is_kept(lab):
+    git = lab.bench / "apps/fleet_ops/.git"
+    git.mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git.parent / "old.py").write_text("")
+    _, out = lab.run()
+    assert (git / "HEAD").exists() and not (git.parent / "old.py").exists() and "its history was kept" in out
+
+
 def test_records_that_cannot_be_read_are_not_called_restored(lab):
     fleet = lab.root / "usr/local/sbin/fleet"
     fleet.write_text(fleet.read_text().replace('[ "$1" != list ]', '[ "$1" != list ] || exit 1; [ "$1" != list ]'))
@@ -495,9 +698,3 @@ def test_a_fleet_command_that_cannot_keep_a_hub_quiet_stops_the_import(lab):
     (lab.root / "usr/local/sbin/fleet").write_text("#!/bin/bash\nexit 2\n")
     rc, out = lab.run()
     assert rc == 2 and "./runrole fleet_hub" in out and not (lab.etc / "fleet-quiet").exists()
-
-
-@pytest.mark.parametrize("script, first_act", [("export-control-plane.sh", "mktemp"), ("restore-drill.sh", "ssh ")])
-def test_a_quiet_hub_makes_no_export_and_no_drill(script, first_act):
-    text = (SCRIPTS / "fleet-install" / script).read_text()
-    assert text.index("[ ! -e /etc/iiab/fleet-quiet ]") < text.index(first_act)

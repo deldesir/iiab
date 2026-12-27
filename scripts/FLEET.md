@@ -933,7 +933,8 @@ On the other machine, with this repository's checkout:
 
 The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
-one for good; a site already in use on this machine is left as it is.
+one for good. They then exist twice: here they wait, paused, until this hub acts, and on the other machine they go
+on until `fleet hub quiet --own-sites` pauses them there. A site already in use on this machine is left as it is.
 
 What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
 
@@ -944,29 +945,47 @@ What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
 - after an import, the lease signing key and the day-code secrets are not on the machine. They stay in the export.
 
 `fleet hub` says whether a machine acts or is quiet, since when, and from which export. It reads the units, the
-sites and the lock of a running command, and names whatever still acts.
+sites and the running fleet commands, and names whatever still acts.
 
-To let the restored hub act, once the other one is off or quiet:
+### To let the restored hub act
 
-1. On the other hub, when it still runs: `fleet hub quiet`.
-2. Here, the newest export once more: `import-control-plane.sh BUNDLE.tar.gpg`, then
+When the first hub still runs, these come first, on it, since a quiet hub does none of them:
+
+1. The new machine in the inventory (`fleet onboard`), and its root key on every box: `fleet keys trust "second hub"
+   KEY.pub`, then `fleet keys apply --all`.
+2. A last export, `systemctl start fleet-export.service`, then `fleet hub quiet` (with `--own-sites` when the new
+   machine takes those over too).
+
+When it is lost, the newest export is last night's, the new machine's record is written into the inventory by
+hand, and a machine that already has a key on the boxes puts the new one there. An export carries no root key.
+
+Then on the new machine:
+
+3. The newest export once more: `import-control-plane.sh BUNDLE.tar.gpg`, then
    `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`.
-3. In `/etc/iiab/fleet.yml`, `local: true` goes from the other hub's record to this machine's own, which has its
-   address as `host`. `fleet hub act` refuses until then.
-4. This machine's root key on every box ("Root keys" above). An export carries no root key. A machine that already
-   has a key on the box puts the first one there.
-5. `fleet hub act --other-hub quiet`, or `off`. With `off` it first asks the other hub's web address, pings the
-   machine and tries its ssh port, and refuses on any answer. No answer is no proof that the machine is off: it may
-   only have lost its network, and its timers go on without one.
+4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
+   which has its address as `host`. `fleet hub act` refuses until then.
+5. `fleet hub act --other-hub quiet`, or `off`. With `quiet` it asks the other hub over ssh and takes only its own
+   answer. With `off` it tries the other hub's web address, a ping and its ssh port, refuses on any answer, and
+   refuses too when no box of the inventory answers, since this machine may then be the one without a network.
+   Silence is still no proof that the other machine is off. It may only have lost its network, and its timers go
+   on without one, so look at the machine.
 6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
    observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
    the task console (`console-link.py`).
 
-The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its place.
+The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its
+place. A clone that was there keeps its history.
 
-A hub that comes back after another took over still has its timers. Create `/etc/iiab/fleet-quiet` on it before it
-is connected again, then run `fleet hub quiet`. To make it the acting hub again, the same steps run the other way
-round, with the export of the hub that acted meanwhile.
+### When the first hub comes back
+
+It still has its timers, and they catch up on what they missed as soon as it starts. So, before it is connected
+again, create `/etc/iiab/fleet-quiet` on it, then run `fleet hub quiet --other-url http://ADDRESS:8931` with the
+address of the hub that acts. The file does nothing on a hub whose tool is older than it, so a first hub gets this
+version while it still acts.
+
+To make it the acting hub again, the same steps run the other way round, with a last export of the hub that acted
+meanwhile. Its bench is brought up to date first: a database does not go back to an older version of its apps.
 
 ## Manifest format
 

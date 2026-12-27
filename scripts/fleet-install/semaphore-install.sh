@@ -57,14 +57,17 @@ k() { head -c 32 /dev/urandom | base64; }
   "max_parallel_tasks": 2
 }
 JSON
-# an install made before the console moved behind NGINX still names the tailnet address
-python3 - "$CONF" <<'PY'
+# an install made before the console moved behind NGINX still names the tailnet address, and one made before this
+# machine joined the VPN names no address the browsers can reach
+python3 - "$CONF" "$TAILIP" "$PORT" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
-if c.get("interface") != "127.0.0.1":
-    c["interface"] = "127.0.0.1"
-    json.dump(c, open(sys.argv[1], "w"), indent=2)
-    print("the console now answers on this machine only")
+new = {**c, "interface": "127.0.0.1"}
+if c.get("web_host") == f"http://127.0.0.1:{sys.argv[3]}":
+    new["web_host"] = f"http://{sys.argv[2]}:{sys.argv[3]}"
+if new != c:
+    json.dump(new, open(sys.argv[1], "w"), indent=2)
+    print("the console answers on this machine only, and names itself", new["web_host"])
 PY
 chown semaphore:semaphore $CONF; chmod 0600 $CONF
 grep -q "^SEMAPHORE_URL=" $FLEET_CONF 2>/dev/null || printf 'SEMAPHORE_URL=http://%s:%s\nSEMAPHORE_ADMIN_USER=fleet\nSEMAPHORE_ADMIN_PASSWORD=%s\n' "$TAILIP" "$PORT" "$ADMPW" >> $FLEET_CONF

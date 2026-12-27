@@ -107,7 +107,7 @@ if [ -f "$T/reference/known_hosts" ]; then
 fi
 
 step "the console's app"
-rsync -a --delete "$T/app/fleet_ops/" "$B/apps/fleet_ops/"; chown -R frappe:frappe "$B/apps/fleet_ops"
+rsync -a --delete --exclude /.git "$T/app/fleet_ops/" "$B/apps/fleet_ops/"; chown -R frappe:frappe "$B/apps/fleet_ops"
 importable() { asf "env/bin/python -c 'import fleet_ops'" 2>/dev/null; }
 importable || asf "\$HOME/.local/bin/uv pip install -q --offline --python env/bin/python --no-deps --no-build-isolation -e apps/fleet_ops" >"$T/pip.log" 2>&1 || tail -3 "$T/pip.log"
 if importable; then
@@ -119,6 +119,7 @@ ln -sfn "$B/apps/fleet_ops/fleet_ops/public" "$B/sites/assets/fleet_ops"
 
 # One site from its part of the bundle. Its configuration is the export's own (so stored passwords stay readable),
 # quiet, without the keys that reach another machine; its database is replaced.
+without() { [ "$1" != "$SITE" ] || { echo "$1: $2"; exit 3; }; warn "$1: $2"; }     # the hub is nothing without the fleet site's records
 restore_site() {
   local site=$1 dir=$2 url=$3 cfg="$B/sites/$1/site_config.json" db dump missing f x other
   dump=$(find "$dir" -maxdepth 1 -name '*-database.sql.gz' | head -1)
@@ -132,7 +133,7 @@ for p in glob.glob(os.path.join(sys.argv[1], "*", "site_config.json")):
         print(name)
 PY
 )
-  [ -z "$other" ] || { warn "$site: its database has the name of the one $other uses on this machine; nothing of it was restored"; return 0; }
+  [ -z "$other" ] || { without "$site" "its database has the name of the one $other uses on this machine; nothing of it was restored"; return 0; }
   if [ "$site" != "$SITE" ] && [ -f "$cfg" ] && [ -z "$(key "$cfg" restored_from_export)" ] && in_use "$(key "$cfg" db_name)"; then
     warn "$site: a site of that name is in use on this machine; it was left as it is"; return 0
   fi
@@ -142,6 +143,8 @@ import json, os, sys
 old = json.load(open(sys.argv[1]))
 for k in ("fleet_tasks_url", "fleet_tasks_token", "fleet_monitor_url", "fleet_admin_console_url"):
     old.pop(k, None)
+old.pop("came_with_the_hub", None)
+old.setdefault("before_fleet_quiet", {k: old[k] for k in ("pause_scheduler", "mute_emails") if k in old})   # put back by fleet hub act
 old.update(pause_scheduler=1, mute_emails=1, restored_from_export=sys.argv[4])
 if sys.argv[3]:
     old["host_name"] = sys.argv[3]
@@ -159,7 +162,7 @@ with os.fdopen(fd, "w") as fh:
 PY
   chown frappe:frappe "$cfg"
   mysql < "$T/site.sql"; rm -f "$T/site.sql"
-  gunzip -c "$dump" | mysql "$db" || { warn "$site: its database was not restored"; return 0; }
+  gunzip -c "$dump" | mysql "$db" || { without "$site" "its database was not restored"; return 0; }
   # Mail that was waiting when the export was made has been sent by the hub that made it.
   mysql "$db" -e "update \`tabEmail Queue\` set status = 'Error', error = 'Restored from an export: not sent from this machine' where status in ('Not Sent', 'Sending', 'Partially Sent')" || warn "$site: mail that was waiting in the export may go out once this hub acts"
   for x in files private-files; do                       # the archive names ./<site>/public/files/...
@@ -218,8 +221,10 @@ else
 fi
 
 step "what is here"
+[ ! -d "$B/apps/fleet_ops/.git" ] || echo "the console's app: the export's files, in the clone that was here (its history was kept)"
 FDB=$(key "$B/sites/$SITE/site_config.json" db_name)
 count() { mysql -N -e "select count(*) from \`$FDB\`.\`tab$1\`" 2>/dev/null || true; }
+[ -n "$(count 'Managed Box')" ] || without "$SITE" "its records cannot be read"
 WANT=$(python3 -c "import sys, yaml; print(len((yaml.safe_load(open(sys.argv[1])) or {}).get('boxes') or []))" "$T/etc/iiab/fleet.yml")
 GOT=$("$FLEET" list | tail -n +2 | wc -l) || GOT=0
 [ "$GOT" = "$WANT" ] || warn "the inventory names $WANT boxes and the fleet command here shows $GOT"
@@ -230,6 +235,7 @@ echo "${LINE%,}"
 echo "left in the bundle: the lease signing key and the day-code secrets (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one"
 [ ! -d "$T/reference" ] || echo "beside it in the bundle: reference/, the other hub's local_vars.yml, web server files and list of apps"
 echo "not in the bundle: the hub's own key, which every box must accept before this machine can act on it"
+[ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until fleet hub act, and 'fleet hub quiet --own-sites' pauses them on the other one"
 sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
 "$FLEET" hub || warn "this hub is not quiet yet (above)"
 [ "$WARN" = 0 ] || { echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is quiet and not complete"; exit 1; }

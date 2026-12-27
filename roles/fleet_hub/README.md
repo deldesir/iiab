@@ -20,7 +20,7 @@ its bench, and the role stops and says so when there is no bench.
 - the units of the nightly check, digest, backup mirror and export;
 - the fleet site, `fleet.local`, when the bench has none;
 - Semaphore, on IIAB's PostgreSQL. Its door is on the VPN address; a machine that has not joined the VPN
-  gets none, and `./runrole --reinstall fleet_hub` adds it later.
+  gets none, and `./runrole --reinstall fleet_hub` adds it later, with the VPN address in its settings.
 
 The monitor and the address list of the VPN are not part of it: the monitor runs on another machine
 (`scripts/fleet-install/README.md`), and `tailscale_web_admit` belongs to the tailscale role.
