@@ -57,6 +57,7 @@ case "$1" in
     [ -e "$LAB/fail-build" ] && { echo piece > "$a/frappe/dist/desk.js"; exit 1; }
     mkdir -p "$a/frappe/dist"; git -C apps/frappe rev-parse HEAD | tee "$a/assets.json" > "$a/frappe/dist/desk.js";;
   mariadb) echo 0;;
+  setup) echo "$1 $2 CYPRESS_INSTALL_BINARY=${CYPRESS_INSTALL_BINARY-}" >> "$LAB/setups";;
 esac
 exit 0
 ''',
@@ -1406,6 +1407,12 @@ def test_what_is_newer_or_not_the_benchs_own_is_kept(lab, tools):
     lab.later(24)
     out = lab.upgrade(lab.C)
     assert verdict(out) == "UPGRADE-OK" and "pipx did not install them" in out and tools.now() == now
+
+
+def test_neither_way_downloads_the_test_browser_of_an_app(lab):
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-OK")
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
+    assert (lab.root / "setups").read_text().splitlines() == ["setup requirements CYPRESS_INSTALL_BINARY=0"] * 2
 
 
 def with_chromium(lab, installs: bool = True):

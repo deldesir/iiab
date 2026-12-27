@@ -59,6 +59,7 @@
     creates: /home/{{ erpnext_user_name }}/frappe-bench/apps/erpnext
   environment:
     PATH: "/home/{{ erpnext_user_name }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    CYPRESS_INSTALL_BINARY: "0"
   when: erpnext_enabled | bool
 
 - name: Install extra Frappe apps in bench (HR, CRM, etc.)
@@ -70,6 +71,7 @@
     creates: /home/{{ erpnext_user_name }}/frappe-bench/apps/{{ item.app_name }}
   environment:
     PATH: "/home/{{ erpnext_user_name }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    CYPRESS_INSTALL_BINARY: "0"
   loop: "{{ erpnext_extra_apps + erpnext_profile_apps }}"
   when: erpnext_enabled | bool
 
