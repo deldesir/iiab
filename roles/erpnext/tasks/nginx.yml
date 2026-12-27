@@ -1,6 +1,7 @@
 ---
 # nginx in front of the site: the static assets readable, the scheme map for a TLS-terminating
-# proxy, the IIAB sub-path proxy.
+# proxy, the IIAB sub-path proxy. On a box already installed, the nginx files alone:
+#   fleet runrole ID erpnext --tags erpnext-nginx
 
 - name: Grant Nginx access to Frappe static assets
   ansible.builtin.shell: chmod -c a+x /home/{{ erpnext_user_name }} /home/{{ erpnext_user_name }}/frappe-bench && chmod -Rc a+rX /home/{{ erpnext_user_name }}/frappe-bench/sites
@@ -15,6 +16,7 @@
     line: "    map $http_x_forwarded_proto $fwd_proto { default $scheme; https https; }"
     insertafter: "^http \\{"
   when: erpnext_enabled | bool
+  tags: [erpnext-nginx]
 
 - name: The fleet lease's nginx file exists (empty until fleet-agent writes a pause into it; the site file includes it)
   ansible.builtin.copy:
@@ -23,6 +25,7 @@
     force: false
     mode: "0644"
   when: erpnext_enabled | bool
+  tags: [erpnext-nginx]
 
 - name: Configure IIAB Nginx Sub-Path Proxy for ERPNext
   ansible.builtin.template:
@@ -32,3 +35,4 @@
   notify:
     - Restart nginx
   when: erpnext_enabled | bool
+  tags: [erpnext-nginx]
