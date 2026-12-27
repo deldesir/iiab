@@ -448,6 +448,10 @@ $worse"
   echo "downloaded and tried"
 fi
 
+chromium_lacks() { ldd "$B"/chromium/*/headless_shell 2>/dev/null | awk '/not found/{print $1}' | sort -u | xargs; }
+LACKS=$(chromium_lacks)
+[ -z "$LACKS" ] || echo "Chromium lacks libraries that the upgrade installs: $LACKS"
+
 if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
   echo "PREFLIGHT-OK: every app fast-forwards cleanly${MOVE[*]:+, and the copies that add nothing move to the upstream commit}; ${MOVES:+to move with them: $MOVES; }nothing was changed"
   exit 0
@@ -469,6 +473,18 @@ d = json.load(open(sys.argv[1])); d["main_package"]["package_version"] = sys.arg
     asf "bench --site $SITE list-apps >/dev/null" || return 1     # through bench to the site, as the workers go
   fi
 }
+# Frappe prints with Chromium what its own engine leaves out, and downloads it without the system
+# libraries it loads (the role installs the same list). Without them only those PDFs fail, so an
+# apt that doesn't answer stops nothing. needrestart is held back: it would restart the services.
+CHROMIUM_LIBS="libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libgbm1 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2"
+if [ -n "$LACKS" ]; then
+  step "libraries for Chromium (the site runs on)"
+  get_libs() { DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -q -o DPkg::Lock::Timeout=120 install -y --no-install-recommends $CHROMIUM_LIBS; }
+  get_libs || { apt-get -q -o DPkg::Lock::Timeout=120 update && get_libs; } || true
+  LACKS=$(chromium_lacks)
+  echo "${LACKS:+WARNING: PDFs that need Chromium fail until these are installed: }${LACKS:-all there}"
+fi
+
 if [ "$NEW_UV" = 1 ] || [ -n "$NEW_BENCH" ]; then
   step "new uv and bench command (the site runs on)"
   tar -czf "$hold/tools.tgz" -C "$VENVS" uv frappe-bench && gzip -t "$hold/tools.tgz" || fail "the uv and bench in use could not be held for the rollback. They stay, and nothing was stopped"
