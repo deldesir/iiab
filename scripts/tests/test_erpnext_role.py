@@ -22,7 +22,8 @@ def _files_a_run_includes(tmp_path, tags="all", **local_vars):
     (tmp_path / "main.yml").write_text(main)
     for name in names:
         mark = {"ansible.builtin.lineinfile": {"path": str(tmp_path / "marks"), "line": name, "create": True, "mode": "0644"}}
-        (tmp_path / name).write_text(yaml.safe_dump([{**mark, "tags": yaml.safe_load((ROLE / "tasks" / name).read_text())[0].get("tags", [])}]))
+        tasks = yaml.safe_load((ROLE / "tasks" / name).read_text())
+        (tmp_path / name).write_text(yaml.safe_dump([{**mark, "tags": sorted({tag for task in tasks for tag in task.get("tags", [])})}]))
     variables = {**yaml.safe_load((ROLE / "defaults" / "main.yml").read_text()), "erpnext_install": True, "erpnext_enabled": True, "erpnext_installed": True,
                  "skip_role_on_error": False, "iiab_state_file": "x", "iiab_ini_file": str(tmp_path / "iiab.ini"), **local_vars}
     play = tmp_path / "play.yml"
@@ -233,3 +234,12 @@ def test_a_site_without_a_till_or_without_a_name_is_left_alone(monkeypatch, reco
 def test_every_run_names_the_till_and_the_tag_runs_that_step_alone(tmp_path):
     assert "till-name.yml" in _files_a_run_includes(tmp_path / "all")
     assert _files_a_run_includes(tmp_path / "tagged", tags="till-name") == ["till-name.yml"]
+
+
+def test_the_nginx_tag_refreshes_the_nginx_files_alone(tmp_path):
+    assert "nginx.yml" not in _files_a_run_includes(tmp_path / "all")
+    assert _files_a_run_includes(tmp_path / "tagged", tags="erpnext-nginx") == ["nginx.yml"]
+    tasks = yaml.safe_load((ROLE / "tasks" / "nginx.yml").read_text())
+    tagged = [task for task in tasks if "erpnext-nginx" in task.get("tags", [])]
+    # the first one opens the whole sites folder to nginx, which an install needs once
+    assert tagged == tasks[1:] and "chmod" in tasks[0]["ansible.builtin.shell"]

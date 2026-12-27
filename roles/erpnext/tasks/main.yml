@@ -50,6 +50,12 @@
         - erpnext_enabled | bool
       tags: [till-name]
 
+    - name: Refresh nginx's page for ERPNext, only when its tag asks for it (an install writes that page itself)
+      ansible.builtin.include_tasks: nginx.yml
+      when:
+        - erpnext_enabled | bool
+      tags: [never, erpnext-nginx]
+
     - name: Add 'erpnext' variable values to {{ iiab_ini_file }}
       community.general.ini_file:
         mode: "0644"
