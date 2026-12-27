@@ -119,6 +119,11 @@
     name: fleet_agent
   when: fleet_agent_install and not is_proot
 
+- name: FLEET HUB
+  include_role:
+    name: fleet_hub
+  when: fleet_hub_install and not is_proot
+
 - name: ORGANIZED
   include_role:
     name: organized

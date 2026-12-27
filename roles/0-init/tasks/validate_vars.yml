@@ -149,6 +149,7 @@
       - snipeit
       - olivetin
       - fleet_agent
+      - fleet_hub
       - status_page
       - git_files
       - git_hooks

@@ -1,0 +1,19 @@
+# fleet_hub: the machine a fleet is managed from: the fleet command, its nightly timers, the fleet site
+# and the task console.  See roles/fleet_hub/README.md
+
+# fleet_hub_install: False
+# fleet_hub_enabled: False
+
+# All above are set in: vars/default_vars.yml
+# If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
+
+fleet_hub_console: True    # the task console (Semaphore), with its database on IIAB's PostgreSQL
+
+fleet_hub_scripts: "{{ iiab_dir }}/scripts"                 # the hub's own checkout: the tool comes with its commit
+fleet_hub_state: /var/lib/fleet                             # the checks' history, the leases issued, the action log
+fleet_hub_inventory: /etc/iiab/fleet.yml                    # written by hand, or restored from an export
+fleet_hub_quiet_file: /etc/iiab/fleet-quiet                 # while it is there nothing runs by itself (fleet hub)
+fleet_hub_bench: /home/frappe/frappe-bench
+fleet_hub_timers: [fleet-check.timer, fleet-backup-pull.timer, fleet-export.timer]
+fleet_hub_unit_files: [fleet-check.service, fleet-check.timer, fleet-digest.service, fleet-backup-pull.service, fleet-backup-pull.timer,
+                       fleet-export.service, fleet-export.timer]

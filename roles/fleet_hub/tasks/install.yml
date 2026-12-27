@@ -1,0 +1,102 @@
+- name: Record (initial) disk space used
+  ansible.builtin.shell: set -o pipefail && df -B1 --output=used / | tail -1
+  register: fleet_hub_df1
+  changed_when: false
+  args:
+    executable: /bin/bash
+
+- name: "Look for the bench the fleet site lives on, {{ fleet_hub_bench }}"
+  ansible.builtin.stat:
+    path: "{{ fleet_hub_bench }}/apps/erpnext"
+  register: fleet_hub_bench_erpnext
+
+- name: Stop when this machine has no ERPNext (the fleet site is a second site on its bench)
+  ansible.builtin.fail:
+    msg: "No ERPNext at {{ fleet_hub_bench }}: set 'erpnext_install: True' and 'erpnext_enabled: True' in /etc/iiab/local_vars.yml and run './runrole erpnext' first."
+  when: not fleet_hub_bench_erpnext.stat.exists
+
+- name: "Install what the fleet command and its export use"
+  ansible.builtin.package:
+    name:
+      - curl
+      - gnupg
+      - openssl
+      - python3-requests
+      - python3-venv
+      - python3-yaml
+      - rsync
+    state: present
+
+- name: Create the folders of the hub's state and of its exports
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  with_items:
+    - "{{ fleet_hub_state }}"
+    - /library/backups
+
+- name: Does the monitor's seeder have its Python packages already?
+  ansible.builtin.command: "{{ fleet_hub_state }}/venv/bin/python -c 'import requests, socketio, websocket, yaml'"
+  register: fleet_hub_venv
+  changed_when: false
+  failed_when: false
+
+- name: Install the Python packages of the monitor's seeder (fleet-kuma-seed) into its own environment
+  ansible.builtin.pip:
+    name:
+      - "python-socketio[client]"
+      - pyyaml
+      - requests
+      - websocket-client
+    virtualenv: "{{ fleet_hub_state }}/venv"
+    virtualenv_command: python3 -m venv
+  when: fleet_hub_venv.rc != 0
+
+- name: Is the fleet site on the bench, with ERPNext in it?
+  ansible.builtin.command: sudo -u frappe -H bash -lc 'cd {{ fleet_hub_bench }} && bench --site fleet.local list-apps'
+  register: fleet_hub_site_apps
+  changed_when: false
+  failed_when: false
+
+# The script writes the site's passwords to /etc/iiab/fleet.conf (0600) when that file is absent. It comes
+# before the task console, whose own lines go at the end of the same file.
+- name: Create the fleet site on the bench, when it is not there (log in /var/lib/fleet/fleet-site-create.log)
+  ansible.builtin.command: bash {{ fleet_hub_scripts }}/fleet-install/fleet-site-create.sh
+  changed_when: true
+  when: "'erpnext' not in fleet_hub_site_apps.stdout"
+
+- name: Install the IIAB Postgres cluster the task console's database lives in (roles/postgresql, once)
+  ansible.builtin.include_role:
+    name: postgresql
+  vars:
+    postgresql_install: true
+    postgresql_enabled: true
+  when: fleet_hub_console
+
+- name: Install the task console, Semaphore (log in /var/lib/fleet/semaphore-install.log)
+  ansible.builtin.command: bash {{ fleet_hub_scripts }}/fleet-install/semaphore-install.sh
+  changed_when: true   # it brings the version the script names, keeps the keys and the database, and restarts the service
+  when: fleet_hub_console
+
+- name: Record (final) disk space used
+  ansible.builtin.shell: set -o pipefail && df -B1 --output=used / | tail -1
+  register: fleet_hub_df2
+  changed_when: false
+  args:
+    executable: /bin/bash
+
+- name: Record the disk space the hub took, 'fleet_hub_disk_usage', in {{ iiab_ini_file }}
+  community.general.ini_file:
+    mode: "0644"
+    path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
+    section: fleet_hub
+    option: fleet_hub_disk_usage
+    value: "{{ fleet_hub_df2.stdout | int - fleet_hub_df1.stdout | int }}"
+
+- name: Add 'fleet_hub_installed' variable values to {{ iiab_state_file }}
+  ansible.builtin.lineinfile:
+    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+    regexp: '^fleet_hub_installed'
+    line: 'fleet_hub_installed: True'
+    state: present
