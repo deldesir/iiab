@@ -14,6 +14,6 @@ rsync -a --delete --exclude __pycache__ "$here/fleet_tool/" /usr/local/lib/fleet
 # The task console's templates follow the tool: the box lists in their forms are built from the
 # inventory, so the seed runs after every install on a hub that has a task console (not on a quiet
 # hub, whose console is off: fleet hub).
-if [ ! -e /etc/iiab/fleet-quiet ] && grep -q '^SEMAPHORE_URL=' /etc/iiab/fleet.conf 2>/dev/null; then
+if [ ! -e /etc/iiab/fleet-quiet ] && [ -e /etc/semaphore/config.json ] && grep -q '^SEMAPHORE_URL=' /etc/iiab/fleet.conf 2>/dev/null; then
   python3 "$here/fleet-install/semaphore-seed.py" || { echo "fleet: the task console was not re-seeded (above); run scripts/fleet-install/semaphore-seed.py by hand" >&2; exit 1; }
 fi

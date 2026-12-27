@@ -1,5 +1,6 @@
 """A hub restored from its export stays quiet: the fleet command's gate, the units, the role, and the import
 itself, run in a tree of its own with the machine's programs replaced by ones that write down what they are asked."""
+import fcntl
 import json
 import os
 import re
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from fleet_tool import cli, hub
+from fleet_tool import cli, hub, lease
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts"
@@ -18,16 +19,26 @@ UNITS = SCRIPTS / "fleet-units"
 QUIET_LINE = "ConditionPathExists=!/etc/iiab/fleet-quiet"
 
 
+def key_pair(key):
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(key.with_suffix(".pub"))], check=True, capture_output=True)
+
+
 @pytest.fixture
 def machine(scratch, fake, monkeypatch):
-    """This machine's own files in the scratch tree: a fleet site with one setting, the signing key, no quiet file."""
-    monkeypatch.setattr(hub, "QUIET", scratch / "fleet-quiet")
-    monkeypatch.setattr(hub, "SITES", scratch / "sites")
-    monkeypatch.setattr(hub, "LEASE_KEY", scratch / "fleet-lease.key")
-    monkeypatch.setattr(hub, "PUSH_CONF", scratch / "fleet.conf")
+    """This machine's own files in the scratch tree: a fleet site with one setting, the signing key and its pair, the task console, no quiet file.
+    The inventory's own machine (hub.example.test) is this one."""
+    for name, path in {"QUIET": "fleet-quiet", "SITES": "sites", "LEASE_KEY": "fleet-lease.key", "PUSH_CONF": "fleet.conf", "INVENTORY": "fleet.yml", "STATE": "state",
+                       "CONSOLE_CONF": "semaphore.json"}.items():
+        monkeypatch.setattr(hub, name, scratch / path)
+    monkeypatch.setattr(lease, "LEASE_KEY", scratch / "fleet-lease.key")
+    monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "hub.example.test"})
+    asked = fake.run_local
+    monkeypatch.setattr(fake, "run_local", lambda argv: (0, subprocess.run(argv, capture_output=True, text=True).stdout, "") if argv[0] == "openssl" else asked(argv))
     (scratch / "sites" / "fleet.local").mkdir(parents=True)
     (scratch / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local"}')
-    (scratch / "fleet-lease.key").write_text("a key\n")
+    (scratch / "semaphore.json").write_text("{}")
+    key_pair(scratch / "fleet-lease.key")
     return scratch
 
 
@@ -37,6 +48,11 @@ def site_conf(machine):
 
 def quiet(machine, other=""):
     (machine / "fleet-quiet").write_text("restored from an export\n" + (f"other={other}\n" if other else ""))
+    (machine / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local", "pause_scheduler": 1, "mute_emails": 1}')
+
+
+def started(fake):
+    return [c[1][3] for c in fake.calls if c[0] == "run_local" and c[1][:3] == ["systemctl", "enable", "--now"]]
 
 
 # One line for every command, with arguments that would reach a box, the monitor, the site or the mail.
@@ -96,9 +112,9 @@ def test_quiet_stops_the_units_and_the_site_and_act_starts_them_again(machine, f
     off = [c[1][3] for c in fake.calls if c[0] == "run_local" and c[1][:3] == ["systemctl", "disable", "--now"]]
     assert {"fleet-check.timer", "fleet-backup-pull.timer", "fleet-export.timer", "fleet-check.service", "semaphore.service"} <= set(off)
     fake.calls.clear()
-    assert cli.main(["hub", "act", "--other-hub", "off"]) == 0
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0
     assert hub.quiet_reason() is None and site_conf(machine) == {"db_name": "_fleet_local"}
-    assert [c[1][3] for c in fake.calls if c[0] == "run_local"] == ["semaphore.service", *hub.TIMERS]
+    assert started(fake) == ["semaphore.service", *hub.TIMERS]
 
 
 def test_a_second_quiet_keeps_where_the_hub_came_from(machine):
@@ -107,30 +123,93 @@ def test_a_second_quiet_keeps_where_the_hub_came_from(machine):
     assert (machine / "fleet-quiet").read_text() == "restored from an export\nother=http://hub.example.test:8931\n"
 
 
-def test_a_unit_that_does_not_stop_is_named(machine, fake, monkeypatch, capsys):
+def test_what_still_acts_is_named_and_the_hub_is_not_called_quiet(machine, fake, monkeypatch, capsys):
     monkeypatch.setattr(hub, "run_local", lambda argv: (0, "active" if argv[1:] == ["is-active", "semaphore.service"] else "inactive", ""))
     assert cli.main(["hub", "quiet"]) == 1
-    assert "STILL RUNNING: semaphore.service" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "NOT QUIET YET" in out and "semaphore.service is running" in out
 
 
-@pytest.mark.parametrize("argv, answers, why", [
-    (["hub", "act"], "000", "Say where the other one stands"),
-    (["hub", "act", "--other-hub", "off"], "200", "answers at http://hub.example.test:8931: it is not off"),
-])
-def test_two_hubs_never_act_at_once(machine, fake, argv, answers, why):
-    quiet(machine, "http://hub.example.test:8931")
-    fake.hosts["hub.example.test:8931"] = {"http": {"http://hub.example.test:8931/api/method/ping": answers}}
-    with pytest.raises(SystemExit) as e:
-        cli.main(argv)
-    assert why in str(e.value) and hub.quiet_reason() and not [c for c in fake.calls if c[0] == "run_local"]
-
-
-def test_a_hub_without_the_signing_key_does_not_act(machine):
+def test_a_scheduler_switched_on_again_in_the_site_is_seen(machine, capsys):
     quiet(machine)
-    (machine / "fleet-lease.key").unlink()
+    assert cli.main(["hub"]) == 0
+    (machine / "sites/fleet.local/site_config.json").write_text('{"pause_scheduler": 0, "mute_emails": 1}')
+    assert cli.main(["hub"]) == 1
+    assert "fleet.local has no pause_scheduler: 1" in capsys.readouterr().out
+
+
+def test_a_command_still_at_work_keeps_the_hub_from_being_called_quiet(machine, capsys):
+    with open(machine / "state" / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        assert cli.main(["hub", "quiet"]) == 1
+    assert "a fleet command started earlier is still at work" in capsys.readouterr().out
+    assert cli.main(["hub", "quiet"]) == 0
+
+
+OTHER = "http://hub-one.example.test:8931"
+
+
+def refused(argv):
     with pytest.raises(SystemExit) as e:
-        cli.main(["hub", "act", "--other-hub", "off"])
-    assert "no lease signing key" in str(e.value) and hub.quiet_reason()
+        cli.main(["hub", "act", *argv])
+    assert hub.quiet_reason()
+    return str(e.value)
+
+
+@pytest.mark.parametrize("code", ["200", "403", "502", "401"])
+def test_any_answer_of_the_other_hub_means_that_it_is_on(machine, fake, code):
+    quiet(machine, OTHER)
+    fake.hosts["hub-one.example.test:8931"] = {"http": {f"{OTHER}/api/method/ping": code}}
+    assert f"answers at {OTHER} ({code}): it is not off" in refused(["--other-hub", "off"]) and not started(fake)
+
+
+def test_a_hub_that_does_not_know_the_other_ones_address_asks_for_it(machine, fake):
+    quiet(machine)
+    fake.hosts["hub-one.example.test:8931"] = {"http": {}}
+    assert "Say where the other one stands" in refused([])
+    assert "add --other-url" in refused(["--other-hub", "off"])
+    assert cli.main(["hub", "act", "--other-hub", "off", "--other-url", OTHER]) == 0 and started(fake)
+
+
+def test_a_machine_that_is_not_the_inventorys_own_does_not_act(machine, fake, monkeypatch):
+    quiet(machine)
+    monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "10.9.0.7"})
+    assert "is box-001, and it is not this one" in refused(["--other-hub", "none"])
+    (machine / "fleet.yml").unlink()
+    assert "no inventory" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_a_hub_without_the_right_signing_key_does_not_act(machine, fake):
+    quiet(machine)
+    (machine / "fleet-lease.pub").write_text("another key\n")
+    assert "is not the pair" in refused(["--other-hub", "none"])
+    (machine / "fleet-lease.key").unlink()
+    assert "no lease signing key" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
+    quiet(machine)
+    with (machine / "fleet-quiet").open("a") as fh:
+        fh.write("unfinished=yes\n")
+    assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_acting_wakes_every_restored_site_and_leaves_the_others(machine, fake):
+    quiet(machine)
+    for name, conf in {"shop.local": {"pause_scheduler": 1, "mute_emails": 1, "restored_from_export": "b"}, "paused.local": {"pause_scheduler": 1}}.items():
+        (machine / "sites" / name).mkdir()
+        (machine / "sites" / name / "site_config.json").write_text(json.dumps(conf))
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0
+    read = {n: json.loads((machine / "sites" / n / "site_config.json").read_text()) for n in ("shop.local", "paused.local")}
+    assert read == {"shop.local": {}, "paused.local": {"pause_scheduler": 1}}
+
+
+def test_a_hub_without_a_task_console_acts(machine, fake):
+    quiet(machine)
+    (machine / "semaphore.json").unlink()
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) == hub.TIMERS
+    seed = (SCRIPTS / "fleet-install" / "install-fleet.sh").read_text()
+    assert "[ -e /etc/semaphore/config.json ] && grep -q '^SEMAPHORE_URL='" in seed
 
 
 # ---- the units and the role
@@ -151,7 +230,9 @@ def test_the_role_and_the_command_name_the_same_timers_and_file():
 
 # ---- the import, in a tree of its own
 
-STUBS = {"id": "echo 0", "systemctl": "", "sudo": "", "mysql": "cat > /dev/null", "nginx": "", "chown": "", "tailscale": "exit 1",
+STUBS = {"id": "echo 0", "systemctl": "", "sudo": "",
+         # a new bench: its databases hold tables and no company; everything else is swallowed
+         "mysql": 'case "$*" in *information_schema*) echo 90 ;; *tabCompany*) cat "$(dirname "$0")/companies" ;; *"count(*)"*) echo 3 ;; *-e*) ;; *) cat ;; esac', "nginx": "", "chown": "", "tailscale": "exit 1",
          "install": 'while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift ;; -*) ;; *) mkdir -p "$1" ;; esac; shift; done'}
 
 
@@ -159,7 +240,7 @@ STUBS = {"id": "echo 0", "systemctl": "", "sudo": "", "mysql": "cat > /dev/null"
 def lab(tmp_path):
     """A machine with the role run on it, and a bundle with one of everything; the fleet command is a stub that keeps the order of calls."""
     root, src = tmp_path / "root", tmp_path / "bundle"
-    for d in ("etc/iiab", "etc/nginx/sites-enabled", "etc/semaphore", "var/lib/fleet", "var/tmp", "usr/local/sbin", "home/frappe/frappe-bench/apps/erpnext",
+    for d in ("etc/iiab", "etc/nginx/sites-enabled", "etc/semaphore", "var/lib/fleet", "var/tmp", "run", "usr/local/sbin", "home/frappe/frappe-bench/apps/erpnext",
               "home/frappe/frappe-bench/sites/assets"):
         (root / d).mkdir(parents=True)
     (root / "home/frappe/frappe-bench/sites/apps.txt").write_text("frappe\nerpnext")
@@ -167,22 +248,22 @@ def lab(tmp_path):
     (root / "etc/iiab/fleet-backup.passphrase").write_text("correct horse\n")
     stubs = tmp_path / "bin"
     stubs.mkdir()
+    (stubs / "companies").write_text("0\n")
     log = tmp_path / "calls"
     for name, body in STUBS.items():
         (stubs / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{body}\n')
     # what the machine holds each time the fleet command is asked says what was restored before it
-    (root / "usr/local/sbin/fleet").write_text(f'#!/bin/bash\necho "fleet $* quiet=$([ -e "{root}/etc/iiab/fleet-quiet" ] && echo yes || echo no) inventory=$([ -e "{root}/etc/iiab/fleet.yml" ] && echo yes || echo no)" >> "{log}"\n')
+    (root / "usr/local/sbin/fleet").write_text(f'#!/bin/bash\necho "fleet $* quiet=$([ -e "{root}/etc/iiab/fleet-quiet" ] && echo yes || echo no) inventory=$([ -e "{root}/etc/iiab/fleet.yml" ] && echo yes || echo no)" >> "{log}"\n'
+                                                 f'[ "$1" != list ] || {{ echo id; grep -o "box-[0-9]*" "{root}/etc/iiab/fleet.yml"; }}\n')
     for p in [*stubs.iterdir(), root / "usr/local/sbin/fleet"]:
         p.chmod(0o755)
     for d in ("etc/iiab/fleet-releases", "etc/iiab/fleet-lease-codes", "var/lib/fleet/leases", "var/lib/fleet/checks/box-002", "site", "app/fleet_ops/fleet_ops/public", "semaphore", "nginx",
               "erp/shop.local", "snipeit"):
         (src / d).mkdir(parents=True)
-    key = src / "etc/iiab/fleet-lease.key"
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
-    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(key.with_suffix(".pub"))], check=True, capture_output=True)
+    key_pair(src / "etc/iiab/fleet-lease.key")
     site = {"db_name": "_fleet_local", "db_password": "it's", "encryption_key": "old", "host_name": "http://hub.example.test:8931",
             "fleet_tasks_url": "http://127.0.0.1:3002", "fleet_tasks_token": "t", "fleet_monitor_url": "http://monitor.example.test:3001"}
-    for rel, text in {"MANIFEST.txt": "control-plane export\nsite: fleet.local\n", "etc/iiab/fleet.yml": "boxes: []\n", "etc/iiab/fleet-lease-codes/box-002.code": "c\n",
+    for rel, text in {"MANIFEST.txt": "control-plane export\nsite: fleet.local\n", "etc/iiab/fleet.yml": "boxes: [{id: box-002}]\n", "etc/iiab/fleet-lease-codes/box-002.code": "c\n",
                       "etc/iiab/fleet.conf": "FLEET_PUBLIC_URL=http://hub.example.test:8931\nSEMAPHORE_URL=http://hub.example.test:3002\nKUMA_URL=http://monitor.example.test:3001\n",
                       "var/lib/fleet/leases/box-002.json": "{}", "var/lib/fleet/checks/box-002/one.json": "{}", "app/fleet_ops/pyproject.toml": "",
                       "site/site_config.json": json.dumps(site), "erp/shop.local/site_config.json": json.dumps({**site, "db_name": "_shop"}),
@@ -207,7 +288,7 @@ def lab(tmp_path):
         def calls(self):
             return log.read_text().splitlines() if log.exists() else []
     lab = Lab()
-    lab.root, lab.src, lab.etc, lab.bench = root, src, root / "etc/iiab", root / "home/frappe/frappe-bench"
+    lab.root, lab.src, lab.etc, lab.bench, lab.companies = root, src, root / "etc/iiab", root / "home/frappe/frappe-bench", stubs / "companies"
     lab.pack()
     return lab
 
@@ -219,6 +300,7 @@ def test_the_import_goes_quiet_before_it_restores_anything(lab):
     assert first == "fleet hub quiet quiet=yes inventory=no"                  # the file is there, the inventory is not yet
     quiet_file = (lab.etc / "fleet-quiet").read_text()
     assert quiet_file.startswith("restored from control-plane-export-20261226-030308.tar.gpg\n") and "other=http://hub.example.test:8931\n" in quiet_file
+    assert "unfinished" not in quiet_file
     assert not [c for c in lab.calls() if re.search(r"systemctl.* (enable|start|restart)\b.*(fleet-|semaphore)", c)]
     assert not [c for c in lab.calls() if "enable-scheduler" in c or "scheduler enable" in c]
 
@@ -249,7 +331,7 @@ def test_a_signing_key_that_is_not_the_boxes_pair_is_said(lab):
     lab.run()
     (lab.etc / "fleet-lease.pub").write_text("another key\n")
     rc, out = lab.run("--lease-secrets")
-    assert rc == 2 and "not the pair" in out
+    assert rc == 2 and "not the pair" in out and not (lab.etc / "fleet-lease.key").exists() and not list((lab.root / "run").iterdir())
 
 
 def test_a_machine_that_acts_as_a_hub_is_not_replaced(lab):
@@ -262,13 +344,18 @@ def test_a_machine_that_acts_as_a_hub_is_not_replaced(lab):
 
 def test_a_newer_bundle_replaces_what_an_older_one_left(lab):
     lab.run()
-    (lab.src / "etc/iiab/fleet.yml").write_text("boxes: [newer]\n")
+    (lab.src / "etc/iiab/fleet.yml").write_text("boxes: [{id: box-002}, {id: box-003}]\n")
     (lab.src / "var/lib/fleet/leases/box-002.json").unlink()
     (lab.root / "var/lib/fleet/venv").mkdir()
     lab.pack()
     rc, out = lab.run()
-    assert rc == 1 and (lab.etc / "fleet.yml").read_text() == "boxes: [newer]\n"
+    assert rc == 1 and (lab.etc / "fleet.yml").read_text() == "boxes: [{id: box-002}, {id: box-003}]\n" and "boxes: 2 " in out
     assert not (lab.root / "var/lib/fleet/leases/box-002.json").exists() and (lab.root / "var/lib/fleet/venv").exists()
+
+
+def test_a_second_run_does_not_warn_about_what_the_first_one_wrote(lab):
+    warned = [[ln for ln in lab.run()[1].splitlines() if ln.startswith("IMPORT-WARN: ")] for _ in range(2)]
+    assert warned[0] == warned[1] and len(warned[0]) == 1                     # only that the machine is not on the VPN
 
 
 def test_the_other_sites_come_only_when_asked_for_and_the_asset_register_never(lab):
@@ -277,6 +364,74 @@ def test_the_other_sites_come_only_when_asked_for_and_the_asset_register_never(l
     lab.run("--own-sites")
     conf = json.loads((lab.bench / "sites/shop.local/site_config.json").read_text())
     assert (conf["pause_scheduler"], conf["mute_emails"], conf["db_name"]) == (1, 1, "_shop")
+
+
+def in_use(lab, site, db):
+    (lab.bench / "sites" / site).mkdir(exist_ok=True)
+    (lab.bench / "sites" / site / "site_config.json").write_text(json.dumps({"db_name": db}))
+    lab.companies.write_text("1\n")
+
+
+def test_a_site_in_use_is_never_replaced(lab):
+    in_use(lab, "shop.local", "_shop")
+    rc, out = lab.run("--own-sites")
+    assert rc == 1 and "shop.local: a site of that name is in use" in out
+    assert json.loads((lab.bench / "sites/shop.local/site_config.json").read_text()) == {"db_name": "_shop"}
+
+
+def test_a_database_that_another_site_uses_is_never_replaced(lab):
+    in_use(lab, "site.local", "_shop")                                         # another name, and the same database as the bundle's shop.local
+    rc, out = lab.run("--own-sites")
+    assert rc == 1 and "shop.local: its database has the name of the one site.local uses" in out and not (lab.bench / "sites/shop.local").exists()
+
+
+def test_a_fleet_site_in_use_on_a_machine_that_is_not_a_quiet_hub_is_refused(lab):
+    in_use(lab, "fleet.local", "_fleet_local")
+    rc, out = lab.run()
+    assert rc == 2 and "the fleet site on this machine is in use" in out and not (lab.etc / "fleet-quiet").exists()
+    (lab.etc / "fleet-quiet").write_text("put quiet by hand\n")
+    assert lab.run()[0] == 1 and "restored_from_export" in (lab.bench / "sites/fleet.local/site_config.json").read_text()
+
+
+def test_the_machines_own_files_stay(lab):
+    (lab.etc / "fleet-backup.conf").write_text("BOXES=mine\n")
+    (lab.src / "etc/iiab/fleet-backup.conf").write_text("BOXES=\n")
+    for name in ("lease-state.json", "lease-clock", "agent-last-report.json"):
+        (lab.root / "var/lib/fleet" / name).write_text("mine")
+        (lab.src / "var/lib/fleet" / name).write_text("the other hub's")
+    lab.pack()
+    rc, out = lab.run()
+    assert "fleet-backup.conf was here already" in out and (lab.etc / "fleet-backup.conf").read_text() == "BOXES=mine\n"
+    assert {(lab.root / "var/lib/fleet" / n).read_text() for n in ("lease-state.json", "lease-clock", "agent-last-report.json")} == {"mine"}
+
+
+def test_an_export_whose_other_site_failed_restores_the_rest(lab):
+    next((lab.src / "erp/shop.local").glob("*.sql.gz")).unlink()
+    lab.pack()
+    rc, out = lab.run("--own-sites")
+    assert rc == 1 and "shop.local: the bundle holds no backup of it" in out and "=== " in out and "what is here" in out
+
+
+def test_a_run_that_stops_on_the_way_says_so_and_the_next_one_ends(lab):
+    good = (lab.companies.parent / "mysql").read_text()
+    (lab.companies.parent / "mysql").write_text(good.replace('*-e*) ;; *) cat ;;', '*-e*) ;; *) exit 1 ;;'))
+    rc, out = lab.run()
+    assert rc == 3 and "IMPORT-STOPPED" in out and "unfinished=yes" in (lab.etc / "fleet-quiet").read_text() and not list((lab.root / "var/tmp").iterdir())
+    (lab.companies.parent / "mysql").write_text(good)
+    assert lab.run()[0] == 1 and "unfinished" not in (lab.etc / "fleet-quiet").read_text()
+
+
+def test_records_that_cannot_be_read_are_not_called_restored(lab):
+    fleet = lab.root / "usr/local/sbin/fleet"
+    fleet.write_text(fleet.read_text().replace('[ "$1" != list ]', '[ "$1" != list ] || exit 1; [ "$1" != list ]'))
+    rc, out = lab.run()
+    assert rc == 1 and "the inventory names 1 boxes and the fleet command here shows 0" in out and "IMPORT-OK" not in out
+
+
+def test_mail_and_tasks_that_waited_in_the_export_do_not_start_here(lab):
+    lab.run()
+    assert [c for c in lab.calls() if c.startswith("mysql") and "tabEmail Queue" in c and "Not Sent" in c]
+    assert [c for c in lab.calls() if c.startswith("sudo -u postgres psql") and "update task set status = 'stopped'" in c]
 
 
 def test_on_the_vpn_the_console_waits_for_the_list_of_who_may_reach_it(lab):
@@ -302,6 +457,7 @@ def test_a_fleet_command_that_cannot_keep_a_hub_quiet_stops_the_import(lab):
     assert rc == 2 and "./runrole fleet_hub" in out and not (lab.etc / "fleet-quiet").exists()
 
 
-def test_a_quiet_hub_makes_no_export():
-    text = (SCRIPTS / "fleet-install" / "export-control-plane.sh").read_text()
-    assert text.index("[ ! -e /etc/iiab/fleet-quiet ]") < text.index("mktemp")
+@pytest.mark.parametrize("script, first_act", [("export-control-plane.sh", "mktemp"), ("restore-drill.sh", "ssh ")])
+def test_a_quiet_hub_makes_no_export_and_no_drill(script, first_act):
+    text = (SCRIPTS / "fleet-install" / script).read_text()
+    assert text.index("[ ! -e /etc/iiab/fleet-quiet ]") < text.index(first_act)

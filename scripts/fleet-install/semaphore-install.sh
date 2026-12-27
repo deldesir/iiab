@@ -9,6 +9,8 @@ VER=2.19.16; CONF_DIR=/etc/semaphore; CONF=$CONF_DIR/config.json; FLEET_CONF=/et
 # The address the console's door opens on: this machine's on the VPN; before it has joined, no door.
 TAILIP=$(tailscale ip -4 2>/dev/null | head -1 || true); TAILIP=${TAILIP:-127.0.0.1}; PORT=3002
 QUIET=/etc/iiab/fleet-quiet     # a hub that shows the fleet and acts on nothing: the console stays off
+fingerprint() { cat /usr/local/bin/semaphore "$CONF" 2>/dev/null | sha256sum; }
+BEFORE=$(fingerprint)
 echo "=== $(date +%T) binary"
 id semaphore >/dev/null 2>&1 || useradd -r -m -d /var/lib/semaphore -s /usr/sbin/nologin semaphore
 install -d -o semaphore -g semaphore -m 0750 /var/lib/semaphore /var/lib/semaphore/tmp
@@ -116,7 +118,9 @@ systemctl daemon-reload
 if [ -e "$QUIET" ]; then
   systemctl disable -q --now semaphore; echo "this hub is quiet (fleet hub): the console is installed and stays off"
 else
-  systemctl enable -q semaphore; systemctl restart semaphore
+  systemctl enable -q semaphore
+  # A restart ends the task that runs in the console, so only a new version or configuration asks for one.
+  if [ "$BEFORE" = "$(fingerprint)" ] && systemctl is-active -q semaphore; then echo "nothing changed: not restarted"; else systemctl restart semaphore; fi
   for _ in $(seq 1 20); do curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/api/ping" && break; sleep 2; done
   echo "ping on this machine: $(curl -s -m 5 http://127.0.0.1:$PORT/api/ping)"
 fi

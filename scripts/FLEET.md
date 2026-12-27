@@ -933,31 +933,40 @@ On the other machine, with this repository's checkout:
 
 The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
-one for good; a site already in use under the same name is left as it is.
+one for good; a site already in use on this machine is left as it is.
 
 What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
 
 - `fleet` answers what it reads on this machine (`list`, `status`, `digest`, `lease status|show`,
   `manifest list|show`, `edition list|show`, `vars show`) and refuses every other command;
 - the nightly units and the task console look for the file and do not start, after a restart too;
-- the fleet site runs no scheduled job and sends no mail (Frappe's `pause_scheduler` and `mute_emails`);
-- the lease signing key and the day-code secrets are not on the machine. The import leaves them in the export.
+- the restored sites run no scheduled job and send no mail (Frappe's `pause_scheduler` and `mute_emails`);
+- after an import, the lease signing key and the day-code secrets are not on the machine. They stay in the export.
 
-`fleet hub` says whether a machine acts or is quiet, since when, and from which export.
+`fleet hub` says whether a machine acts or is quiet, since when, and from which export. It reads the units, the
+sites and the lock of a running command, and names whatever still acts.
 
 To let the restored hub act, once the other one is off or quiet:
 
-1. on the other hub, when it still runs: `fleet hub quiet`;
-2. here: `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`;
-3. here: `fleet hub act --other-hub off` (or `quiet`). With `off` it first asks the other hub's web address, and
-   refuses when it answers. An answer that does not come is no proof that the machine is off: it may only have lost
-   its network, and its timers go on without one.
+1. On the other hub, when it still runs: `fleet hub quiet`.
+2. Here, the newest export once more: `import-control-plane.sh BUNDLE.tar.gpg`, then
+   `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`.
+3. In `/etc/iiab/fleet.yml`, `local: true` goes from the other hub's record to this machine's own, which has its
+   address as `host`. `fleet hub act` refuses until then.
+4. This machine's root key on every box ("Root keys" above). An export carries no root key. A machine that already
+   has a key on the box puts the first one there.
+5. `fleet hub act --other-hub quiet`, or `off`. With `off` it asks the other hub's web address first, and refuses
+   on any answer. No answer is no proof that the machine is off: it may only have lost its network, and its timers go
+   on without one.
+6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
+   observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
+   the task console (`console-link.py`).
 
-The boxes accept a hub by its root key. The export does not carry one, so each box has to list the new machine's key
-before `fleet check` can reach it ("Root keys" above).
+The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its place.
 
 A hub that comes back after another took over still has its timers. Create `/etc/iiab/fleet-quiet` on it before it
-is connected again, then run `fleet hub quiet`.
+is connected again, then run `fleet hub quiet`. To make it the acting hub again, the same steps run the other way
+round, with the export of the hub that acted meanwhile.
 
 ## Manifest format
 
