@@ -2,6 +2,8 @@
 Description=Mirror the fleet backup copies from the observer onto this hub
 After=network-online.target
 Wants=network-online.target
+# a quiet hub (fleet hub) starts nothing
+ConditionPathExists=!/etc/iiab/fleet-quiet
 
 [Service]
 Type=oneshot

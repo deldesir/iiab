@@ -1,6 +1,7 @@
 # Installing the fleet control plane on a hub
 
-Recipes for building a hub. Run as root, in this order; each is
+Recipes for building a hub. `./runrole fleet_hub` runs the second, the third and the fleet command's own
+install on a machine with ERPNext; the others stay by hand. Run as root, in this order; each is
 idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf, 0600).
 
 1. `uptime-kuma-install.sh` — Uptime Kuma 2.x natively under /opt/uptime-kuma, data in
@@ -24,11 +25,12 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
    Run it again for a fresh key; `--off` takes the key away.
 4. `restore-drill.sh <host>` — restores that box's newest hub copy onto a scratch site,
    proves ping and login, removes it, prints the timing. Run quarterly.
-5. `export-control-plane.sh` / `import-control-plane.sh` — the whole control plane as one
-   encrypted bundle (inventory, releases, local_vars copies, fleet site, fleet_ops source,
-   Semaphore, the tailnet listener) and its restore on another machine, which also installs the
-   nightly units. `fleet-export.timer` runs the export nightly: that bundle is the hub's own
-   backup, which the observer's `fleet-backup-mail` mails (`BOXES` entry `hub=<address>`).
+5. `export-control-plane.sh`: the whole control plane as one encrypted bundle (inventory, releases,
+   local_vars copies, fleet site, fleet_ops source, Semaphore, the tailnet listener).
+   `fleet-export.timer` runs it nightly: that bundle is the hub's own backup, which the observer's
+   `fleet-backup-mail` mails (`BOXES` entry `hub=<address>`).
+6. `import-control-plane.sh`: restores that bundle on another machine and leaves the hub quiet
+   (`scripts/FLEET.md`, "A hub restored from its export").
 
 Each script logs to /var/lib/fleet/<name>.log. The fleet command itself, the nightly units
 and the seeder live in scripts/ and scripts/fleet-units/.

@@ -12,6 +12,7 @@ and contacts live in the hub's private inventory, never in this repository.
 | Inventory | `/etc/iiab/fleet.yml` (hub, 0640, private) | one record per box: id, host, business, role (hub / till / customer), platform (frappe / iiab), owner, profile, plan, status, canary rank, maintenance window, contacts, hosting provider, extra units to watch |
 | `fleet` | `scripts/fleet` (the entry point) and `scripts/fleet_tool/` (the package), installed as copies by `scripts/fleet-install/install-fleet.sh` | the command: list, status, check, digest, manifest, upgrade, suspend, resume, offboard, push; `fleet --help` and `fleet COMMAND --help` |
 | Agent role | `roles/fleet_agent` (its README) | installs the agent on a box the IIAB way, from a marked block of the box's `local_vars.yml` and a root-only secret file the hub writes; `fleet deploy-agent` and `fleet lease deploy` run it where the box's checkout carries it, and move a box onto it with `--by-role` |
+| Hub role | `roles/fleet_hub` (its README) | installs the hub's side on a machine with ERPNext: the command, its units, the fleet site, the task console |
 | Release manifests | `/etc/iiab/fleet-releases/<id>.manifest` | `app=commit` per app; what "release 2026.01-r1" means |
 | `bench-upgrade.sh` | `scripts/bench-upgrade.sh` | per-box upgrade; with `MANIFEST=` pins every app to the release |
 | Editions | `/etc/iiab/fleet-releases/edition-YYYY.MM.manifest` (`kind=edition`) and `scripts/edition-run.sh` | the distribution's dated release for a box without a bench: cut, rehearsed, published to a line; the script moves a box to it, checks first, returns it |
@@ -864,8 +865,8 @@ today's arrivals, future and tentative bookings, housekeeping and a room out of 
 
 ## Installing the control plane on a hub
 
-To rebuild or move an existing control plane, use `scripts/fleet-install/export-control-plane.sh`
-on the old hub and `import-control-plane.sh` on the new one. The list below is what those scripts install, for a first build by hand.
+On a machine with ERPNext, `./runrole fleet_hub` installs the fleet command, its units, the fleet site and
+the task console (`roles/fleet_hub`). The list below says what each piece is, and covers the ones the role leaves out.
 
 - `bash scripts/fleet-install/install-fleet.sh`: the entry point to `/usr/local/sbin/fleet`, the
   package to `/usr/local/lib/fleet_tool`, `fleet-kuma-seed` beside the entry point (copies, not
@@ -915,6 +916,48 @@ on the old hub and `import-control-plane.sh` on the new one. The list below is w
   box are lists built from the inventory, each entry `id · alias (business)`, so a box is
   told apart by whichever of the three one knows; `install-fleet.sh` re-runs the seed, so
   the lists follow the inventory at every update of the tool.
+
+## A hub restored from its export
+
+`fleet-export.timer` writes the hub's own state each night as one encrypted file
+(`/library/backups/control-plane-export-*.tar.gpg`). `import-control-plane.sh` restores it on another machine,
+to have a second hub at hand or to move the hub. Two hubs never act at once, so the restored one is quiet: it
+shows the fleet and acts on nothing.
+
+On the other machine, with this repository's checkout:
+
+1. `./runrole erpnext`, then `./runrole fleet_hub`. Everything that needs the Internet happens here.
+2. The fleet passphrase in `/etc/iiab/fleet-backup.passphrase` (0600), and the newest export. A machine that holds
+   both holds the whole fleet's records, so its disk should be encrypted.
+3. `bash scripts/fleet-install/import-control-plane.sh BUNDLE.tar.gpg`. It says what came back and what did not.
+
+The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
+`--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
+one for good; a site already in use under the same name is left as it is.
+
+What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
+
+- `fleet` answers what it reads on this machine (`list`, `status`, `digest`, `lease status|show`,
+  `manifest list|show`, `edition list|show`, `vars show`) and refuses every other command;
+- the nightly units and the task console look for the file and do not start, after a restart too;
+- the fleet site runs no scheduled job and sends no mail (Frappe's `pause_scheduler` and `mute_emails`);
+- the lease signing key and the day-code secrets are not on the machine. The import leaves them in the export.
+
+`fleet hub` says whether a machine acts or is quiet, since when, and from which export.
+
+To let the restored hub act, once the other one is off or quiet:
+
+1. on the other hub, when it still runs: `fleet hub quiet`;
+2. here: `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`;
+3. here: `fleet hub act --other-hub off` (or `quiet`). With `off` it first asks the other hub's web address, and
+   refuses when it answers. An answer that does not come is no proof that the machine is off: it may only have lost
+   its network, and its timers go on without one.
+
+The boxes accept a hub by its root key. The export does not carry one, so each box has to list the new machine's key
+before `fleet check` can reach it ("Root keys" above).
+
+A hub that comes back after another took over still has its timers. Create `/etc/iiab/fleet-quiet` on it before it
+is connected again, then run `fleet hub quiet`.
 
 ## Manifest format
 

@@ -14,6 +14,7 @@ set -euo pipefail
 STAMP=$(date +%Y%m%d-%H%M%S); OUT=${1:-/library/backups/control-plane-export-$STAMP.tar.gpg}
 B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passphrase
 [ -s "$PASS" ] || { echo "missing $PASS"; exit 2; }
+[ ! -e /etc/iiab/fleet-quiet ] || { echo "this hub is quiet (fleet hub): the acting hub's export is the one to keep"; exit 2; }
 T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T" "$OUT.part"' EXIT
 mkdir -p "$T/etc/iiab" "$T/var/lib" "$T/site" "$T/app" "$T/semaphore" "$T/nginx" "$T/kuma"
 for f in fleet.yml fleet.conf fleet-catalog.yml second-brain-offsite.conf fleet-backup.conf fleet-backup.passphrase fleet-lease.key fleet-lease.pub; do
@@ -71,7 +72,7 @@ cat > "$T/MANIFEST.txt" <<M
 control-plane export from $(hostname -f 2>/dev/null || hostname) at $STAMP
 site: $SITE  app commit: $(cat "$T/app/fleet_ops.commit" 2>/dev/null)
 snipeit/: Snipe-IT database dump + files.tar (.env, storage/app, public/uploads), when installed; restore = import the dump, untar over the install; workdir.tar = the folder named by SNIPEIT_WORKDIR, when set; restore = untar beside its parent into /root
-erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by hand: bench --site <site> restore erp/<site>/<db>.sql.gz --with-public-files ... --with-private-files ...
+erp/<site>/: the hub's other sites ($ERP_SITES) database + files + site_config, restored by import-control-plane.sh --own-sites on a bench that carries their apps
 import with: import-control-plane.sh $OUT
 M
 # Written beside its final name and read back to its end before it takes that name: the mailer and
