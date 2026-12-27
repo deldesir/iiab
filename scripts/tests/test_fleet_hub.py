@@ -158,7 +158,7 @@ def process(machine, number, *argv):
     (machine / "proc" / str(number) / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
 
 
-@pytest.mark.parametrize("command", [["runrole", "box-002", "nginx"], ["backup-pull"], ["assistant", "setup", "box-002"], ["check", "--all"]], ids=" ".join)
+@pytest.mark.parametrize("command", [["runrole", "box-002", "nginx"], ["backup-pull"], ["digest", "--send"], ["assistant", "setup", "box-002"], ["check", "--all"]], ids=" ".join)
 def test_a_command_still_at_work_keeps_the_hub_from_being_called_quiet(machine, capsys, command):
     process(machine, 41, "python3", "/usr/local/sbin/fleet", *command)
     assert cli.main(["hub", "quiet"]) == 1
@@ -188,7 +188,10 @@ def test_the_benchs_other_sites_are_named_and_paused_when_asked(machine, fake, c
     assert "go on with their jobs and their mail: shop.local" in capsys.readouterr().out
     assert cli.main(["hub", "quiet", "--own-sites"]) == 0 and json.loads(shop.read_text())["pause_scheduler"] == 1
     assert "go on with" not in capsys.readouterr().out
-    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and json.loads(shop.read_text()) == {"db_name": "_shop"}
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and json.loads(shop.read_text())["mute_emails"] == 1     # the hub acts without them
+    assert "Still paused on this machine: shop.local" in capsys.readouterr().out
+    assert cli.main(["hub", "act", "--own-sites"]) == 0 and json.loads(shop.read_text()) == {"db_name": "_shop"}
+    assert "Running here from now on: shop.local" in capsys.readouterr().out
 
 
 OTHER = "http://hub-one.example.test:8931"
@@ -296,16 +299,69 @@ def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
     assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
 
 
-def test_acting_wakes_every_restored_site_and_leaves_the_others(machine, fake, capsys):
+def own_site(machine, name, **conf):
+    p = machine / "sites" / name / "site_config.json"
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(json.dumps(conf))
+    return p
+
+
+def test_a_restored_site_wakes_only_when_asked_and_goes_quiet_with_the_hub_after_that(machine, fake):
     quiet(machine)
-    for name, conf in {"shop.local": {"pause_scheduler": 1, "mute_emails": 1, "restored_from_export": "b"}, "paused.local": {"pause_scheduler": 1}}.items():
-        (machine / "sites" / name).mkdir()
-        (machine / "sites" / name / "site_config.json").write_text(json.dumps(conf))
-    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0
-    read = {n: json.loads((machine / "sites" / n / "site_config.json").read_text()) for n in ("shop.local", "paused.local")}
-    assert read == {"shop.local": {"came_with_the_hub": "b"}, "paused.local": {"pause_scheduler": 1}}
-    assert cli.main(["hub", "quiet"]) == 0                                    # a site that came with the hub goes quiet with it
-    assert json.loads((machine / "sites/shop.local/site_config.json").read_text())["mute_emails"] == 1
+    (machine / "sites/fleet.local/site_config.json").write_text('{"pause_scheduler": 1, "mute_emails": 1, "restored_from_export": "b"}')
+    shop = own_site(machine, "shop.local", pause_scheduler=1, mute_emails=1, restored_from_export="b")
+    paused = own_site(machine, "paused.local", pause_scheduler=1)
+    assert cli.main(["hub", "act", "--other-hub", "none", "--own-sites"]) == 0
+    assert json.loads(shop.read_text()) == {"came_with_the_hub": "b"} and json.loads(paused.read_text()) == {"pause_scheduler": 1}
+    assert cli.main(["hub", "quiet"]) == 0 and json.loads(shop.read_text())["mute_emails"] == 1
+
+
+def test_a_site_from_an_older_export_does_not_wake(machine, fake):
+    quiet(machine)
+    (machine / "sites/fleet.local/site_config.json").write_text('{"pause_scheduler": 1, "mute_emails": 1, "restored_from_export": "new"}')
+    shop = own_site(machine, "shop.local", pause_scheduler=1, mute_emails=1, restored_from_export="old")
+    assert "shop.local came from an older export" in refused(["--other-hub", "none", "--own-sites"]) and not started(fake)
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and json.loads(shop.read_text())["pause_scheduler"] == 1
+
+
+def test_a_site_that_still_runs_on_the_other_machine_does_not_wake(machine, fake):
+    quiet(machine, OTHER)
+    shop = own_site(machine, "shop.local", pause_scheduler=1, mute_emails=1, before_fleet_quiet={})
+    fake.hosts["hub-one.example.test"]["run"]["fleet hub"] = (0, f"QUIET: by hand\n  {hub.GO_ON}other.local, shop.local (`fleet hub quiet --own-sites` pauses them too)\nNo check")
+    assert "shop.local still runs on the other machine" in refused(["--other-hub", "quiet", "--own-sites"]) and not started(fake)
+    assert cli.main(["hub", "act", "--other-hub", "quiet"]) == 0 and json.loads(shop.read_text())["pause_scheduler"] == 1
+
+
+def test_a_hub_that_comes_back_writes_down_who_acts_and_asks_it(machine, fake, capsys):
+    (machine / "fleet-quiet").write_text("")                                  # made by hand before the network was plugged in, as the guide says
+    assert cli.main(["hub", "quiet"]) == 0 and "No other hub is written down here" in capsys.readouterr().out
+    assert cli.main(["hub", "quiet", "--other-url", OTHER]) == 0 and "No other hub" not in capsys.readouterr().out
+    assert "so there is another" in refused(["--other-hub", "none"])
+    assert "does not say that it is quiet" in refused(["--other-hub", "quiet"]) and not started(fake)
+    assert cli.main(["hub", "quiet", "--other-url", "http://hub-two.example.test:8931"]) == 0
+    assert (machine / "fleet-quiet").read_text().count("other=") == 1 and hub.quiet_note("other") == "http://hub-two.example.test:8931"
+
+
+def test_an_address_given_by_hand_does_not_hide_the_recorded_one(machine, fake):
+    quiet(machine, OTHER)
+    fake.hosts["hub-one.example.test:8931"] = {"http": {f"{OTHER}/api/method/ping": "200"}}
+    fake.hosts["hub-typo.example.test:8931"] = {"http": {}}
+    assert f"answers at {OTHER}" in refused(["--other-hub", "off", "--other-url", "http://hub-typo.example.test:8931"]) and not started(fake)
+
+
+@pytest.mark.parametrize("state", ["quiet", "off"])
+def test_this_machine_is_not_the_other_hub(machine, fake, state):
+    quiet(machine)
+    fake.hosts["hub.example.test"].setdefault("run", {})["fleet hub"] = (0, "QUIET: by hand")
+    fake.hosts["hub.example.test:8931"] = {"http": {}}
+    assert "is this machine, not the other hub" in refused(["--other-hub", state, "--other-url", "http://hub.example.test:8931"]) and not started(fake)
+
+
+def test_a_record_without_a_role_is_named_before_the_hub_acts(machine, fake):
+    quiet(machine)
+    inv = machine / "fleet.yml"
+    inv.write_text(inv.read_text().replace("    role: till\n", ""))
+    assert "box-002 has no `role`" in refused(["--other-hub", "none"]) and not started(fake)
 
 
 def test_a_hub_without_a_task_console_acts(machine, fake):
@@ -402,6 +458,7 @@ def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, 
     (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
     (tree.root / "scripts/fleet-kuma-seed").write_text("")
     (tree.root / "etc/semaphore/config.json").write_text("{}")
+    (tree.root / "etc/nginx/sites-enabled/semaphore-tailnet.conf").write_text("")
     (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://10.8.0.5:8931\nSEMAPHORE_URL=http://127.0.0.1:3002\nKUMA_URL=http://10.8.0.5:3001\n")
     if is_quiet:
         (tree.root / "etc/iiab/fleet-quiet").write_text("restored\n")
@@ -410,6 +467,13 @@ def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, 
     assert rc == 0 and bool([c for c in tree.asked("python3") if "semaphore-seed.py" in c]) == filled, out
     assert (tree.root / "etc/iiab/fleet.conf").read_text() == (                # written before it joined the VPN, brought to its address there
         "FLEET_PUBLIC_URL=http://10.9.0.7:8931\nSEMAPHORE_URL=http://10.9.0.7:3002\nKUMA_URL=http://10.8.0.5:3001\n")
+
+
+def test_the_consoles_address_waits_for_its_door(tree):
+    (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
+    (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "etc/iiab/fleet.conf").write_text("SEMAPHORE_URL=http://127.0.0.1:3002\n")
+    assert tree.run("install-fleet.sh")[0] == 0 and (tree.root / "etc/iiab/fleet.conf").read_text() == "SEMAPHORE_URL=http://127.0.0.1:3002\n"
 
 
 def test_an_address_somebody_chose_stays(tree):

@@ -70,6 +70,8 @@ fi
 # server files, the bench's apps with their commits, and the boxes' host keys (the hub's ssh asks for a known host).
 echo "=== the hub's own settings (reference/)"; mkdir -p "$T/reference/nginx"
 for f in /etc/iiab/local_vars.yml /root/.ssh/known_hosts; do [ ! -f "$f" ] || cp -a "$f" "$T/reference/"; done
+ADDR=$(tailscale ip -4 2>/dev/null | head -1 || true)       # and this hub's own, which the next one asks whether it is quiet
+[ -z "$ADDR" ] || for k in /etc/ssh/ssh_host_*_key.pub; do [ ! -f "$k" ] || echo "$ADDR $(cut -d' ' -f1,2 "$k")"; done >> "$T/reference/known_hosts"
 cp -a /etc/nginx/sites-enabled/. "$T/reference/nginx/" 2>/dev/null || true
 for a in "$B"/apps/*/; do
   g() { sudo -u frappe git -C "$a" "$@" 2>/dev/null; }

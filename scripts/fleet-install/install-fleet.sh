@@ -14,9 +14,11 @@ rsync -a --delete --exclude __pycache__ "$here/fleet_tool/" /usr/local/lib/fleet
 # A hub installed before it joined the VPN holds the address it had then. Once it has joined, the boxes and the
 # browsers reach it on the VPN's; an address that is not this machine's own is somebody's choice and stays.
 ADDR=$(tailscale ip -4 2>/dev/null | head -1 || true)
+# The task console answers there once it has its door (semaphore-install.sh).
+KEYS=FLEET_PUBLIC_URL; [ ! -e /etc/nginx/sites-enabled/semaphore-tailnet.conf ] || KEYS+="|SEMAPHORE_URL"
 if [ -n "$ADDR" ] && [ -f /etc/iiab/fleet.conf ]; then
   for old in 127.0.0.1 $(hostname -I); do
-    [ "$old" = "$ADDR" ] || sed -i -E "s#^(FLEET_PUBLIC_URL|SEMAPHORE_URL)=http://${old//./\\.}:#\1=http://$ADDR:#" /etc/iiab/fleet.conf
+    [ "$old" = "$ADDR" ] || sed -i -E "s#^($KEYS)=http://${old//./\\.}:#\1=http://$ADDR:#" /etc/iiab/fleet.conf
   done
 fi
 # The task console's templates follow the tool: the box lists in their forms are built from the

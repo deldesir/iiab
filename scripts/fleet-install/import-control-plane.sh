@@ -235,7 +235,7 @@ echo "${LINE%,}"
 echo "left in the bundle: the lease signing key and the day-code secrets (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one"
 [ ! -d "$T/reference" ] || echo "beside it in the bundle: reference/, the other hub's local_vars.yml, web server files and list of apps"
 echo "not in the bundle: the hub's own key, which every box must accept before this machine can act on it"
-[ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until fleet hub act, and 'fleet hub quiet --own-sites' pauses them on the other one"
+[ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until 'fleet hub act --own-sites', and 'fleet hub quiet --own-sites' pauses them on the other one"
 sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
 "$FLEET" hub || warn "this hub is not quiet yet (above)"
 [ "$WARN" = 0 ] || { echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is quiet and not complete"; exit 1; }

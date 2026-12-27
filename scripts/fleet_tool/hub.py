@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import INVENTORY, PUSH_CONF, log_action, paint, read_conf, write_private
+from .config import INVENTORY, PUSH_CONF, load_inventory, log_action, paint, read_conf, write_private
 from .lease import LEASE_KEY, pub_path
 from .transport import http_code, local_addresses, run_local, run_on
 
@@ -26,6 +26,7 @@ SITE_QUIET = {"pause_scheduler": 1, "mute_emails": 1}   # Frappe's own two setti
 BEFORE = "before_fleet_quiet"                           # what a site had of the two before, put back when the hub acts again
 RESTORED = "restored_from_export"                       # the import writes it into each site it restores
 CAME = "came_with_the_hub"                              # the same, once that site is in use: an import leaves it as it is
+GO_ON = "Not the hub's, so they go on with their jobs and their mail: "     # what a quiet hub says of its bench's other sites
 PROC = Path("/proc")
 
 # What a quiet hub still answers: the commands, or their actions, that only read this machine's files.
@@ -85,6 +86,12 @@ def hub_sites() -> list[str]:
     return [fleet, *(s for s in bench_sites() if s != fleet and {RESTORED, CAME, BEFORE} & set(site_conf(s)))]
 
 
+def own_sites_paused() -> list[str]:
+    """The bench's other sites that wait: brought by an import, or paused by `fleet hub quiet --own-sites`. The hub
+    acts without them, since only a person knows which machine has their newest records."""
+    return [s for s in hub_sites()[1:] if BEFORE in site_conf(s) or RESTORED in site_conf(s)]
+
+
 def set_site_quiet(site: str, on: bool) -> None:
     """Frappe's two settings in one site's own configuration, set, or put back as they were; the file keeps its owner and mode."""
     p = SITES / site / "site_config.json"
@@ -119,7 +126,7 @@ def at_work() -> list[str]:
             argv = p.read_bytes().decode(errors="replace").split("\0")[:-1]
         except OSError:                     # it ended meanwhile
             continue
-        if len(argv) > 2 and "python" in Path(argv[0]).name and Path(argv[1]).name == "fleet" and READS.get(argv[2], "") is not None:
+        if len(argv) > 2 and "python" in Path(argv[0]).name and Path(argv[1]).name == "fleet" and (READS.get(argv[2], "") is not None or "--send" in argv):
             out.append(f"`fleet {' '.join(argv[2:4])}` is at work (process {p.parent.name})")
     return out
 
@@ -141,7 +148,10 @@ def go_quiet(reason: str, other: str | None, own_sites: bool = False) -> None:
     machine that has the file already keeps it and is stopped again. With `own_sites`, the bench's other sites are
     paused too: for a machine whose sites another one takes over."""
     if not QUIET.exists():
-        write_private(QUIET, f"{reason}\nsince={dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n" + (f"other={other}\n" if other else ""))
+        write_private(QUIET, f"{reason}\nsince={dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n")
+    if other:                                                   # on a file that was there too: `act` asks the hub at this address
+        kept = [ln for ln in QUIET.read_text().splitlines() if not ln.startswith("other=")] or [reason]
+        write_private(QUIET, "\n".join([*kept, f"other={other}"]) + "\n")
     for unit in [*TIMERS, *SERVICES, CONSOLE]:
         run_local(["systemctl", "disable", "--now", unit])      # a unit this machine lacks is already quiet
     for site in bench_sites() if own_sites else hub_sites():
@@ -171,9 +181,10 @@ def ssh_address(box: dict) -> str:
     return (box.get("reach") or {}).get("ssh") or box.get("host") or ""
 
 
-def refuse_unless_the_other_is(state: str, other: str, inv: dict) -> None:
+def refuse_unless_the_other_is(state: str, other: str, inv: dict, own_sites: list[str]) -> None:
     """The word of whoever types is not enough: the other hub is asked, and silence counts only when this machine
-    hears the rest of the fleet. `other` is where the other hub's console answers, or ""."""
+    hears the rest of the fleet. `other` is where the other hub's console answers, or "". `own_sites` are the
+    sites that wake here with the hub, and may not run there."""
     host = urlsplit(other).hostname or ""
     if other and (urlsplit(other).scheme not in ("http", "https") or not host):
         sys.exit(f"fleet: {other} is no address of a console: --other-url http://ADDRESS:8931")
@@ -184,13 +195,19 @@ def refuse_unless_the_other_is(state: str, other: str, inv: dict) -> None:
         return
     if not other:
         sys.exit("fleet: nothing here says where the other hub answers, so nothing can say how it stands: add --other-url http://ADDRESS:8931")
+    if host in here:
+        sys.exit(f"fleet: {other} is this machine, not the other hub: --other-url http://ADDRESS:8931 with the other one's address")
     if state == "quiet":
         user = (inv.get("defaults") or {}).get("ssh_user") or "root"
         rc, out = run_on({"id": host, "ssh_user": user, "reach": {"ssh": host}}, "/usr/local/sbin/fleet hub", timeout=60)
         if rc != 0 or "QUIET: " not in out:
             said = (out.splitlines() or ["nothing"])[0][:160]
             sys.exit(f"fleet: the hub at {host} does not say that it is quiet (`fleet hub` there: {said}). Two hubs never act at once. "
-                     "Run `fleet hub quiet` there, with this machine's key among its root keys, or switch it off and say --other-hub off.")
+                     f"Run `fleet hub quiet` there, with this machine's key among its root keys (and `ssh {user}@{host}` once, when its host key is new here), "
+                     "or switch it off and say --other-hub off.")
+        there = {s for ln in out.splitlines() if GO_ON in ln for s in ln.split(GO_ON)[1].split(" (")[0].split(", ")}
+        if both := sorted(there & set(own_sites)):
+            sys.exit(f"fleet: {', '.join(both)} still runs on the other machine, and would run here too. Run `fleet hub quiet --own-sites` there first.")
         return
     if sign := sign_of_life(other):
         sys.exit(f"fleet: the other hub answers at {other} ({sign}): it is not off. Two hubs never act at once. "
@@ -208,9 +225,10 @@ def refuse_to_act(a) -> None:
         sys.exit("fleet: the last import on this machine did not end: run it again first (scripts/fleet-install/import-control-plane.sh)")
     if not INVENTORY.exists():
         sys.exit(f"fleet: no inventory at {INVENTORY}: this machine has no fleet to act on")
-    import yaml
-    inv = yaml.safe_load(INVENTORY.read_text()) or {}
-    boxes = inv.get("boxes") or []
+    inv = load_inventory()                              # read as every command after this one reads it
+    boxes = inv["boxes"]
+    if none := [b["id"] for b in boxes if not b.get("role")]:
+        sys.exit(f"fleet: {', '.join(none)} has no `role` in {INVENTORY}: a machine that is no longer the hub takes another one (`role: customer`)")
     here = local_addresses() - {"localhost", "127.0.0.1"}
     mine = [b for b in boxes if b.get("local")]         # one, or several when this machine carries more than the hub
     others = [b["id"] for b in mine if not {b.get("host"), (b.get("reach") or {}).get("ssh")} & here]
@@ -227,12 +245,19 @@ def refuse_to_act(a) -> None:
     if not a.other_hub:
         sys.exit("fleet: two hubs never act at once. Say where the other one stands: --other-hub quiet (`fleet hub quiet` was run there), "
                  "--other-hub off (lost, or switched off), or --other-hub none (there is no other)")
-    refuse_unless_the_other_is(a.other_hub, (a.other_url or quiet_note("other")).rstrip("/"), inv)
+    wake = own_sites_paused() if a.own_sites else []
+    fleet = site_conf(hub_sites()[0])
+    if old := [s for s in wake if site_conf(s).get(RESTORED) not in (None, fleet.get(RESTORED))]:
+        sys.exit(f"fleet: {', '.join(old)} came from an older export than the fleet's records: run the import again with --own-sites, or leave --own-sites out here")
+    # The address an import recorded is asked too: one that is given beside it adds to it.
+    for other in dict.fromkeys(u.rstrip("/") for u in (quiet_note("other"), a.other_url or "") if u) or [""]:
+        refuse_unless_the_other_is(a.other_hub, other, inv, wake)
 
 
 def act(a) -> int:
     refuse_to_act(a)
-    for site in hub_sites():
+    wake = own_sites_paused() if a.own_sites else []
+    for site in [hub_sites()[0], *wake]:
         set_site_quiet(site, False)
     QUIET.unlink()                                      # before the units: each looks for it when it starts
     restart_bench()
@@ -242,19 +267,36 @@ def act(a) -> int:
     print("This hub acts from now on: its timers run and its commands reach the boxes.")
     if failed:
         print(f"NOT STARTED: {', '.join(failed)}")
+    print_own_sites(wake)
     print("Next: fleet check --all --no-push, then the steps after it in scripts/FLEET.md (\"A hub restored from its export\")\nUndo: fleet hub quiet")
     return 1 if failed else 0
+
+
+def print_own_sites(woken: list[str]) -> None:
+    if woken:
+        print(f"Running here from now on: {', '.join(woken)}")
+    if waiting := own_sites_paused():
+        print(f"Still paused on this machine: {', '.join(waiting)}. `fleet hub act --own-sites` wakes them, once this machine has their newest records and no other one runs them.")
 
 
 def cmd_hub(a, inv=None) -> int:
     why = quiet_reason()
     if a.action == "act" and why:
         return act(a)
+    if a.action == "act" and a.own_sites:               # the hub acts already; its own sites waited
+        wake = own_sites_paused()
+        for site in wake:
+            set_site_quiet(site, False)
+        restart_bench()
+        log_action(f"hub act own-sites={','.join(wake)}")
+        print_own_sites(wake)
+        return 0
     if a.action == "quiet":
         go_quiet(a.reason, a.other_url, a.own_sites)
         why = quiet_reason()
     if not why:
         print("this machine acts as the hub" if INVENTORY.exists() else "no fleet inventory here: this machine is not a hub")
+        print_own_sites([])
         return 0
     left = not_quiet_yet()
     print(paint(f"QUIET: {why}", "yellow") if not left else paint(f"NOT QUIET YET: {why}", "red"))
@@ -265,7 +307,9 @@ def cmd_hub(a, inv=None) -> int:
     for line in left:
         print(f"  STILL: {line}")
     if own := [s for s in bench_sites() if s not in hub_sites()]:
-        print(f"  Not the hub's, so they go on with their jobs and their mail: {', '.join(own)} (`fleet hub quiet --own-sites` pauses them too)")
+        print(f"  {GO_ON}{', '.join(own)} (`fleet hub quiet --own-sites` pauses them too)")
+    if not quiet_note("other"):
+        print("  No other hub is written down here. When another machine takes over: fleet hub quiet --other-url http://ADDRESS:8931, with its address")
     if left:
         print("`fleet hub quiet` stops the units and sets the sites; a command at work ends by itself.")
         return 1
