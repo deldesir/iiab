@@ -34,7 +34,13 @@ def machine(scratch, fake, monkeypatch):
     monkeypatch.setattr(lease, "LEASE_KEY", scratch / "fleet-lease.key")
     monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "hub.example.test"})
     asked = fake.run_local
-    monkeypatch.setattr(fake, "run_local", lambda argv: (0, subprocess.run(argv, capture_output=True, text=True).stdout, "") if argv[0] == "openssl" else asked(argv))
+    fake.alive = set()              # the programs that find the other hub's machine on: ping, timeout (its ssh port)
+
+    def run_local(argv):
+        if argv[0] == "openssl":
+            return 0, subprocess.run(argv, capture_output=True, text=True).stdout, ""
+        return (0 if argv[0] in fake.alive else 1, "", "") if argv[0] in ("ping", "timeout") else asked(argv)
+    monkeypatch.setattr(fake, "run_local", run_local)
     (scratch / "sites" / "fleet.local").mkdir(parents=True)
     (scratch / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local"}')
     (scratch / "semaphore.json").write_text("{}")
@@ -160,7 +166,15 @@ def refused(argv):
 def test_any_answer_of_the_other_hub_means_that_it_is_on(machine, fake, code):
     quiet(machine, OTHER)
     fake.hosts["hub-one.example.test:8931"] = {"http": {f"{OTHER}/api/method/ping": code}}
-    assert f"answers at {OTHER} ({code}): it is not off" in refused(["--other-hub", "off"]) and not started(fake)
+    assert f"answers at {OTHER} (its web server says {code}): it is not off" in refused(["--other-hub", "off"]) and not started(fake)
+
+
+@pytest.mark.parametrize("program, sign", [("ping", "it answers a ping"), ("timeout", "its ssh port is open")])
+def test_a_hub_whose_web_server_is_down_is_still_on(machine, fake, program, sign):
+    quiet(machine, OTHER)
+    fake.hosts["hub-one.example.test:8931"] = {"http": {}}
+    fake.alive = {program}
+    assert sign in refused(["--other-hub", "off"]) and not started(fake)
 
 
 def test_a_hub_that_does_not_know_the_other_ones_address_asks_for_it(machine, fake):

@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import INVENTORY, PUSH_CONF, STATE, log_action, paint, read_conf, write_private
 from .lease import LEASE_KEY, pub_path
@@ -140,6 +141,19 @@ def go_quiet(reason: str, other: str | None) -> None:
 
 # ---- acting again
 
+def sign_of_life(url: str) -> str:
+    """How the other hub shows that it is on, or "". Its timers run without its web server, so the machine is asked too."""
+    code = http_code(f"{url}/api/method/ping", timeout=10)
+    if code != "000":                                   # a refusal or an error page is an answer too
+        return f"its web server says {code}"
+    host = urlsplit(url).hostname or ""
+    if run_local(["ping", "-c", "2", "-W", "3", host])[0] == 0:
+        return "it answers a ping"
+    if run_local(["timeout", "8", "bash", "-c", 'exec 3<>"/dev/tcp/$0/22"', host])[0] == 0:
+        return "its ssh port is open"
+    return ""
+
+
 def refuse_to_act(a) -> None:
     """Everything that has to hold before this machine acts. Nothing is changed until all of it does."""
     if quiet_note("unfinished"):
@@ -164,9 +178,8 @@ def refuse_to_act(a) -> None:
         other = (a.other_url or quiet_note("other")).rstrip("/")
         if not other:
             sys.exit("fleet: nothing here says where the other hub answers, so nothing can say that it is off: add --other-url http://ADDRESS:8931")
-        code = http_code(f"{other}/api/method/ping", timeout=10)
-        if code != "000":                               # a refusal or an error page is an answer too
-            sys.exit(f"fleet: the other hub answers at {other} ({code}): it is not off. Two hubs never act at once. "
+        if sign := sign_of_life(other):
+            sys.exit(f"fleet: the other hub answers at {other} ({sign}): it is not off. Two hubs never act at once. "
                      "Run `fleet hub quiet` there first, then `fleet hub act --other-hub quiet` here.")
 
 

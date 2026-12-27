@@ -212,7 +212,7 @@ count() { mysql -N -e "select count(*) from \`$FDB\`.\`tab$1\`" 2>/dev/null || t
 WANT=$(python3 -c "import sys, yaml; print(len((yaml.safe_load(open(sys.argv[1])) or {}).get('boxes') or []))" "$T/etc/iiab/fleet.yml")
 GOT=$("$FLEET" list | tail -n +2 | wc -l) || GOT=0
 [ "$GOT" = "$WANT" ] || warn "the inventory names $WANT boxes and the fleet command here shows $GOT"
-echo "boxes: $GOT   releases: $(find "$ETC/fleet-releases" -name '*.manifest' | wc -l)   leases: $(find "$STATE/leases" -name '*.json' | wc -l)   newest check: $(find "$STATE/checks" -name '*.json' -printf '%TF %.5TT\n' | sort | tail -1)"
+echo "boxes: $GOT   releases: $(find "$ETC/fleet-releases" -name '*.manifest' 2>/dev/null | wc -l)   leases: $(find "$STATE/leases" -name '*.json' 2>/dev/null | wc -l)   newest check: $(find "$STATE/checks" -name '*.json' -printf '%TF %.5TT\n' 2>/dev/null | sort | tail -1)"
 LINE="fleet site:"
 for d in 'Managed Box' Customer Subscription 'Sales Invoice' 'Fleet Check'; do n=$(count "$d"); LINE+=" $d ${n:-unreadable},"; [ -n "$n" ] || warn "the fleet site's $d records cannot be read"; done
 echo "${LINE%,}"

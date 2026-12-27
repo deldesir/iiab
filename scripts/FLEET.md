@@ -955,9 +955,9 @@ To let the restored hub act, once the other one is off or quiet:
    address as `host`. `fleet hub act` refuses until then.
 4. This machine's root key on every box ("Root keys" above). An export carries no root key. A machine that already
    has a key on the box puts the first one there.
-5. `fleet hub act --other-hub quiet`, or `off`. With `off` it asks the other hub's web address first, and refuses
-   on any answer. No answer is no proof that the machine is off: it may only have lost its network, and its timers go
-   on without one.
+5. `fleet hub act --other-hub quiet`, or `off`. With `off` it first asks the other hub's web address, pings the
+   machine and tries its ssh port, and refuses on any answer. No answer is no proof that the machine is off: it may
+   only have lost its network, and its timers go on without one.
 6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
    observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
    the task console (`console-link.py`).
