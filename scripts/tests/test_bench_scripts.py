@@ -1414,6 +1414,14 @@ def test_neither_way_downloads_the_test_browser_of_an_app(lab):
     assert (lab.root / "setups").read_text().splitlines() == ["setup requirements CYPRESS_INSTALL_BINARY=0"] * 2
 
 
+def test_a_rollback_ends_with_the_packages_frappe_asks_for(lab):
+    lab.upgrade(lab.B)
+    (lab.root / "calls").write_text("")
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
+    calls = lab.calls()
+    assert calls.index("bench setup requirements") < calls.index("uv pip install --quiet -e apps/frappe ") < calls.index("bench build")
+
+
 def test_the_upgrade_and_a_new_install_name_the_same_releases():
     script = (SCRIPTS / "bench-upgrade.sh").read_text()
     want = named()

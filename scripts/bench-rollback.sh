@@ -330,6 +330,8 @@ if [ "$KEEP_RUNNING" != 1 ]; then
   fi
   step "python + node requirements"
   asf "CYPRESS_INSTALL_BINARY=0 bench setup requirements" || fail "setup requirements"   # Cypress is a test browser, some 230 MB a release
+  # an older bench command lifts what each app asks for to its newest release, the pins of Frappe included
+  asf "uv pip install --quiet -e apps/frappe --python env/bin/python" || fail "the packages Frappe asks for"
   step "build assets"
   add_swap
   bundles_aside || fail "the bundles there now could not be put aside"
