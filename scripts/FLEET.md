@@ -964,7 +964,8 @@ Then on the new machine:
 3. The newest export once more: `import-control-plane.sh BUNDLE.tar.gpg`, then
    `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`.
 4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
-   which has its address as `host`. `fleet hub act` refuses until then.
+   which has its address as `host`. A second record of the other machine (its own ERP site) loses `local: true`
+   too. `fleet hub act` refuses until then.
 5. `fleet hub act --other-hub quiet`, or `off`. With `quiet` it asks the other hub over ssh and takes only its own
    answer. With `off` it tries the other hub's web address, a ping and its ssh port, refuses on any answer, and
    refuses too when no box of the inventory answers, since this machine may then be the one without a network.

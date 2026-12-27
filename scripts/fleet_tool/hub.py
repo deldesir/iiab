@@ -212,12 +212,14 @@ def refuse_to_act(a) -> None:
     inv = yaml.safe_load(INVENTORY.read_text()) or {}
     boxes = inv.get("boxes") or []
     here = local_addresses() - {"localhost", "127.0.0.1"}
-    mine = [b for b in boxes if b.get("local")]
-    if len(mine) != 1 or not {mine[0].get("host"), (mine[0].get("reach") or {}).get("ssh")} & here:
-        sys.exit(f"fleet: the inventory's own machine (`local: true`) is {', '.join(b['id'] for b in mine) or 'nowhere'}, and it is not this one: what is meant for it would run here. "
-                 f"In {INVENTORY}, take `local: true` off that record and put it on this machine's own, with its address as `host`.")
-    if next((b for b in boxes if b.get("role") == "hub"), None) is not mine[0]:
-        sys.exit(f"fleet: {mine[0]['id']} is this machine and the inventory does not name it as the hub: in {INVENTORY}, `role: hub` goes to it and leaves the other record")
+    mine = [b for b in boxes if b.get("local")]         # one, or several when this machine carries more than the hub
+    others = [b["id"] for b in mine if not {b.get("host"), (b.get("reach") or {}).get("ssh")} & here]
+    if others or not mine:
+        sys.exit(f"fleet: `local: true` is on {', '.join(others) or 'no record'}, and that is not this machine: what is meant for it would run here. "
+                 f"In {INVENTORY}, take it off each record of the other machine and put it on this machine's own, with its address as `host`.")
+    named = next((b for b in boxes if b.get("role") == "hub"), {})
+    if not any(b is named for b in mine):
+        sys.exit(f"fleet: this machine is {mine[0]['id']} and the inventory's hub is {named.get('id', 'nowhere')}: in {INVENTORY}, `role: hub` goes to this machine's record and leaves the other one")
     if not LEASE_KEY.is_file():
         sys.exit(f"fleet: no lease signing key at {LEASE_KEY}: this hub could renew no lease. `import-control-plane.sh BUNDLE --lease-secrets` brings it from the export")
     if run_local(["openssl", "pkey", "-in", str(LEASE_KEY), "-pubout"])[1].split() != (pub_path().read_text().split() if pub_path().is_file() else None):

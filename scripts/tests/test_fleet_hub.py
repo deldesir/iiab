@@ -258,7 +258,11 @@ def test_a_hub_that_does_not_know_the_other_ones_address_asks_for_it(machine, fa
 def test_a_machine_that_is_not_the_inventorys_own_does_not_act(machine, fake, monkeypatch):
     quiet(machine)
     monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "10.9.0.7"})
-    assert "is box-001, and it is not this one" in refused(["--other-hub", "none"])
+    assert "is on box-001, and that is not this machine" in refused(["--other-hub", "none"])
+    monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "shop.example.test"})
+    inv = machine / "fleet.yml"
+    inv.write_text(inv.read_text().replace("host: shop.example.test", "host: shop.example.test\n    local: true"))
+    assert "is on box-001, and that is not this machine" in refused(["--other-hub", "none"])      # one of its two records is still the other machine's
     (machine / "fleet.yml").unlink()
     assert "no inventory" in refused(["--other-hub", "none"]) and not started(fake)
 
@@ -267,7 +271,14 @@ def test_a_machine_the_inventory_does_not_name_as_the_hub_does_not_act(machine, 
     quiet(machine)
     inv = machine / "fleet.yml"
     inv.write_text(inv.read_text().replace("role: hub", "role: customer").replace("role: till", "role: hub"))
-    assert "`role: hub` goes to it" in refused(["--other-hub", "none"]) and not started(fake)
+    assert "this machine is box-001 and the inventory's hub is box-002" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_a_hub_with_a_second_record_of_its_own_acts(machine, fake):
+    quiet(machine)
+    inv = machine / "fleet.yml"
+    inv.write_text(inv.read_text() + "  - {id: box-001-erp, alias: ours, host: hub.example.test, business: Ours, role: customer, owner: self, connectivity: public, canary_rank: 9, services: [erp], local: true}\n")
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake)
 
 
 def test_a_hub_without_the_right_signing_key_does_not_act(machine, fake):
