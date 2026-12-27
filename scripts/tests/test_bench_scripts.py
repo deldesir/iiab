@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 
@@ -1412,6 +1413,50 @@ def test_neither_way_downloads_the_test_browser_of_an_app(lab):
     assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-OK")
     assert verdict(lab.rollback()).startswith("ROLLBACK-OK")
     assert (lab.root / "setups").read_text().splitlines() == ["setup requirements CYPRESS_INSTALL_BINARY=0"] * 2
+
+
+def with_chromium(lab, installs: bool = True):
+    """A downloaded Chromium that finds no libgbm.so.1 until apt has installed it (never, with installs=False)."""
+    shell = lab.bench / "chromium" / "chrome-linux" / "headless_shell"
+    shell.parent.mkdir(parents=True)
+    shell.write_text("")
+    stubs = lab.root / "stubs"
+    (stubs / "ldd").write_text("""#!/bin/bash
+[ -e "$LAB/libs" ] && echo "	libgbm.so.1 => /usr/lib/libgbm.so.1 (0x0)" || echo "	libgbm.so.1 => not found"
+""")
+    (stubs / "apt-get").write_text(f"""#!/bin/bash
+echo "apt-get $* needrestart=${{NEEDRESTART_SUSPEND-}}" >> "$LAB/calls"
+[[ "$*" != *" install "* ]] || {"touch $LAB/libs" if installs else "exit 100"}
+""")
+    for n in ("ldd", "apt-get"):
+        (stubs / n).chmod(0o755)
+
+
+def test_an_upgrade_installs_the_libraries_chromium_lacks_while_the_site_runs(lab):
+    with_chromium(lab)
+    before = lab.snapshot()
+    assert "Chromium lacks libraries that the upgrade installs: libgbm.so.1" in lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
+    assert lab.snapshot() == before and "apt-get" not in lab.calls()
+    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-OK")
+    calls = lab.calls()
+    apt = next(line for line in calls.splitlines() if line.startswith("apt-get"))
+    assert " libgbm1 " in apt and apt.endswith("needrestart=1") and calls.index("apt-get") < calls.index("systemctl stop")
+    lab.upgrade(lab.C)
+    assert lab.calls().count("apt-get") == 1     # nothing is missing any more
+
+
+def test_an_apt_that_fails_leaves_a_warning_and_the_upgrade_goes_on(lab):
+    with_chromium(lab, installs=False)
+    out = lab.upgrade(lab.B)
+    assert "WARNING: PDFs that need Chromium fail until these are installed: libgbm.so.1" in out
+    assert verdict(out).startswith("UPGRADE-OK") and lab.head() == lab.B
+
+
+def test_the_upgrade_and_the_role_name_the_same_libraries_for_chromium():
+    script = re.search(r'^CHROMIUM_LIBS="(.*)"$', (SCRIPTS / "bench-upgrade.sh").read_text(), re.M)[1].split()
+    tasks = yaml.safe_load((SCRIPTS.parent / "roles/erpnext/tasks/dependencies.yml").read_text())
+    role = next(t for t in tasks if t["name"] == "Install the libraries Chromium needs")["ansible.builtin.apt"]["name"]
+    assert script == role
 
 
 def test_the_upgrade_and_a_new_install_name_the_same_releases():
