@@ -70,7 +70,7 @@ def started(fake):
 ACTS = [["check", "--all"], ["digest", "--send"], ["upgrade", "--all"], ["rollback", "box-002"], ["suspend", "box-002"], ["resume", "box-002"],
         ["export", "box-002"], ["offboard", "box-002"], ["push"], ["agent-token", "box-002"], ["deploy-agent", "box-002"], ["runrole", "box-002", "nginx"],
         ["self-update"], ["console", "update"], ["reboot", "box-002"], ["backup-pull"], ["hostname", "box-002"], ["rename", "box-002", "--alias", "x"],
-        ["onboard", "--host", "h.example.test", "--business", "B", "--alias", "b"], ["dunning", "--auto"], ["authorize-key"], ["tailnet"],
+        ["onboard", "--host", "h.example.test", "--business", "B", "--alias", "b"], ["dunning", "--auto"], ["authorize-key"], ["tailnet"], ["updates"],
         ["lease", "renew", "--all"], ["lease", "issue", "box-002"], ["lease", "revoke", "box-002"], ["lease", "deploy", "box-002"], ["lease", "daycode", "box-002"],
         ["lease", "keygen"], ["assistant", "list"], ["keys", "status"], ["keys", "apply", "--all"], ["apps", "box-002"], ["vars", "pull", "--all"], ["vars", "diff", "--all"],
         ["manifest", "capture", "--id", "2026.12-r1"], ["manifest", "set-current", "2026.12-r1"], ["edition", "publish", "edition-2026.12"]]

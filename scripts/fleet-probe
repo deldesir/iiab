@@ -26,6 +26,7 @@ echo "disk_free_gb=$(df -BG --output=avail / | awk 'NR==2{print $1+0}')"
 echo "ram_avail_mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
 echo "load1=$(cut -d' ' -f1 /proc/loadavg)"
 echo "reboot_required=$([ -f /var/run/reboot-required ] && echo 1 || echo 0)"
+echo "reboot_for=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\n' ',')"   # the packages that ask for it
 echo "kernel_running=$(uname -r)"
 echo "kernel_newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's/.*vmlinuz-//' | sort -V | tail -1)"
 # who can sign in as root: the fingerprints, for the check to hold against the fleet's list ("none" when there is no key)
@@ -55,6 +56,66 @@ echo "iiab_commit=$(git -C "${IIAB_DIR:-/opt/iiab/iiab}" log -1 --format=%H 2>/d
 echo "hardening=$(if grep -qs '^hardening_installed:[[:space:]]*[Tt]rue' "${IIAB_STATE:-/etc/iiab/iiab_state.yml}"; then echo recorded; elif [ -e "${HARDENING_DROPIN:-/etc/ssh/sshd_config.d/00-hardening.conf}" ]; then echo unrecorded; fi)"
 # the Python the box's agent runs on (it needs 3.10 or newer)
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"
+# PHP and the security updates that wait, from the lists apt already has: nothing is fetched or installed.
+# php= has one entry for each php-fpm (or the php command where there is no php-fpm), its fields divided by "|":
+# the package, its build, the newest security build when that one is newer, hold when apt is told to keep it, the
+# state of the service, whether it starts at boot, when it started, when the build came, and the files it runs that
+# an update has replaced since. security_left says whether the last automatic update left some of them behind.
+echo "os_release=$(. "${OS_RELEASE:-/etc/os-release}" 2>/dev/null; echo "${PRETTY_NAME:-}")"
+timeout 60 /usr/bin/python3 - "${ROOT:-}" 2>/dev/null <<'PY'
+import glob, os, re, subprocess, sys, time
+import apt_pkg
+root = sys.argv[1]
+apt_pkg.init_config()
+if root:
+    apt_pkg.config.set("Dir", root)
+    apt_pkg.config.set("Dir::State::status", root + "/var/lib/dpkg/status")
+apt_pkg.init_system()
+
+def when(path, field="st_mtime"):
+    try:
+        return int(getattr(os.stat(path), field))
+    except OSError:
+        return 0
+
+def newer_security(package):
+    """The newest security build of an installed package, when it is newer than the one installed."""
+    best = package.current_ver.ver_str
+    for version in package.version_list:
+        if any(f.archive.endswith("-security") for f, _ in version.file_list) and apt_pkg.version_compare(version.ver_str, best) > 0:
+            best = version.ver_str
+    return "" if best == package.current_ver.ver_str else best
+
+def service(name):
+    out = subprocess.run(["systemctl", "show", name, "--timestamp=unix", "-p", "ActiveState,UnitFileState,MainPID,ExecMainStartTimestamp"],
+                         capture_output=True, text=True).stdout
+    about = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    replaced = set()
+    try:
+        with open("/proc/%s/maps" % about.get("MainPID")) as maps:
+            replaced = {os.path.basename(m[1]) for m in re.finditer(r"(/\S*(?:\.so[\w.+-]*|/php-fpm[\d.]*)) \(deleted\)$", maps.read(), re.M)}
+    except OSError:
+        pass
+    return [about.get("ActiveState", ""), about.get("UnitFileState", ""), about.get("ExecMainStartTimestamp", "").lstrip("@")], sorted(replaced)
+
+installed = [p for p in apt_pkg.Cache(None).packages if p.current_ver]
+waiting = sum(1 for p in installed if newer_security(p))
+php = [p for p in installed if re.fullmatch(r"php\d+\.\d+-fpm", p.name)] or [p for p in installed if re.fullmatch(r"php\d+\.\d+-cli", p.name)]
+rows = []
+for p in sorted(php, key=lambda p: p.name):
+    state, replaced = service(p.name) if p.name.endswith("-fpm") else (["", "", ""], [])
+    came = max(map(when, glob.glob(root + "/var/lib/dpkg/info/" + p.name + "*.list")), default=0)
+    rows.append("|".join([p.name, p.current_ver.ver_str, newer_security(p), "hold" if p.selected_state == apt_pkg.SELSTATE_HOLD else "",
+                          *state, str(came), ",".join(replaced)]))
+index = max(glob.glob(root + "/var/lib/apt/lists/*-security_*Release"), key=when, default="")
+updated = when(root + "/var/lib/apt/periodic/upgrade-stamp")      # written when an automatic update ends well
+now = time.time()
+print("php=" + (" ".join(rows) or "none"))
+print("security_updates=" + (str(waiting) if index else "no list"))
+print("security_left=%d" % (waiting > 0 and updated > when(index, "st_ctime")))
+print("security_list_h=" + ("%d" % ((now - when(index)) / 3600) if index else ""))
+print("auto_update_h=" + ("%d" % ((now - updated) / 3600) if updated else "never"))
+PY
 # The bench's questions last, each database query under a timeout: a wedged database must not take
 # the box's reading down with it. Without a bench they have no answer, and an unknown is printed as
 # unknown, never as a zero.

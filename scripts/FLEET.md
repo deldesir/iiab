@@ -120,6 +120,7 @@ fleet list                      # the inventory
 fleet status                    # last check per box
 fleet tailnet                   # our nodes as the tailnet sees them: which box, online or last seen
 fleet check --all               # run the check now (the timer does it nightly)
+fleet updates                   # per machine: PHP build, php-fpm started after it, security updates waiting, restart needed
 fleet digest                    # the text the nightly delivery sends
 fleet digest --send             # deliver it now (gateway where one runs, else the fleet site's Email Account)
 ```
@@ -130,6 +131,12 @@ newest backup on the box and of the hub's copy, TLS days left, the domain's regi
 expiry (RDAP, cached a day), open POS shifts, and whether the heads match the current
 release. Any problem makes the box FAILED and its push monitor goes down, so a failed box
 alerts like an outage (the command itself exits 1 only with `--strict`).
+
+`fleet updates` shows whether a security update really reached each machine. It reads the lists apt keeps
+there and fetches nothing. A build behind the newest security one reads `BEHIND`, a php-fpm that still runs
+replaced files is named with the command that restarts it, and lists older than a week are said, since they
+may miss an update. The nightly check judges the same facts: it warns when an automatic update ran and left
+one waiting, never for one that came out since.
 
 ## Releases and upgrades
 
