@@ -20,6 +20,8 @@ B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passp
 [ -s "$PASS" ] || { echo "missing $PASS"; exit 2; }
 [ -d "$OUT" ] || { echo "no folder at $OUT"; exit 2; }
 [ ! -e /etc/iiab/fleet-quiet ] || { echo "this hub is quiet (fleet hub): the acting hub's export is the one to keep"; exit 2; }
+# what an export cut off by a power cut left
+find /var/tmp -maxdepth 1 -name 'cp-export.*' -mmin +1440 -exec rm -rf {} +; find "$OUT" -maxdepth 1 -name 'control-plane-*.part' -mmin +1440 -delete
 T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T" "$OUT/control-plane-"{records,rest}"-$STAMP.tar.gpg.part"' EXIT
 R=$T/records; S=$T/rest
 mkdir -p "$R/etc/iiab" "$R/var/lib" "$R/site" "$R/app" "$R/semaphore" "$R/nginx" "$R/reference" "$S/etc/iiab" "$S/var/lib/fleet" "$S/reference/nginx" "$S/kuma"
@@ -35,24 +37,26 @@ rsync -a --exclude venv --exclude '*.log' --exclude agent-test --exclude /ssh --
 [ ! -d /var/lib/fleet/assistant ] || cp -a /var/lib/fleet/assistant "$S/var/lib/fleet/"
 # to_rest FILE...: from the records to the same place in the rest; a name that is not there is passed over
 to_rest() { local f to; for f in "$@"; do [ -e "$f" ] || continue; to=$S${f#"$R"}; mkdir -p "$(dirname "$to")"; mv "$f" "$to"; done; }
-to_rest "$R/var/lib/fleet/site_config."*      # a site's settings from before a rebuild (demo-rebuild.sh)
-# This machine's own settings go with the rest, under whichever of its records they were pulled too (fleet vars pull),
-# and so does what was given to a role that ran on it (fleet runrole --vars).
+# a site's settings from before a rebuild (demo-rebuild.sh), and what was given to a role for one run (fleet runrole --vars)
+to_rest "$R/var/lib/fleet/site_config."* "$R/var/lib/fleet/runrole-vars-"*.json
+# This machine's own settings go with the rest, under whichever of its records they were pulled too (fleet vars pull).
 if own=$(python3 -c "import sys, yaml; print(*[b['id'] for b in yaml.safe_load(open(sys.argv[1]))['boxes'] if b.get('local')])" /etc/iiab/fleet.yml 2>/dev/null); then
-  for id in $own; do to_rest "$R/etc/iiab/fleet-vars/$id.local_vars.yml" "$R/var/lib/fleet/runrole-vars-$id"-[0-9]*.json; done
+  for id in $own; do to_rest "$R/etc/iiab/fleet-vars/$id.local_vars.yml"; done
 else
   echo "WARN: the inventory does not say which records are this machine's, so every box's settings go with the rest"
-  to_rest "$R/etc/iiab/fleet-vars" "$R/var/lib/fleet/runrole-vars-"*.json
+  to_rest "$R/etc/iiab/fleet-vars"
 fi
-# backup SITE FOLDER: a backup of the site made now, with its files. It fails when none came, and an older one never goes in
-# its place. A site may encrypt its own (Encrypt Backups in its System Settings), and Frappe then adds -enc to the names.
+# backup SITE FOLDER: a backup of the site made now, with its files, by the names bench gives them at its end: another run
+# may be writing one of the same site at this moment. A site may encrypt its own (Encrypt Backups in its System
+# Settings), and Frappe then adds -enc to the names.
 backup() {
-  local since latest base f; since=$(date +%s)
-  sudo -u frappe -H bash -lc "cd $B && bench --site $1 backup --with-files" >/dev/null || return 1
-  latest=$(find "$B/sites/$1/private/backups" -maxdepth 1 -name '*-database*.sql.gz' ! -name '*-partial-database*' -newermt "@$((since - 1))" -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
-  [ -n "$latest" ] || return 1
-  base=${latest%-database*}
-  for f in "$latest" "$base"-files*.tar "$base"-private-files*.tar; do [ ! -e "$f" ] || cp -a "$f" "$2/" || return 1; done
+  local said kind f; said=$(sudo -u frappe -H bash -lc "cd $B && bench --site $1 backup --with-files") || return 1
+  for kind in Database Public Private; do
+    f=$(sed -nE "s/^$kind *: ([^ ]+) .*/\1/p" <<< "$said" | tail -1)
+    if [ -n "$f" ]; then cp -a "$f" "$2/" || return 1
+    elif [ $kind = Database ]; then return 1
+    else echo "WARN: the ${kind,,} files of $1 are not in its backup"; fi
+  done
 }
 echo "=== fleet site backup"
 backup "$SITE" "$R/site" || { echo "EXPORT-FAILED: the fleet site was not backed up; the earlier exports are untouched"; exit 1; }
