@@ -29,8 +29,18 @@ echo "reboot_required=$([ -f /var/run/reboot-required ] && echo 1 || echo 0)"
 echo "reboot_for=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\n' ',')"   # the packages that ask for it
 echo "kernel_running=$(uname -r)"
 echo "kernel_newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's/.*vmlinuz-//' | sort -V | tail -1)"
-# who can sign in as root: the fingerprints, for the check to hold against the fleet's list ("none" when there is no key)
-echo "root_keys=$(k=$(ssh-keygen -lf "${ROOT_KEYS_FILE:-/root/.ssh/authorized_keys}" 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ','); echo "${k:-none}")"
+# who can sign in as root: the fingerprints, for the check to hold against the fleet's list ("none" when there is no key).
+# ssh reads both files; the second is an older name that nobody looks at.
+root_keys_text() { local f; for f in "${ROOT_KEYS_FILE:-/root/.ssh/authorized_keys}" "${ROOT_KEYS_FILE_2:-/root/.ssh/authorized_keys2}"; do cat "$f" 2>/dev/null; echo; done; }
+# Each line is read on its own, as sshd does: ssh-keygen skips a line with two blanks before its key, and a whole file whose first line
+# speaks of a private key. FINGERPRINT= is a key that may do everything, FINGERPRINT=MARK one whose line begins with options (the mark is theirs)
+root_key_lines=$(root_keys_text | while IFS= read -r l; do
+    fp=$(tr -s '[:blank:]' ' ' <<< "$l" | ssh-keygen -lf - 2>/dev/null | awk '{print $2; exit}'); [ -n "$fp" ] || continue
+    o=$(sed -nE 's/^[[:space:]]*(.*[^[:space:]])[[:space:]]+(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[^[:space:]]+|sk-[^[:space:]]+@openssh\.com)[[:space:]]+AAAA.*$/\1/p' <<< "$l")
+    echo "$fp=$([ -z "$o" ] || printf %s "$o" | sha256sum | cut -c1-16)"
+  done | sort -u)
+echo "root_keys=$(k=$(cut -d= -f1 <<< "$root_key_lines" | grep . | sort -u | tr '\n' ','); echo "${k:-none}")"
+echo "root_key_lines=$(k=$(grep . <<< "$root_key_lines" | tr '\n' ','); echo "${k:-none}")"
 echo "lease=$(python3 -c "import json;d=json.load(open('/var/lib/fleet/lease-state.json'));print(d['state'],d.get('expires','-'),(d.get('enforced') or '-')+({'pending':'!nginx','absent':'!absent'}.get(d.get('nginx'),'')),d.get('clock','ok'))" 2>/dev/null)"   # empty where the agent never ran a lease check
 echo "failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
 echo "failed_list=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ',')"

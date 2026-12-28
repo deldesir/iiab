@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import socket
 import ssl
@@ -30,6 +31,9 @@ def ssh_options() -> list[str]:
             "-o", "ControlMaster=auto", "-o", f"ControlPath={sockets}/%C", "-o", "ControlPersist=60"]
 
 
+CHATTER = ("debug1: ", "OpenSSH_", "Authenticated to ", "Transferred: ", "Bytes per second: ")       # what `ssh -v` says of itself
+
+
 class Real:
     """What the hub does for real."""
 
@@ -38,22 +42,31 @@ class Real:
             raise RuntimeError(f"fleet: {what} refused: FLEET_NO_NETWORK is set (a test without the fake transport)")
 
     def run_on(self, box: dict, cmd: str, timeout: int = 120) -> tuple[int, str]:
+        return self._run(box, cmd, timeout, [])[:2]
+
+    def run_afresh(self, box: dict, cmd: str, timeout: int = 120) -> tuple[int, str, str | None]:
+        """No open connection and no key of an agent, only what lies on this machine; and the fingerprint of the key that let it in."""
+        return self._run(box, cmd, timeout, ["-v", "-o", "ControlPath=none", "-o", "IdentityAgent=none"])
+
+    def _run(self, box: dict, cmd: str, timeout: int, first: list[str]) -> tuple[int, str, str | None]:
         self._guard(f"ssh to {box.get('id') or box.get('reach', {}).get('ssh')}")
         if box.get("local"):
             argv = ["bash", "-c", cmd]
         else:
-            argv = ["ssh", *ssh_options(), f"{box['ssh_user']}@{box['reach']['ssh']}", cmd]
+            argv = ["ssh", *first, *ssh_options(), f"{box['ssh_user']}@{box['reach']['ssh']}", cmd]     # ssh takes the first value it is given
         for attempt in (1, 2):
             try:
-                p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+                p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)     # a comment in another alphabet stops nothing
             except subprocess.TimeoutExpired:
-                return 124, "timeout"
-            if p.returncode == 255 and not box.get("local") and attempt == 1:
+                return 124, "timeout", None
+            if p.returncode == 255 and not box.get("local") and attempt == 1 and "Permission denied" not in p.stderr:     # refused is an answer, and sshd bars an address that insists
                 time.sleep(3)   # ssh itself failed (a blip, a key exchange, a busy sshd): one more try
                 continue
             break
+        let_in = re.findall(r"^debug1: Server accepts key: .*(SHA256:[A-Za-z0-9+/]+)", p.stderr, re.M) if first and not box.get("local") else []
+        said = "\n".join(ln for ln in p.stderr.split("\n") if not ln.startswith(CHATTER)) if first else p.stderr
         # a success returns stdout alone: an ssh warning on stderr must never end up in parsed output
-        return p.returncode, (p.stdout if p.returncode == 0 else p.stdout + p.stderr).strip()
+        return p.returncode, (p.stdout if p.returncode == 0 else p.stdout + said).strip(), let_in[-1] if let_in else None
 
     def scp_to(self, box: dict, src: Path, dest: str, mode: str = "0755") -> None:
         self._guard(f"scp to {box.get('id')}")
@@ -121,6 +134,12 @@ backend = Real()
 
 def run_on(box: dict, cmd: str, timeout: int = 120) -> tuple[int, str]:
     return backend.run_on(box, cmd, timeout)
+
+
+def run_afresh(box: dict, cmd: str, timeout: int = 120) -> tuple[int, str, str | None]:
+    """As run_on, with a sign-in of its own, and the fingerprint of the key that opened the box (None for this machine, or when it is
+    not known): a connection still open from a minute ago hides a key that opens nothing any more, and so does an agent's key."""
+    return backend.run_afresh(box, cmd, timeout)
 
 
 def scp_to(box: dict, src: Path, dest: str, mode: str = "0755") -> None:

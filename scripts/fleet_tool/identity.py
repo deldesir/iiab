@@ -97,7 +97,7 @@ def cmd_onboard(a, inv):
         import types
         cmd_vars(types.SimpleNamespace(action="pull", ids=[new], all=False), inv)
     else:
-        print(f"not reachable yet over ssh ({box['ssh_user']}@{box['reach']['ssh']}): install this machine's key there, then `fleet vars pull {new}`")
+        print(f"not reachable yet over ssh ({box['ssh_user']}@{box['reach']['ssh']}): put the lines of `fleet keys new-box` in root's authorized_keys there, then `fleet vars pull {new}`")
     print(f"\nlocal_vars.yml on the box (before or after its install):\n  iiab_hostname: {new}\n"
           + (f"  erpnext_business_name: \"{a.business}\"\n" if box.get("platform", "frappe") == "frappe" else "")
           + f"next: fleet check {new}; fleet hostname {new} (inside its window)"
@@ -132,6 +132,8 @@ def cmd_rename(a, inv):
     for k in ("backup_mail_box",):
         if inv.get(k) == old:
             inv[k] = new
+    for e in inv.get("root_keys_leaving") or []:
+        e["boxes"] = [new if i == old else i for i in e.get("boxes") or []]
     save_inventory(inv)
     # 2. local state keyed by id: check history (with the id inside each record), vars copy, temp confs
     if old != new:
