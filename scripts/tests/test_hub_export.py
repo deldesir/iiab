@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -165,7 +166,6 @@ def test_an_export_that_does_not_read_back_leaves_the_earlier_ones(hub):
 
 
 def test_a_hub_with_neither_key_nor_other_sites_makes_an_export_too(hub):
-    import shutil
     for rel in ("etc/iiab/fleet-lease.key", "etc/iiab/fleet-lease.pub"):
         (hub.root / rel).unlink()
     for rel in ("etc/iiab/fleet-lease-codes", "etc/iiab/fleet-backup.passphrase.d", "var/lib/fleet/assistant", "opt/iiab/snipe-it", "home/frappe/frappe-bench/sites/shop.local"):
@@ -282,7 +282,7 @@ def test_warnings_are_told_to_the_hub_and_a_stopped_import_is_not_called_restore
     pair.restores(1)
     assert pair.take()[0] == 0 and pair.asked()[-1] == f"have-records {pair.stamp} with-warnings"
     for rc_import in (2, 3):
-        (pair.etc / "fleet-quiet").unlink()
+        (pair.etc / "fleet-quiet").unlink(missing_ok=True)
         (pair.root / "var/lib/fleet/standby-has").unlink(missing_ok=True)
         pair.restores(rc_import)
         rc, out = pair.take("--now")
@@ -461,8 +461,9 @@ def test_a_hub_that_was_let_act_while_the_export_was_read_is_not_put_quiet_again
     ({"20261228_060008-site_local-database.sql.gz": 3, "x.txt": 1}, 3)])
 def test_the_hubs_copy_is_as_old_as_the_older_of_its_two_files(scratch, fake, monkeypatch, files, hours):
     now = time.time()
-    folder = scratch / "backups/hub.example.test/2026-12-28"
-    folder.mkdir(parents=True)
+    folder = scratch / "backups/hub.example.test" / dt.date.today().isoformat()     # the scratch tree has a dump there
+    shutil.rmtree(folder)
+    folder.mkdir()
     for name, age in files.items():
         (folder / name).write_text("x")
         os.utime(folder / name, (now - age * 3600,) * 2)

@@ -39,7 +39,7 @@ cp -a "$latest" "$R/site/"; for x in files private-files; do [ -e "$base-$x.tar"
 cp -a $B/sites/$SITE/site_config.json "$R/site/site_config.json"
 # Every other site on the bench is backed up the same way under erp/<site>/, or the space-separated
 # ERP_SITES list when set. One failing site warns; the export goes on.
-ERP_SITES=${ERP_SITES:-$(for c in $B/sites/*/site_config.json; do s=$(basename "$(dirname "$c")"); [ -f "$c" ] && [ "$s" != "$SITE" ] && printf '%s ' "$s"; done)}
+ERP_SITES=${ERP_SITES:-$(for c in $B/sites/*/site_config.json; do s=$(basename "$(dirname "$c")"); if [ -f "$c" ] && [ "$s" != "$SITE" ]; then printf '%s ' "$s"; fi; done)}
 for ERP_SITE in $ERP_SITES; do
   [ -f $B/sites/$ERP_SITE/site_config.json ] || { echo "WARN: no site $ERP_SITE on this bench, skipped"; continue; }
   echo "=== hub site backup ($ERP_SITE)"; mkdir -p "$S/erp/$ERP_SITE"
