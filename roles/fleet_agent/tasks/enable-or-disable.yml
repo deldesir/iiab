@@ -16,7 +16,7 @@
                                 + (['fleet-agent-backup.service', 'fleet-agent-backup.timer']
                                    if (fleet_agent_report or fleet_agent_lease) and fleet_agent_platform != 'frappe' else []) }}"
 
-- name: Install the agent and its probe in /usr/local/sbin, from the box's checkout
+- name: Install the agent, its probe, and what hands the night's backup over (fleet-backup-give) in /usr/local/sbin, from the box's checkout
   ansible.builtin.copy:
     src: "{{ fleet_agent_scripts }}/{{ item }}"
     dest: "/usr/local/sbin/{{ item }}"
@@ -25,6 +25,7 @@
   with_items:
     - fleet-agent
     - fleet-probe
+    - fleet-backup-give
 
 # The copy is written beside the file and renamed over it, so a run that is reading the old one keeps it
 # (bash reads a script as it goes): the same as the hub's .new and mv. Only a box that takes its upgrade
