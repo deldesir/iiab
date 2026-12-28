@@ -5,6 +5,7 @@ import datetime as dt
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,8 +49,9 @@ def stand_ins(where):
     line "account group group" for each, and `sudo` a file for each account sudo has an answer for."""
     where.mkdir()
     for name, does in (("getent", 'cat "$BOX/passwd" 2>/dev/null || echo root:x:0:0:root:/root:/bin/bash'),
-                       ("id", 'case $1 in -u) awk -F: -v w="$2" \'$1 == w { print $3 }\' "$BOX/passwd";; -nG) sed -n "s/^$2 //p" "$BOX/groups";; *) exec /usr/bin/id "$@";; esac'),
-                       ("sudo", 'for who; do :; done; cat "$BOX/sudo/$who" 2>/dev/null || echo "User $who is not allowed to run sudo on box-000."')):
+                       ("id", 'case $1 in -u) awk -F: -v w="$2" \'$1 == w { print $3; found = 1 } END { exit !found }\' "$BOX/passwd";; -nG) sed -n "s/^$2 //p" "$BOX/groups";; *) exec /usr/bin/id "$@";; esac'),
+                       ("sudo", 'cat > /dev/null; [ "$LC_ALL" = C ] || { echo "Utilisateur inconnu au bataillon"; exit; }; for who; do :; done; echo "$who" >> "$BOX/sudo-asked"\n'
+                                'if [ -e "$BOX/sudo-waits" ]; then trap "" TERM; exec sleep 20 > /dev/null; fi; grep -q "^$who:" "$BOX/passwd" || { echo "sudo: unknown user $who" >&2; exit 1; }; cat "$BOX/sudo/$who" 2>/dev/null || echo "User $who is not allowed to run sudo on box-000."')):
         (where / name).write_text(f"#!/bin/bash\n{does}\n")
         (where / name).chmod(0o755)
     return f"{where}:{os.environ['PATH']}"
@@ -798,9 +800,9 @@ def machine(tmp_path):
     home.mkdir()
     path = stand_ins(tmp_path / "stand-ins")
 
-    def probe():
-        out = subprocess.run(["bash", str(PROBE)], capture_output=True, text=True,
-                             env={"PATH": path, "BOX": str(home), "KEYS_ONLY": "1", "SSHD_CONFIG": str(home / "sshd_config"), "ROOT_KEYS_FILE": "/nowhere", "ROOT_KEYS_FILE_2": "/nowhere"}).stdout
+    def probe(path=path):
+        out = subprocess.run(["/bin/bash", str(PROBE)], capture_output=True, text=True,
+                             env={"PATH": path, "BOX": str(home), "SUDO_WAIT": "1", "KEYS_ONLY": "1", "SSHD_CONFIG": str(home / "sshd_config"), "ROOT_KEYS_FILE": "/nowhere", "ROOT_KEYS_FILE_2": "/nowhere"}).stdout
         assert "errorlog_rows_today" not in out                                              # the rest is left unasked
         return keys.read_accounts(checks.parse_probe(out, [])["other_root_keys"])
     return SimpleNamespace(home=home, probe=probe)
@@ -821,6 +823,48 @@ def test_the_probe_reports_the_keys_of_every_account_that_may_become_root(machin
     assert machine.probe() == [("frappe", stranger[1], ""), ("runner", laptop[1], ""), ("toor", laptop[1], ""), ("www-data", phone[1], "")]
 
 
+def test_each_group_that_amounts_to_root_counts_whether_an_account_has_it_or_sudo_gives_it(machine, ring):
+    key, fp = ring["stranger"]
+    says = "User {} may run the following commands on box:\n    ({}) NOPASSWD: ALL\n"
+    account(machine.home, "plain", key, groups="adm users")
+    account(machine.home, "guest", number=1009)
+    account(machine.home, "g-users", key, sudo=says.format("g-users", "guest : users"))
+    groups = ("sudo", "admin", "docker", "lxd", "incus-admin", "libvirt", "disk")
+    for n, group in enumerate(groups):
+        account(machine.home, f"in-{group}", key, number=1100 + n, groups=f"users {group}")
+    account(machine.home, "g-one", key, sudo=says.format("g-one", "guest : docker"))          # sudo 1.9.15's words for ALL=(guest:docker) and, below, for ALL=(:docker)
+    account(machine.home, "g-two", key, sudo=says.format("g-two", "g-two : docker"))
+    account(machine.home, "g-any", key, sudo=says.format("g-any", "guest : ALL"))
+    assert machine.probe() == sorted((who, fp, "") for who in ("g-one", "g-two", "g-any", *(f"in-{g}" for g in groups)))
+
+
+def test_a_sudo_that_does_not_answer_is_asked_once_and_one_that_is_not_there_is_not_missed(machine, ring, tmp_path):
+    key, fp = ring["stranger"]
+    account(machine.home, "guest", key, number=1009)
+    account(machine.home, "other", key, number=1010)
+    assert machine.probe() == []
+    (machine.home / "sudo-asked").unlink()
+    (machine.home / "sudo-waits").touch()
+    began = time.monotonic()
+    assert machine.probe() == [("guest", fp, ""), ("other", fp, "")]                          # not known is not "no"
+    assert time.monotonic() - began < 15                                                      # one that heeds no signal is ended all the same
+    assert (machine.home / "sudo-asked").read_text().split() == ["guest"]
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    for tool in ("awk", "cat", "cut", "grep", "sed", "sha256sum", "sort", "ssh-keygen", "timeout", "tr"):
+        (bare / tool).symlink_to(shutil.which(tool))
+    for tool in ("getent", "id"):
+        (bare / tool).symlink_to(tmp_path / "stand-ins" / tool)
+    account(machine.home, "in-docker", key, number=1011, groups="docker")
+    assert machine.probe(str(bare)) == [("in-docker", fp, "")]
+
+
+def test_a_long_file_that_holds_no_key_takes_no_time(machine, ring):
+    account(machine.home, "ubuntu", *["Dec 28 23:00:01 box CRON[1]: (root) CMD (true)"] * 20000, ring["stranger"][0])
+    began = time.monotonic()
+    assert machine.probe() == [("ubuntu", ring["stranger"][1], "")] and time.monotonic() - began < 30
+
+
 def test_an_account_that_sudo_lets_become_another_goes_as_far_as_that_one(machine, ring):
     says = "User {} may run the following commands on box:\n    ({}) NOPASSWD: ALL\n"
     key, fp = ring["stranger"]
@@ -832,6 +876,7 @@ def test_an_account_that_sudo_lets_become_another_goes_as_far_as_that_one(machin
     account(machine.home, "two", key, number=1006, sudo=says.format("two", "one"))
     account(machine.home, "all-but", key, number=1007, sudo=says.format("all-but", "ALL, !root"))    # everybody else, frappe among them
     account(machine.home, "by-number", key, number=1008, sudo=says.format("by-number", "#0"))
+    account(machine.home, "ghost", key, number=1010, sudo=says.format("ghost", "oracle"))              # no such account here
     account(machine.home, "unread", key, number=1009, sudo="sudo: a password is required\n")         # an answer nobody can read is no "no"
     assert machine.probe() == [(who, fp, "") for who in ("all-but", "by-number", "deploy", "unread")]
 
@@ -849,7 +894,7 @@ def test_the_probe_reads_every_file_that_ssh_would(machine, ring):
     settings, there = machine.home / "sshd_config", machine.home / "etc-keys"
     (machine.home / "sshd_config.d").mkdir()
     there.mkdir()
-    settings.write_text(f"#AuthorizedKeysFile .ssh/old\nMatch User ubuntu\n  authorizedkeysfile {there}/%u .ssh/more\n")
+    settings.write_text(f"#AuthorizedKeysFile .ssh/old\nMatch User ubuntu\n  authorizedkeysfile {there}/%u .ssh/more")      # its last line has no end
     (machine.home / "sshd_config.d" / "10-more.conf").write_text('AuthorizedKeysFile="%h/keys-of-%U"\n')
     (there / "ubuntu").write_text(phone[0] + "\n")
     held.with_name("more").write_text(laptop[0] + "\n")
@@ -882,8 +927,49 @@ def test_the_check_reports_a_key_of_another_account_unless_the_list_names_it_the
     assert [x[1] for x in found(f"ubuntu:{stranger}=,", "box-003")] == ["rootkey-missing"] and [x[1] for x in found(f"ubuntu:{stranger}=,")] == ["rootkey"]
     assert cli.main(["keys", "trust", "backup job", str(tmp_path / "laptop.pub"), "--box", "shop", "--backup"]) == 0
     assert [x[1] for x in found(f"ubuntu:{job}={mark},")] == ["rootkey-missing"]             # listed for one command, and limited to it there too
+    assert found(f"root:{stranger}=,")[0][2].startswith("1 key of root, in a file that ssh's settings name, is not on the fleet's list (")
     wide = [x for x in found(f"ubuntu:{job}=,") if x[1] != "rootkey-missing"]
     assert wide == [("CRIT", "rootkey-wide", "may run more here than the one command listed: backup job (as ubuntu); fleet keys status box-002")]
+
+
+def test_a_key_listed_for_one_account_may_be_there_and_goes_nowhere(scratch, boxes, ring, tmp_path, capsys):
+    cat, hub, phone, (key, fp) = config.load_catalog(), ring["hub"][0], ring["phone"], ring["stranger"]
+    keep_list(scratch, ring, "phone")
+    pub = str(tmp_path / "stranger.pub")
+    for wrong in (["--account", "no such one"], ["--account", "-x"]):
+        with pytest.raises(SystemExit, match="name of one account|2"):
+            cli.main(["keys", "trust", "multipass", pub, *wrong])
+    assert cli.main(["keys", "trust", "multipass", pub, "--box", "shop", "--account", "ubuntu"]) == 0
+    assert "for the account ubuntu of box-002" in capsys.readouterr().out
+    assert next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-002")["root_keys"] == [{"name": "multipass", "key": key, "account": "ubuntu"}]
+
+    def found(others, box_id="box-002", root=(phone[1],)):
+        inv = config.load_inventory()
+        raw = {"heads": {}, "http": {}, "probes": [], "hub_backup_age_h": 2, "disk_free_gb": "50", "root_keys": ",".join(root), "root_key_lines": ",".join(f"{r}=" for r in root), "other_root_keys": others}
+        r = checks.evaluate(next(b for b in inv["boxes"] if b["id"] == box_id), raw, inv, cat)
+        assert r["owner_keys"] == ["phone"]
+        return [x["code"] for x in r["findings"] if x["code"].startswith("rootkey")]
+    assert found(f"ubuntu:{fp}=,") == [] and found("none") == []                             # it may be there, and nobody misses it
+    assert found(f"frappe:{fp}=,") == ["rootkey"] and found(f"ubuntu:{fp}=,", "box-003") == ["rootkey"]      # another account, another box
+    assert found("none", root=(phone[1], fp)) == ["rootkey"]                                 # and it isn't root's
+    boxes.hold("box-002", hub, phone[0])
+    account(scratch / "root" / "box-002", "ubuntu", key)
+    assert cli.main(["keys", "apply", "shop"]) == 0 and boxes.lines("box-002") == [hub, phone[0]]
+    out = capsys.readouterr().out
+    assert f"   {'multipass':<22} {fp[:19]}…  (as ubuntu, which may become root)" in out and "MISSING" not in out and "NOT" not in out
+    for again, said in ((["other", pub], "already on the list as 'multipass'"), (["the hub", pub, "--hub"], "already on the list for box-002"),
+                        (["multipass", str(tmp_path / "laptop.pub"), "--box", "shop"], "already has a key named")):
+        with pytest.raises(SystemExit, match=said):
+            cli.main(["keys", "trust", *again])
+    assert cli.main(["keys", "trust", "everywhere", str(tmp_path / "laptop.pub"), "--account", "ubuntu"]) == 0
+    with pytest.raises(SystemExit, match="for the account ubuntu alone, as 'everywhere'"):
+        cli.main(["keys", "trust", "the hub", str(tmp_path / "laptop.pub"), "--hub"])
+    assert found(f"ubuntu:{ring['laptop'][1]}=,", "box-003") == []
+    inv = yaml.safe_load((scratch / "fleet.yml").read_text())
+    inv["root_keys"][-1]["account"] = "two words"
+    (scratch / "fleet.yml").write_text(yaml.safe_dump(inv, sort_keys=False))
+    with pytest.raises(SystemExit, match="account is the name of one account"):
+        keys.entries(config.load_inventory())
 
 
 def test_the_check_never_says_to_take_the_hubs_own_key_off_another_account(scratch, ring, tmp_path, boxes):
@@ -902,15 +988,15 @@ def test_the_keys_command_shows_the_other_accounts_and_touches_none(scratch, box
     keep_list(scratch, ring, "phone")
     boxes.hold("box-002", hub, phone)
     home = scratch / "root" / "box-002"
-    held = account(home, "ubuntu", phone)
+    held = account(home, "ubuntu", f"no-pty {phone}")
     assert cli.main(["keys", "status", "shop"]) == 0                                         # a listed key is no fault there
     out = capsys.readouterr().out
-    assert f"   {'phone':<22} {ring['phone'][1][:19]}…  (as ubuntu, which may become root)\n" in out and "NOT ON THE LIST" not in out
+    assert f"   {'phone':<22} {ring['phone'][1][:19]}…  (as ubuntu, which may become root)  (with limits)\n" in out and "NOT ON THE LIST" not in out
     account(home, "frappe", stranger, number=1002)
     for action in ("status", "apply"):
         assert cli.main(["keys", action, "shop"]) == 1
         assert f"   {'NOT ON THE LIST':<22} {ring['stranger'][1][:19]}…  (as frappe, which may become root)\n" in capsys.readouterr().out
-    assert held.read_text() == phone + "\n" and (home / "home/frappe/.ssh/authorized_keys").read_text() == stranger + "\n"
+    assert held.read_text() == f"no-pty {phone}\n" and (home / "home/frappe/.ssh/authorized_keys").read_text() == stranger + "\n"
     boxes.refuse["KEYS_ONLY=1"] = (124, "timeout")
     assert cli.main(["keys", "status", "shop"]) == 1 and "the other accounts that may become root could not be looked at" in capsys.readouterr().out      # not read is not "none"
 
@@ -925,7 +1011,7 @@ def test_a_key_on_its_way_out_is_not_gone_while_another_account_has_it(scratch, 
     held = account(scratch / "root" / "box-002", "ubuntu", old)
     name = config.load_inventory()["root_keys_leaving"][0]["name"]
     capsys.readouterr()
-    assert cli.main(["keys", "left", name, "shop"]) == 1 and "ubuntu, which may become root, still has it" in capsys.readouterr().out
+    assert cli.main(["keys", "left", name, "shop"]) == 1 and "still in a file of ubuntu: take it off there by hand" in capsys.readouterr().out
     assert "box-002" in config.load_inventory()["root_keys_leaving"][0]["boxes"]
     boxes.refuse["KEYS_ONLY=1"] = (124, "timeout")
     assert cli.main(["keys", "left", name, "shop"]) == 1 and "could not be looked at" in capsys.readouterr().out

@@ -423,13 +423,28 @@ The check also reads the keys of every other account that may become root (the p
 there too, and any other is CRIT. An account counts when
 
 - its number is 0, or it is in the group `sudo`, `admin`, `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`;
-- sudo lets it run anything as root, one command included. `frappe` is such an account on every shop,
+- sudo lets it run anything as root or as one of these groups, one command included. `frappe` is such an account on every shop,
   since it may run nginx and supervisorctl;
 - sudo lets it become another account that may.
 
 `fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`
 adds none there and no command takes one off: that is done by hand, in the file of that account.
-A key that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a certificate) isn't seen.
+When sudo gives no answer that can be read, the account counts too.
+
+Two kinds of key aren't seen: one that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a
+certificate), and one in a place that is named only in a file `sshd_config` includes from another folder
+than `sshd_config.d`.
+
+A key that belongs on one such account and not on root is listed for that account, with `--box ID` for one
+machine only. Then it may be there, nobody misses it, and no command puts it on a box:
+
+```
+fleet keys trust multipass multipass.pub --box practice --account ubuntu
+```
+
+Every practice box needs that one before its next check. multipass signs in to a VM as `ubuntu`, with a key
+of its own, and a rehearsal refuses a box that reads CRIT. The public half is made on the computer that runs
+the VM: `ssh-keygen -y -f /var/snap/multipass/common/data/multipassd/ssh-keys/id_rsa > multipass.pub`.
 
 ### The hub's own key
 
