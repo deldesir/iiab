@@ -723,6 +723,10 @@ def upgrade(c: dict) -> int:
     if applied.exists() and applied.read_text().strip() == rid:
         print(f"release {rid} already applied")
         return 0
+    went_back = STATE / "agent-release-went-back"
+    if went_back.exists() and went_back.read_text().strip() == rid:      # it would close the shop again for the same end
+        print(f"release {rid} did not work here and the box went back; it waits for another release, or for {went_back} to be removed")
+        return 0
     if not in_window(c):
         print(f"release {rid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")
         return 0
@@ -739,6 +743,8 @@ def upgrade(c: dict) -> int:
     print(f"upgrade to {rid}: rc={rc} {tail}")
     if rc == 0 and tail.startswith("UPGRADE-OK"):
         applied.write_text(rid + "\n")
+    if tail.startswith("UPGRADE-BACK"):
+        went_back.write_text(rid + "\n")
     report(c)
     return 0 if rc == 0 else 1
 

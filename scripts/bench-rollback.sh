@@ -31,7 +31,9 @@
 #   OLD_BACKUP_OK=1  put back a backup older than MAX_BACKUP_AGE_H hours (default 72)
 #   SITE=...         another site on this bench (tests)
 #   KEEP_RUNNING=1   tests only: do not stop/start services and skip the asset build
-#   LAST_ENV, BENCH, BENCH_USER, HOLD, LOG, LOCK   tests only: the record, another bench, its owner, the held backups, the log, the lock
+#   LAST_ENV, BENCH, BENCH_USER, HOLD, LOG, LOCK, OPEN   tests only: the record, another bench, its owner, the held backups, the log, the lock, the open upgrade
+#
+# An upgrade that fails, or is cut off, goes back by itself (bench-upgrade.sh). This is for an upgrade that ended well.
 #
 # One site only: on a bench that carries several sites the upgrade migrated all of them and
 # this returns one. It refuses there with a restore.
@@ -43,6 +45,7 @@ LAST_ENV=${LAST_ENV:-/root/bench-upgrade.last.env}
 HOLD=${HOLD:-/var/backups/bench-upgrade}
 MANIFEST=${MANIFEST:-}; RESTORE=${RESTORE:-1}; DRY_RUN=${DRY_RUN:-0}; KEEP_RUNNING=${KEEP_RUNNING:-0}; ALLOW_DISCARD=${ALLOW_DISCARD:-}
 MAX_BACKUP_AGE_H=${MAX_BACKUP_AGE_H:-72}; CONFIRM=${CONFIRM:-}; LOCK=${LOCK:-/run/lock/bench-release.lock}
+OPEN=${OPEN:-/root/bench-upgrade.open}       # an upgrade that is under way, or that did not finish (bench-upgrade.sh)
 LOG=${LOG:-/root/bench-rollback-$(date +%F).log}
 [ "$DRY_RUN" = 1 ] || exec >>"$LOG" 2>&1
 [[ "$MAX_BACKUP_AGE_H" =~ ^[0-9]+$ ]] || { echo "ROLLBACK-FAILED: MAX_BACKUP_AGE_H must be a whole number of hours (it is: $MAX_BACKUP_AGE_H). Nothing was touched"; exit 1; }
@@ -127,6 +130,7 @@ runs() {      # the runs on record, newest first: what a person chooses from whe
 }
 refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record (this returns to the newest only; an earlier one is put back by a person, by hand):"; runs; exit 1; }
 
+[ ! -e "$OPEN" ] || refuse "an upgrade is open here ($OPEN): it is under way, or it did not finish and goes back by itself (systemctl start bench-upgrade-return)"
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""

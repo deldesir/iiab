@@ -175,8 +175,30 @@ address the move needs on a shallow clone.
 
 `upgrade` copies `bench-upgrade.sh` and the manifest to the box, runs the upgrade as a
 transient systemd unit (it survives a dropped SSH session), follows the log until
-`UPGRADE-OK` / `UPGRADE-FAILED`, then runs a check; the rollout stops at the first failure.
-Boxes are upgraded in ascending `canary_rank`.
+`UPGRADE-OK`, `UPGRADE-BACK` or `UPGRADE-FAILED`, then runs a check; the rollout stops at the
+first box that isn't `UPGRADE-OK`. Boxes are upgraded in ascending `canary_rank`.
+
+An upgrade that doesn't work goes back by itself:
+
+- **Before the stop**, while the shop sells, the packages of the new release are fetched and the
+  running release (`apps`, `env`, the built assets) is copied whole to `frappe-bench.before`. The
+  run asks for the room this takes, and for the unit below, before it touches anything.
+- **From the stop on**, the file `/root/bench-upgrade.open` says that an upgrade is open. While
+  it's there none of the bench's web, worker and socket services starts, Redis aside. Every site
+  is dumped after the stop, so nothing sold until then is lost.
+- **Before it opens**, the new release answers on a port of its own. A page that worked before
+  (`/login`, `/app`, `/pos`, the front page) and now gives an error counts as a failure.
+- **When it fails**, is killed or loses power, `bench-upgrade-return.service` puts back the kept
+  release, its Python, uv and `bench`, and the data of every site if the migration had begun. It
+  runs at the next boot too, and goes on where it was cut. The last line is `UPGRADE-BACK: <reason>`.
+- **When it can't vouch for the result** (a dump that doesn't read to its end, a commit that isn't
+  the one recorded), it changes no data, leaves the services stopped and says `UPGRADE-FAILED`
+  with what it met. After a repair, `systemctl start bench-upgrade-return` goes on.
+
+The unit comes with the erpnext role: `fleet runrole ID erpnext --tags upgrade-return` on a box
+that is already installed. It also tells `needrestart` to leave a running upgrade alone during
+Ubuntu's own updates. A box whose agent takes the release by itself doesn't try one again after
+it went back (`agent-release-went-back` in the agent's state folder names it).
 
 An upgrade also brings the bench's Python, its uv and the `bench` command to the releases named
 at the top of `bench-upgrade.sh`, with every package `bench` needs in its own environment. The
@@ -190,10 +212,9 @@ three for a new install. A bench that has a newer one keeps it.
   and `bench` are replaced while the site runs on.
 - **After the stop.** Python goes in from the archive already downloaded. The bench's `env` runs
   the folder of the release line, a link uv moves to the newer patch release, so `env` isn't
-  rebuilt. If that fails, all three go back, the services start and no app was touched.
-- **A run cut short** (a power cut) while uv and `bench` change: the next upgrade first puts back
-  the ones it held, and so does a rollback. A run ended from outside, by `systemctl stop` or for
-  want of memory, puts them back itself and starts the services again.
+  rebuilt. If that fails, all three go back with the rest.
+- **A run cut short** (a power cut) while uv and `bench` change, before the stop: the next upgrade
+  first puts back the ones it held, and so does a rollback.
 - **The preflight** does the same downloads and trials, says what would move in its last line,
   and leaves nothing behind.
 - **A push-mode box** runs its own copy of the script: `fleet deploy-agent` brings it the new one.

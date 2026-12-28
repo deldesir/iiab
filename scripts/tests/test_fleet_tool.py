@@ -1680,6 +1680,16 @@ def test_upgrade_stops_the_rollout_at_the_first_failed_box(scratch, fake, capsys
     assert "result=FAILED" in (scratch / "state" / "actions.log").read_text()
 
 
+def test_a_box_that_went_back_by_itself_is_named_and_stops_the_rollout(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    _script_bench_run(fake, "shop.example.test", "bench-upgrade", "UPGRADE-BACK: build. The release of before runs again, with the data it had at the stop")
+    assert cli.main(["upgrade", "shop", "hotel", "--now"]) == 1
+    out = capsys.readouterr().out
+    assert "UPGRADE-BACK: build" in out and "works on the release it had" in out and "UPGRADE-FAILED box-002" in out
+    assert not [c for c in fake.calls if c[0] in ("run_on", "scp_to") and c[1] == "box-003"]
+    assert "UPGRADE-BACK" in next(c[2] for c in fake.calls if c[0] == "run_on" and "tail -n +5" in c[2])
+
+
 def test_upgrade_waits_for_the_window_and_skips_a_suspended_box(scratch, fake, capsys, monkeypatch):
     monkeypatch.setattr(upgrade, "in_window", lambda b: False)
     assert cli.main(["upgrade", "shop"]) == 1

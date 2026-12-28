@@ -1,0 +1,21 @@
+# Puts the bench back on the release of before when scripts/bench-upgrade.sh did not finish: started
+# by that script when it fails, by systemd when its run is killed, and at the next boot after a
+# power cut. The file it waits for names the run, and the run's folder holds the script that opened it.
+[Unit]
+Description=Put the bench back when an upgrade did not finish
+ConditionPathExists=/root/bench-upgrade.open
+After=mariadb.service network.target
+StartLimitIntervalSec=2h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+Environment=HOME=/root RETURN=1
+ExecStart=/bin/bash -c '. /root/bench-upgrade.open && exec /bin/bash "$$RUN/bench-upgrade.sh"'
+TimeoutStartSec=1h
+Restart=on-failure
+RestartSec=60
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

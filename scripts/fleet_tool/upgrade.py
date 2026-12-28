@@ -66,17 +66,20 @@ def upgrade_box(box: dict, rid: str | None, preflight: bool, allow_discard: str 
         print(f"   could not start the upgrade unit: {out}")
         return False
     print(f"   started {unit}; log {log}")
-    deadline, last = time.time() + 3600, ""
+    deadline, last = time.time() + 7200, ""      # an upgrade, and the way back when it does not work
     while time.time() < deadline:
         time.sleep(20)
-        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("UPGRADE-OK|UPGRADE-FAILED|PREFLIGHT-OK")}")
+        rc, out = run_on(box, f"tail -n +{start + 1} {log} 2>/dev/null | {_verdict_then_last("UPGRADE-OK|UPGRADE-BACK|UPGRADE-FAILED|PREFLIGHT-OK")}")
         tail = out.splitlines()[-1] if out else ""
         if tail != last:
             print(f"   {tail}")
             last = tail
-        if any(l.startswith(("UPGRADE-OK", "UPGRADE-FAILED", "PREFLIGHT-OK")) for l in out.splitlines()):
-            return any(l.startswith(("UPGRADE-OK", "PREFLIGHT-OK")) for l in out.splitlines())
-    print("   timed out after 60 minutes")
+        said = next((l for l in out.splitlines() if l.startswith(("UPGRADE-OK", "UPGRADE-BACK", "UPGRADE-FAILED", "PREFLIGHT-OK"))), "")
+        if said:
+            if said.startswith("UPGRADE-BACK"):
+                print("   the box went back by itself and works on the release it had")
+            return said.startswith(("UPGRADE-OK", "PREFLIGHT-OK"))
+    print("   timed out after 2 hours")
     return False
 
 
