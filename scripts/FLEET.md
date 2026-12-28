@@ -418,6 +418,19 @@ names of the owner's keys present on each box (`owner_keys`). `fleet keys apply`
 that are missing and removes none. It keeps the file as it found it beside it
 (`authorized_keys.before-DATE`), and reads it again to see that every key that was there still is.
 
+The check also reads the keys of every other account that may become root (the probe's
+`other_root_keys`), and holds them against the same list. A key that may be on that machine may be
+there too, and any other is CRIT. An account counts when
+
+- its number is 0, or it is in the group `sudo`, `admin`, `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`;
+- sudo lets it run anything as root, one command included. `frappe` is such an account on every shop,
+  since it may run nginx and supervisorctl;
+- sudo lets it become another account that may.
+
+`fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`
+adds none there and no command takes one off: that is done by hand, in the file of that account.
+A key that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a certificate) isn't seen.
+
 ### The hub's own key
 
 The entry marked `hub: true` is this hub's own key. While no entry carries the mark, every `id_*.pub`

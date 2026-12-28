@@ -11,8 +11,9 @@ The hub's own key is the entry marked `hub: true`. While no entry carries that m
 Such a key is known there and nowhere else, and is never put on a box.
 
 The check compares fingerprints and what each key may run: a key that is not on the list is
-CRIT, so is one that may do more than listed, and a listed key that is absent is WARN. With no
-list in the inventory nothing is compared.
+CRIT, so is one that may do more than listed, and a listed key that is absent is WARN. A key of
+another account that may become root is held against the same list: one that may be on the
+machine may be there too, and any other is CRIT. With no list in the inventory nothing is compared.
 
 `apply` adds listed keys that are missing. No command here removes a key from a box."""
 from __future__ import annotations
@@ -29,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from .config import is_frappe, label, log_action, require_targets, save_inventory, select_boxes
+from .config import SCRIPTS, is_frappe, label, log_action, require_targets, save_inventory, select_boxes
 from .vm import vm_host
 from .transport import run_afresh       # who gets in is asked at the door each time
 
@@ -196,6 +197,20 @@ def read_fps(text) -> set[str] | None:
     return None if have == "?" else set() if have == "none" else {x for x in have.split(",") if x}
 
 
+def read_accounts(text) -> list[tuple[str, str, str]] | None:
+    """(account, fingerprint, mark) of each key on another account that may become root; None when the probe did not report them."""
+    rows = read_fps(text)
+    if rows is None:
+        return None
+    parts = [(who, *key.partition("=")[::2]) for who, _, key in (r.partition(":") for r in rows)]
+    return sorted((who, fp, mark) for who, fp, mark in parts)
+
+
+def wider(e: dict | None, mark: str) -> bool:
+    """Whether a line lets a key do more than the one command it is listed for."""
+    return bool(e and e["only"]) and mark != limit_mark(e["only"])
+
+
 def name_it(file: str) -> str:
     return f"leave it on the boxes, and if it is this hub's own: fleet keys trust \"the hub\" {HUB_PUBKEYS / file} --hub"
 
@@ -210,21 +225,24 @@ def judge(box: dict, raw: dict, inv: dict, f) -> None:
     fps = read_fps(raw.get("root_keys"))
     if not ok or fps is None:                       # no list kept, or a probe that does not report keys yet
         return
+    others = read_accounts(raw.get("other_root_keys")) or []
     unknown, own = sorted(fps - set(ok)), hub_files()
-    if ours := [fp for fp in unknown if fp in own]:            # never "take it off": it may be what lets the hub in
+    if ours := sorted({fp for fp in [*unknown, *(fp for _, fp, _ in others if fp not in ok)] if fp in own}):      # never "take it off": it may be what lets the hub in
         unknown = [fp for fp in unknown if fp not in own]
         f("CRIT", "rootkey-hub", f"this hub signs in with a key that the fleet's list does not name ({', '.join(own[fp] for fp in ours)}); {name_it(own[ours[0]])}")
     missing = sorted({name for fp, name in ok.items() if fp not in fps and fp in want})
     if unknown:
         n = len(unknown)
         f("CRIT", "rootkey", f"{n} root key{'s' if n > 1 else ''} not on the fleet's list ({', '.join(short(u) for u in unknown)}); fleet keys status {box['id']}")
+    if strange := [(who, fp) for who, fp, _ in others if fp not in ok and fp not in own]:
+        fresh, whose = sorted({fp for _, fp in strange}), sorted({who for who, _ in strange})      # the count comes first: the page reads it there
+        f("CRIT", "rootkey", f"{len(fresh)} key{'s' if len(fresh) > 1 else ''} of {' and '.join(whose)}, {'accounts' if len(whose) > 1 else 'an account'} that may become root,"
+                             f" {'are' if len(fresh) > 1 else 'is'} not on the fleet's list ({', '.join(short(u) for u in fresh)}); fleet keys status {box['id']}")
     if missing:
         f("WARN", "rootkey-missing", f"on the fleet's list and not on this box: {', '.join(missing)}; fleet keys apply {box['id']}")
     lines = read_fps(raw.get("root_key_lines"))     # one FINGERPRINT=MARK for each line, the mark empty for a key that may do everything
-    if lines is None:
-        return
-    wide, narrow = [], []
-    for fp, e in want.items():
+    wide, narrow = sorted({f"{want[fp]['name']} (as {who})" for who, fp, mark in others if wider(want.get(fp), mark)}), []
+    for fp, e in want.items() if lines is not None else ():
         marks = {ln.partition("=")[2] for ln in lines if ln.partition("=")[0] == fp}
         if marks and marks != {limit_mark(e["only"])}:
             (wide if e["only"] else narrow).append(e["name"])
@@ -247,6 +265,12 @@ def held(box: dict, raw: dict, inv: dict) -> list[str] | None:
         return None
     limited = {fp for fp, _, mark in (ln.partition("=") for ln in read_fps(raw.get("root_key_lines")) or ()) if mark}      # a line with options counts, whatever another line says: sshd takes the first
     return [e["name"] for e in want if e["fp"] in fps and not e["hub"] and not e["only"] and e["fp"] not in limited]
+
+
+def read_others(box: dict) -> list[tuple[str, str, str]] | None:
+    """The keys of the other accounts that may become root, as the check's own probe reads them on the box; None when it did not say."""
+    _, out, _ = run_afresh(box, "KEYS_ONLY=1\n" + (SCRIPTS / "fleet-probe").read_text(), timeout=60)
+    return read_accounts(next((ln.partition("=")[2] for ln in out.split("\n") if ln.startswith("other_root_keys=")), None))
 
 
 class Seen(NamedTuple):
@@ -476,6 +500,10 @@ def left(a, inv) -> int:
             print(f"{label(b)}: still holds it, and the machine did not say its number (/etc/machine-id), which the command that takes it off looks at")
         elif fp in first:
             print(f"{label(b)}: still holds it. On that machine, as root, this takes it off. It says so, and does nothing on any other:\n  {off_command(blob, fp, machine)}")
+        elif (others := read_others(b)) is None:
+            print(f"{label(b)}: it is not among root's keys, and the other accounts that may become root could not be looked at, so it stays on the key's list")
+        elif held_by := sorted({who for who, have, _ in others if have == fp}):
+            print(f"{label(b)}: it is not among root's keys any more, and {' and '.join(held_by)}, which may become root, still has it: take it off there by hand. It stays on the key's list")
         else:
             here = {m["id"] for m in same_machine(inv, b)}
             row["boxes"] = [i for i in row["boxes"] if i not in here]
@@ -541,13 +569,22 @@ def cmd_keys(a, inv):
                 rc_all = 1
                 if action == "apply":
                     print("   (that line is left as it is: take it off by hand, from a sign-in with another key, then apply again)")
+        others = read_others(b)
+        for who, fp, mark in others or []:
+            more = wider(listed.get(fp), mark)
+            print(f"   {(ok.get(fp) or 'NOT ON THE LIST'):<22} {short(fp)}  (as {who}, which may become root)" + ("  MAY RUN MORE than the one command listed" if more else "  (one command)" if mark else ""))
+            rc_all = 1 if more else rc_all
+        if others is None:
+            rc_all = 1
+            print("   (the other accounts that may become root could not be looked at)")
+        have_all = have | {fp for _, fp, _ in others or []}
         if odd or (hub_ready(inv) and (odd := came_in_otherwise(inv, b, by))):
             rc_all = 1
             print(f"   ({odd})")
-        if ours := [fp for fp in have if fp not in ok and fp in hub_files()]:
+        if ours := [fp for fp in have_all if fp not in ok and fp in hub_files()]:
             rc_all = 1
             print(f"   ({hub_files()[ours[0]]} is a key this hub signs in with: {name_it(hub_files()[ours[0]])})")
-        if any(fp not in ok and fp not in hub_files() for fp in have):
+        if any(fp not in ok and fp not in hub_files() for fp in have_all):
             rc_all = 1
             if action == "apply":
                 print("   (a key that is not on the list is left where it is: remove it by hand, or list it with fleet keys trust)")

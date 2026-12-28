@@ -175,7 +175,7 @@ def scratch(tmp_path, monkeypatch):
 GOOD_PROBE = (0, "\n".join([
     "targets=active active active", "failed_units=0", "failed_list=", "errorlog_rows_today=3", "open_shifts=1", "hotel_business_date=",
     "disk_free_gb=40", "ram_avail_mb=2000", "load1=0.2", "box_backup_age_h=5", "maintenance_mode=0", "uptime_s=900000",
-    "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "root_key_lines=SHA256:" + "A" * 43 + "=,", "units=",
+    "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "root_key_lines=SHA256:" + "A" * 43 + "=,", "other_root_keys=none", "units=",
     "iiab_release=8.3", "content_root=/library", "content_mount=/", "content_free_gb=20",
     "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "edition_hold=", "iiab_commit=", "python_version=3.12.3", "hardening=",
     "reboot_for=", "os_release=Ubuntu 24.04.5 LTS", "php=php8.3-fpm|8.3.6-0ubuntu0.24.04.15|||active|enabled|1797958800|1797958791|", "security_updates=0", "security_left=0", "security_list_h=20", "auto_update_h=9"]))
@@ -186,7 +186,7 @@ HOTEL_PROBE = (0, GOOD_PROBE[1].replace("hotel_business_date=", "hotel_business_
 IIAB_PROBE = (0, "\n".join([
     "targets=", "failed_units=0", "failed_list=", "errorlog_rows_today=?", "open_shifts=?", "hotel_business_date=",
     "disk_free_gb=120", "ram_avail_mb=1500", "load1=0.1", "box_backup_age_h=?", "maintenance_mode=", "uptime_s=900000",
-    "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "root_key_lines=SHA256:" + "A" * 43 + "=,",
+    "reboot_required=0", "kernel_running=6.8.0-1", "kernel_newest=6.8.0-1", "lease=", "root_keys=SHA256:" + "A" * 43 + ",", "root_key_lines=SHA256:" + "A" * 43 + "=,", "other_root_keys=none",
     "units=active", "iiab_release=8.3", "content_root=/library", "content_mount=/library", "content_free_gb=80",
     "iiab_edition=", "edition_line=", "edition_until=", "edition_commit=", "edition_moving=", "edition_hold=", "iiab_commit=", "python_version=3.12.3", "hardening=",
     "reboot_for=", "os_release=Ubuntu 24.04.5 LTS", "php=none", "security_updates=0", "security_left=0", "security_list_h=20", "auto_update_h=9"]))

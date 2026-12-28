@@ -63,8 +63,9 @@ accept id, alias or host; output shows "id alias".
   fleet rename ID [NEW_ID] [--alias A]    rename everywhere: inventory, history, vars copy, fleet
                                           site record, monitors (+ push token)
   fleet hostname ID [--now]               set the box's OS (and tailnet) hostname to its id
-  fleet keys [status [ID...]]             who can sign in as root on each box, against the list in
-                                          the inventory (root_keys): named, NOT ON THE LIST, MISSING
+  fleet keys [status [ID...]]             who can sign in on each box as root, or as an account that may
+                                          become root, against the list in the inventory (root_keys):
+                                          named, NOT ON THE LIST, MISSING
   fleet keys trust NAME FILE.pub [--box ID] [--hub | --backup]
                                           put a public key on the list, for every box or one; --hub: it is this hub's own;
                                           --backup: it may only hand over the box's backup (with --box)
