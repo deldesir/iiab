@@ -472,7 +472,8 @@ beside the kept copies, so that disk needs room for one more copy of the uploade
 
 The backup job on the observer starts again by itself after a restart or a power cut that ended it
 halfway, within about five minutes of the machine's start. It takes every machine again, so a copy that
-had gone out before the cut arrives twice. The afternoon run for the hub does the same.
+had gone out before the cut arrives twice. The afternoon run for the hub does the same. A run
+started by hand is left as it is.
 
 A systemd timer counts a day as done when its job starts. `fleet-backup-again` runs the job and notes in
 `/var/lib/fleet-backup-mail` when it came to its end. At boot, before the timers, it sets back the stamp of a
