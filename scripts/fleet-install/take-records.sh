@@ -77,7 +77,8 @@ echo "fetching the records of $newest (here: ${have:-nothing yet})"
 f=$W/control-plane-records-$newest.tar
 ask "give-records $newest" > "$f"; rc=$?
 [ $rc -eq 0 ] || no_answer $rc
-tar -tf "$f" 2>/dev/null | grep -xF ./MANIFEST.txt > /dev/null || fail "what came is not whole ($(stat -c %s "$f") bytes): it is fetched again in an hour"
+# A tar file ends in two blocks of zeros. One that is cut short may still list its manifest, which stands anywhere in it.
+{ [ -z "$(tail -c 1024 "$f" | tr -d '\0')" ] && tar -tf "$f" 2>/dev/null | grep -xF ./MANIFEST.txt > /dev/null; } || fail "what came is not whole ($(stat -c %s "$f") bytes): it is fetched again in an hour"
 older=(); [ "$ASKED" != --older ] || older=(--older)
 bash "$IMPORT" "$f" "${older[@]}"; rc=$?
 case $rc in 0) how=whole ;; 1) how=with-warnings ;; *) echo "$newest $(date +%s)" > "$FAILED"; fail "the records of $newest were not restored (above)" ;; esac

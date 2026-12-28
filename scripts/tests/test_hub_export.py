@@ -256,6 +256,7 @@ class Pair(Hub):
         give = " ".join(f"{k}={v}" for k, v in {"FLEET_GIVE_PATH": "/usr/bin:/bin", "FLEET_GIVE_EXPORTS": self.out, "FLEET_GIVE_PASS": self.root / "etc/iiab/fleet-backup.passphrase",
                                                 "FLEET_GIVE_STATE": self.root / "var/lib/fleet", "FLEET_GIVE_QUIET": self.root / "etc/iiab/fleet-quiet", "FLEET_GIVE_LOCK": tmp / "lock", "GNUPGHOME": tmp / "gnupg"}.items())
         program(self.by_bin, "ssh", f'echo "$*" >> "{self.log}"\n[ ! -e "{tmp}/waits" ] || [[ "${{@: -1}}" != "$(cat "{tmp}/waits")"* ]] || exec sleep 30\n[ ! -e "{tmp}/says" ] || {{ cat "{tmp}/says" >&2; exit 255; }}\nasked="${{@: -1}}"\n'
+                                    f'[ ! -e "{tmp}/gives" ] || [[ $asked != give-records* ]] || exec cat "{tmp}/gives"\n'
                                     f'[ ! -e "{tmp}/drops" ] || [[ $asked != $(cat "{tmp}/drops")* ]] || {{ {give} SSH_ORIGINAL_COMMAND="$asked" bash "{GIVE}" records | head -c 2000; exit "$(cat "{tmp}/rc")"; }}\n'
                                     f'{give} SSH_ORIGINAL_COMMAND="$asked" exec bash "{GIVE}" records')
         program(self.by_bin, "import", "")
@@ -494,6 +495,19 @@ def test_records_cut_short_never_reach_the_import(pair, ended):
     (pair.tmp / "rc").write_text(ended)
     rc, out = pair.take()
     assert rc == 1 and "import" not in pair.asked(), out
+
+
+@pytest.mark.parametrize("size, rc", [(1024, 1), (1500, 1), (1536, 1), (20480, 1), (None, 0)])
+def test_records_cut_after_their_manifest_never_reach_the_import(pair, size, rc):
+    """The manifest stands anywhere among the records, as the disk of the hub has them, and ssh may end well although a pipe before it did not."""
+    folder = pair.tmp / "some"
+    folder.mkdir()
+    (folder / "MANIFEST.txt").write_text("a hub's\n")
+    (folder / "more").write_bytes(b"x" * 40000)
+    raw = subprocess.run(["tar", "-C", str(folder), "-cf", "-", "./MANIFEST.txt", "./more"], capture_output=True, check=True).stdout
+    (pair.tmp / "gives").write_bytes(raw[:size])
+    got, out = pair.take()
+    assert got == rc and ("import" in pair.asked()) == (rc == 0) and ("not whole" in out) == (rc == 1), out
 
 
 def test_a_machine_that_acts_takes_nobodys_records(pair):
