@@ -32,9 +32,13 @@ class Machine:
     def stamp(self, job=JOBS[0]):
         return self.stamps / f"stamp-{job}.timer"
 
+    def hour(self, job=JOBS[0]):
+        time.sleep(0.05)                                           # a file's time moves in steps of up to 10 ms: never the step of the last end
+        self.stamp(job).touch()
+
     def timer(self, command, cut=None, job=JOBS[0]):
         """What a timer does when its hour comes: the stamp, then the job. `cut` is the signal that ends it halfway."""
-        self.stamp(job).touch()
+        self.hour(job)
         p = subprocess.Popen(["bash", str(AGAIN), "run", job, "bash", "-c", command], env=self.env, start_new_session=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if cut:
@@ -116,7 +120,7 @@ def test_each_job_is_judged_by_itself(machine):
 def test_a_run_under_way_is_not_a_cut_one(machine):
     """The timers may be started by hand while the job runs."""
     machine.timer("true")
-    machine.stamp().touch()
+    machine.hour()
     machine.says("activating")
     assert machine.boot() == "" and not machine.due()
 
