@@ -429,11 +429,13 @@ there too, and any other is CRIT. An account counts when
 
 `fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`
 adds none there and no command takes one off: that is done by hand, in the file of that account.
-When sudo gives no answer that can be read, the account counts too.
+When sudo gives no answer that can be read, the account counts too, and the message says so.
 
-Two kinds of key aren't seen: one that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a
-certificate), and one in a place that is named only in a file `sshd_config` includes from another folder
-than `sshd_config.d`.
+These keys aren't seen:
+
+- one that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a certificate);
+- one in a place that `sshd_config` names through a file of another folder than `sshd_config.d`;
+- one in a place whose name has a blank in it.
 
 A key that belongs on one such account and not on root is listed for that account, with `--box ID` for one
 machine only. Then it may be there, nobody misses it, and no command puts it on a box:
@@ -443,8 +445,9 @@ fleet keys trust multipass multipass.pub --box practice --account ubuntu
 ```
 
 Every practice box needs that one before its next check. multipass signs in to a VM as `ubuntu`, with a key
-of its own, and a rehearsal refuses a box that reads CRIT. The public half is made on the computer that runs
-the VM: `ssh-keygen -y -f /var/snap/multipass/common/data/multipassd/ssh-keys/id_rsa > multipass.pub`.
+of its own, and a rehearsal refuses a box that reads CRIT. The line to list stands in the VM, and the computer
+that runs it reads it with `multipass exec NAME -- cat /home/ubuntu/.ssh/authorized_keys > multipass.pub`.
+The file must hold that one line.
 
 ### The hub's own key
 

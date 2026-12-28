@@ -48,8 +48,8 @@ echo "root_keys=$(k=$(cut -d= -f1 <<< "$root_key_lines" | grep . | sort -u | tr 
 echo "root_key_lines=$(k=$(grep . <<< "$root_key_lines" | tr '\n' ','); echo "${k:-none}")"
 # the other accounts that may become root, with the keys that sign them in: ACCOUNT:FINGERPRINT=MARK, held against the same list.
 # An account may when its number is 0, when a group of its own amounts to root, when sudo lets it run anything at all as root or as
-# such a group (one command often leads to the rest), or when sudo lets it become an account that may. An answer of sudo that nobody
-# can read is a yes, and so is a name in capitals: sudo-rs does not say who is behind an alias.
+# such a group (one command often leads to the rest), or when sudo lets it become an account that may. A name in capitals is a yes:
+# sudo-rs does not say who is behind an alias. Without an answer of sudo that can be read, the account is told as ACCOUNT?.
 root_groups='sudo|admin|docker|lxd|incus-admin|libvirt|disk'
 may_become_root() {
   local who=$1 said users groups u
@@ -59,13 +59,13 @@ may_become_root() {
   [ "$(id -u "$who")" != 0 ] || return 0
   ! id -nG "$who" | tr ' ' '\n' | grep -qxE "$root_groups" || return 0
   command -v sudo > /dev/null || return 1
-  [ -z "$silent" ] || return 0
+  [ -z "$silent" ] || { unsure='?'; return 0; }
   said=$(LC_ALL=C timeout -k 1 "${SUDO_WAIT:-10}" sudo -n -l -U "$who" 2>/dev/null < /dev/null)
-  case $? in 124|137) silent=1; return 0;; esac       # it waits on something, a name server perhaps: it is not asked again
+  case $? in 124|137) silent=1; unsure='?'; return 0;; esac       # it waits on something, a name server perhaps: it is not asked again
   case $said in *"is not allowed to run sudo"*) return 1;; esac
   users=$(sed -nE 's/^ +\(([^):]*).*/\1/p' <<< "$said" | tr -d ' ' | tr ',' '\n' | grep . | sort -u)
   groups=$(sed -nE 's/^ +\([^):]*:([^)]*)\).*/\1/p' <<< "$said" | tr -d ' ' | tr ',' '\n' | grep . | sort -u)
-  [ -n "$users$groups" ] || return 0
+  [ -n "$users$groups" ] || { unsure='?'; return 0; }
   for u in $users $groups; do case $u in root|ALL|[!a-z_]*) return 0;; esac; done
   ! grep -qxE "$root_groups" <<< "$groups" || return 0
   for u in $users; do ! may_become_root "$u" || return 0; done
@@ -85,8 +85,8 @@ key_files() {
 silent=
 other_root_keys=$(getent passwd | while IFS=: read -r who _ number _ _ home _; do
     files=$(key_files "$who" "$number" "$home"); [ -n "$files" ] || continue
-    asked=; may_become_root "$who" || continue
-    while IFS= read -r f; do cat "$f"; echo; done <<< "$files" | key_lines | sed "s|^|$who:|"
+    asked=; unsure=; may_become_root "$who" || continue
+    while IFS= read -r f; do cat "$f"; echo; done <<< "$files" | key_lines | sed "s|^|$who$unsure:|"
   done | sort -u | tr '\n' ',')
 echo "other_root_keys=${other_root_keys:-none}"
 [ -z "${KEYS_ONLY:-}" ] || exit 0      # all that `fleet keys` asks

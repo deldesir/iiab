@@ -170,7 +170,7 @@ def entries(inv: dict, box: dict | None = None, account: str | None = "root") ->
                 sys.exit(f"fleet: root_keys in {where}: every entry is a name and one OpenSSH public key line (name: ..., key: ssh-... AAAA...)")
             if found[0] and not _LIMIT.fullmatch(found[0]):
                 sys.exit(f"fleet: root_keys in {where}: {e['name']!r} begins with options other than restrict,command=\"…\"")
-            whose = str(e.get("account") or "root")
+            whose = str(e.get("account", "root") or "")         # left empty, it is a mistake, and never root
             if not _ACCOUNT.fullmatch(whose) or (whose != "root" and e.get("hub")):
                 sys.exit(f"fleet: root_keys in {where}: {e['name']!r}: account is the name of one account on the box, and the hub's own key has none")
             row = {"name": str(e["name"]).strip(), "key": str(e["key"]).strip(), "fp": found[1], "only": found[0], "hub": e.get("hub") is True, "account": whose}
@@ -195,7 +195,7 @@ def leaving(inv: dict, box: dict | None = None) -> dict[str, str]:
 def known(inv: dict, box: dict | None = None) -> dict[str, str]:
     """Fingerprint to name, for every key that may be on this box; empty when no list is kept."""
     mine = {e["fp"]: e["name"] for e in entries(inv, box)}
-    return {**hub_own(inv), **leaving(inv, box), **mine} if mine else {}
+    return {**hub_own(inv), **leaving(inv, box), **mine} if entries(inv, box, None) else {}
 
 
 def read_fps(text) -> set[str] | None:
@@ -205,7 +205,8 @@ def read_fps(text) -> set[str] | None:
 
 
 def read_accounts(text) -> list[tuple[str, str, str]] | None:
-    """(account, fingerprint, mark) of each key on another account that may become root; None when the probe did not report them."""
+    """(account, fingerprint, mark) of each key on another account that may become root; None when the probe did not report them.
+    An account that ends in a question mark is one that sudo gave no answer about."""
     rows = read_fps(text)
     if rows is None:
         return None
@@ -213,10 +214,17 @@ def read_accounts(text) -> list[tuple[str, str, str]] | None:
     return sorted((who, fp, mark) for who, fp, mark in parts)
 
 
+def what_it_may(who: str) -> str:
+    """An account of read_accounts, with why its keys matter."""
+    if who == "root":
+        return "root, in a file that ssh's settings name"
+    return f"{who[:-1]}, and sudo did not say whether it may become root" if who.endswith("?") else f"{who}, which may become root"
+
+
 def judge_other(inv: dict, box: dict, who: str, fp: str, mark: str) -> tuple[str | None, bool]:
     """The name the list has for a key found on another account of a box, None when it has none; and whether the key may do more
     there than the one command it is listed for. A key that opens root may be there: it opens nothing more."""
-    rows = [e for e in [*entries(inv, box, who), *entries(inv, box)] if e["fp"] == fp]
+    rows = [e for e in [*entries(inv, box, who.rstrip("?")), *entries(inv, box)] if e["fp"] == fp]
     fits = next((e for e in rows if not e["only"] or limit_mark(e["only"]) == mark), None)
     return (fits or rows[0])["name"] if rows else known(inv, box).get(fp), bool(rows) and not fits
 
@@ -233,7 +241,7 @@ def judge(box: dict, raw: dict, inv: dict, f) -> None:
         f("WARN", "rootkey-list", str(e).removeprefix("fleet: "))
         return
     fps = read_fps(raw.get("root_keys"))
-    if not ok or fps is None:                       # no list kept, or a probe that does not report keys yet
+    if not entries(inv, box, None) or fps is None:  # no list kept, or a probe that does not report keys yet
         return
     others = [(who, fp, *judge_other(inv, box, who, fp, mark)) for who, fp, mark in read_accounts(raw.get("other_root_keys")) or []]
     unknown, own = sorted(fps - set(ok)), hub_files()
@@ -244,15 +252,14 @@ def judge(box: dict, raw: dict, inv: dict, f) -> None:
     if unknown:
         n = len(unknown)
         f("CRIT", "rootkey", f"{n} root key{'s' if n > 1 else ''} not on the fleet's list ({', '.join(short(u) for u in unknown)}); fleet keys status {box['id']}")
-    if strange := [(who, fp) for who, fp, name, _ in others if not name and fp not in own]:
-        fresh, whose = sorted({fp for _, fp in strange}), sorted({who for who, _ in strange})      # the count comes first: the page reads it there
-        what = "in a file that ssh's settings name" if whose == ["root"] else f"{'accounts' if len(whose) > 1 else 'an account'} that may become root"
-        f("CRIT", "rootkey", f"{len(fresh)} key{'s' if len(fresh) > 1 else ''} of {' and '.join(whose)}, {what},"
-                             f" {'are' if len(fresh) > 1 else 'is'} not on the fleet's list ({', '.join(short(u) for u in fresh)}); fleet keys status {box['id']}")
+    for who in sorted({who for who, fp, name, _ in others if not name and fp not in own}):
+        fresh = sorted({fp for whose, fp, name, _ in others if whose == who and not name and fp not in own})      # the count comes first: the page reads it there
+        f("CRIT", "rootkey", f"{len(fresh)} key{'s' if len(fresh) > 1 else ''} not on the fleet's list, for {what_it_may(who)}"
+                             f" ({', '.join(short(u) for u in fresh)}); fleet keys status {box['id']}")
     if missing:
         f("WARN", "rootkey-missing", f"on the fleet's list and not on this box: {', '.join(missing)}; fleet keys apply {box['id']}")
     lines = read_fps(raw.get("root_key_lines"))     # one FINGERPRINT=MARK for each line, the mark empty for a key that may do everything
-    wide, narrow = sorted({f"{name} (as {who})" for who, _, name, more in others if more}), []
+    wide, narrow = sorted({f"{name} (as {who.rstrip('?')})" for who, _, name, more in others if more}), []
     for fp, e in want.items() if lines is not None else ():
         marks = {ln.partition("=")[2] for ln in lines if ln.partition("=")[0] == fp}
         if marks and marks != {limit_mark(e["only"])}:
@@ -369,7 +376,8 @@ def trust(a, inv) -> int:
     if not name:
         sys.exit("fleet: give the key a name you will recognise (\"phone\", \"office laptop\")")
     box = select_boxes(inv, [a.box], False)[0] if a.box else None
-    as_hub, backup, account = getattr(a, "hub", False), getattr(a, "backup", False), getattr(a, "account", None) or "root"
+    as_hub, backup, account = getattr(a, "hub", False), getattr(a, "backup", False), getattr(a, "account", None)
+    account = "root" if account is None else account         # an empty one is refused: it would open root
     if not _ACCOUNT.fullmatch(account) or (account != "root" and (as_hub or backup)):
         sys.exit("fleet: --account is the name of one account on the box, for a key that opens that account alone: neither the hub's nor the backup job's does")
     if backup:
@@ -389,8 +397,8 @@ def trust(a, inv) -> int:
         return mark_hub(inv, key, name, fp)
     listed = [(e, where) for where, rows in [(None, entries(inv, None, None))] + [(b, entries({"boxes": inv["boxes"]}, b, None)) for b in inv["boxes"]] for e in rows]
     for e, where in listed:                         # a key means one thing everywhere: all of a box, or one command on it
-        if e["fp"] == fp and (where is None or box is None or where["id"] == box["id"] or bool(e["only"]) != bool(only)):
-            sys.exit(f"fleet: that key is already on the list as {e['name']!r}" + (f" for {label(where)}" if where else ""))
+        if e["fp"] == fp and (account == "root" or e["account"] in ("root", account)) and (where is None or box is None or where["id"] == box["id"] or bool(e["only"]) != bool(only)):
+            sys.exit(f"fleet: that key is already on the list as {e['name']!r}" + (f" for the account {e['account']}" if e["account"] != "root" else "") + (f" for {label(where)}" if where else ""))
         if e["name"] == name and e["fp"] != fp and (where is None or box is None or where["id"] == box["id"]):
             sys.exit(f"fleet: the list already has a key named {name!r}: give this one another name")
     if fp in leaving(inv):
@@ -520,7 +528,7 @@ def left(a, inv) -> int:
             print(f"{label(b)}: still holds it. On that machine, as root, this takes it off. It says so, and does nothing on any other:\n  {off_command(blob, fp, machine)}")
         elif (others := read_others(b)) is None:
             print(f"{label(b)}: it is not among root's keys, and the other accounts that may become root could not be looked at, so it stays on the key's list")
-        elif held_by := sorted({who for who, have, _ in others if have == fp}):
+        elif held_by := sorted({who.rstrip("?") for who, have, _ in others if have == fp}):
             print(f"{label(b)}: it is out of root's usual files, and still in a file of {' and '.join(held_by)}: take it off there by hand. It stays on the key's list")
         else:
             here = {m["id"] for m in same_machine(inv, b)}
@@ -587,11 +595,11 @@ def cmd_keys(a, inv):
                 rc_all = 1
                 if action == "apply":
                     print("   (that line is left as it is: take it off by hand, from a sign-in with another key, then apply again)")
-        others, strange = read_others(b), any(fp not in ok and fp not in hub_files() for fp in have)
+        others, unnamed = read_others(b), {fp for fp in have if fp not in ok}
         for who, fp, mark in others or []:
             named, more = judge_other(inv, b, who, fp, mark)
-            strange = strange or not (named or fp in hub_files())
-            print(f"   {(ok.get(fp) or named or 'NOT ON THE LIST'):<22} {short(fp)}  (as {who}, {'in a file that ssh names' if who == 'root' else 'which may become root'})" + ("  MAY RUN MORE than the one command listed" if more else "  (with limits)" if mark else ""))
+            unnamed |= set() if named else {fp}
+            print(f"   {(ok.get(fp) or named or 'NOT ON THE LIST'):<22} {short(fp)}  (as {what_it_may(who)})" + ("  MAY RUN MORE than the one command listed" if more else "  (with limits)" if mark else ""))
             rc_all = 1 if more else rc_all
         if others is None:
             rc_all = 1
@@ -599,10 +607,10 @@ def cmd_keys(a, inv):
         if odd or (hub_ready(inv) and (odd := came_in_otherwise(inv, b, by))):
             rc_all = 1
             print(f"   ({odd})")
-        if ours := [fp for fp in have | {fp for _, fp, _ in others or []} if fp not in ok and fp in hub_files()]:
+        if ours := sorted(unnamed & set(hub_files())):
             rc_all = 1
             print(f"   ({hub_files()[ours[0]]} is a key this hub signs in with: {name_it(hub_files()[ours[0]])})")
-        if strange:
+        if unnamed - set(hub_files()):
             rc_all = 1
             if action == "apply":
                 print("   (a key that is not on the list is left where it is: remove it by hand, or list it with fleet keys trust)")

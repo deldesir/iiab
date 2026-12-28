@@ -846,7 +846,7 @@ def test_a_sudo_that_does_not_answer_is_asked_once_and_one_that_is_not_there_is_
     (machine.home / "sudo-asked").unlink()
     (machine.home / "sudo-waits").touch()
     began = time.monotonic()
-    assert machine.probe() == [("guest", fp, ""), ("other", fp, "")]                          # not known is not "no"
+    assert machine.probe() == [("guest?", fp, ""), ("other?", fp, "")]                          # not known is not "no"
     assert time.monotonic() - began < 15                                                      # one that heeds no signal is ended all the same
     assert (machine.home / "sudo-asked").read_text().split() == ["guest"]
     bare = tmp_path / "bare"
@@ -878,7 +878,7 @@ def test_an_account_that_sudo_lets_become_another_goes_as_far_as_that_one(machin
     account(machine.home, "by-number", key, number=1008, sudo=says.format("by-number", "#0"))
     account(machine.home, "ghost", key, number=1010, sudo=says.format("ghost", "oracle"))              # no such account here
     account(machine.home, "unread", key, number=1009, sudo="sudo: a password is required\n")         # an answer nobody can read is no "no"
-    assert machine.probe() == [(who, fp, "") for who in ("all-but", "by-number", "deploy", "unread")]
+    assert machine.probe() == [(who, fp, "") for who in ("all-but", "by-number", "deploy", "unread?")]
 
 
 def test_the_probe_reads_every_file_that_ssh_would(machine, ring):
@@ -919,15 +919,16 @@ def test_the_check_reports_a_key_of_another_account_unless_the_list_names_it_the
     keep_list(scratch, ring, "phone")
     for quiet in (None, "?", "none", f"ubuntu:{phone}=,", f"ubuntu:{phone}={mark},", f"ubuntu:{ring['hub'][1]}=,"):      # an older probe, no key, a listed one, the hub's own
         assert found(quiet) == [], quiet
-    assert found(f"ubuntu:{stranger}=,") == [("CRIT", "rootkey", f"1 key of ubuntu, an account that may become root, is not on the fleet's list ({stranger[:19]}…); fleet keys status box-002")]
-    (level, code, said), = found(f"frappe:{stranger}=,ubuntu:{job}={mark},ubuntu:{phone}=,ubuntu:{stranger}=,")
-    assert (level, code) == ("CRIT", "rootkey") and said.startswith("2 keys of frappe and ubuntu, accounts that may become root, are not on the fleet's list (")
+    assert found(f"ubuntu:{stranger}=,") == [("CRIT", "rootkey", f"1 key not on the fleet's list, for ubuntu, which may become root ({stranger[:19]}…); fleet keys status box-002")]
+    one, two = found(f"frappe:{stranger}=,ubuntu:{job}={mark},ubuntu:{phone}=,ubuntu:{stranger}=,")
+    assert one[:2] == two[:2] == ("CRIT", "rootkey") and one[2].startswith("1 key not on the fleet's list, for frappe,") and two[2].startswith("2 keys not on the fleet's list, for ubuntu,")
+    assert found(f"guest?:{stranger}=,")[0][2].startswith("1 key not on the fleet's list, for guest, and sudo did not say whether it may become root (") and found(f"guest?:{phone}=,") == []
     assert [x[:2] for x in found(f"ubuntu:{job}=,", root=stranger)] == [("CRIT", "rootkey"), ("CRIT", "rootkey"), ("WARN", "rootkey-missing")]      # one for root, one for the other
     keep_list(scratch, ring, "stranger", box="box-003")                                      # a key listed for one box is known there, and nowhere else
     assert [x[1] for x in found(f"ubuntu:{stranger}=,", "box-003")] == ["rootkey-missing"] and [x[1] for x in found(f"ubuntu:{stranger}=,")] == ["rootkey"]
     assert cli.main(["keys", "trust", "backup job", str(tmp_path / "laptop.pub"), "--box", "shop", "--backup"]) == 0
     assert [x[1] for x in found(f"ubuntu:{job}={mark},")] == ["rootkey-missing"]             # listed for one command, and limited to it there too
-    assert found(f"root:{stranger}=,")[0][2].startswith("1 key of root, in a file that ssh's settings name, is not on the fleet's list (")
+    assert found(f"root:{stranger}=,")[0][2].startswith("1 key not on the fleet's list, for root, in a file that ssh's settings name (")
     wide = [x for x in found(f"ubuntu:{job}=,") if x[1] != "rootkey-missing"]
     assert wide == [("CRIT", "rootkey-wide", "may run more here than the one command listed: backup job (as ubuntu); fleet keys status box-002")]
 
@@ -936,9 +937,9 @@ def test_a_key_listed_for_one_account_may_be_there_and_goes_nowhere(scratch, box
     cat, hub, phone, (key, fp) = config.load_catalog(), ring["hub"][0], ring["phone"], ring["stranger"]
     keep_list(scratch, ring, "phone")
     pub = str(tmp_path / "stranger.pub")
-    for wrong in (["--account", "no such one"], ["--account", "-x"]):
-        with pytest.raises(SystemExit, match="name of one account|2"):
-            cli.main(["keys", "trust", "multipass", pub, *wrong])
+    for wrong in ("no such one", "", " ", "u:x"):                                            # an empty one is no word for root
+        with pytest.raises(SystemExit, match="name of one account"):
+            cli.main(["keys", "trust", "multipass", pub, "--account", wrong])
     assert cli.main(["keys", "trust", "multipass", pub, "--box", "shop", "--account", "ubuntu"]) == 0
     assert "for the account ubuntu of box-002" in capsys.readouterr().out
     assert next(b for b in config.load_inventory()["boxes"] if b["id"] == "box-002")["root_keys"] == [{"name": "multipass", "key": key, "account": "ubuntu"}]
@@ -957,7 +958,10 @@ def test_a_key_listed_for_one_account_may_be_there_and_goes_nowhere(scratch, box
     assert cli.main(["keys", "apply", "shop"]) == 0 and boxes.lines("box-002") == [hub, phone[0]]
     out = capsys.readouterr().out
     assert f"   {'multipass':<22} {fp[:19]}…  (as ubuntu, which may become root)" in out and "MISSING" not in out and "NOT" not in out
-    for again, said in ((["other", pub], "already on the list as 'multipass'"), (["the hub", pub, "--hub"], "already on the list for box-002"),
+    assert found(f"ubuntu?:{fp}=,") == []
+    assert cli.main(["keys", "trust", "multipass", pub, "--box", "shop", "--account", "frappe"]) == 0      # a second account of the same box
+    assert found(f"frappe:{fp}=,ubuntu:{fp}=,") == [] and found("none", root=(phone[1], fp)) == ["rootkey"]
+    for again, said in ((["other", pub], "already on the list as 'multipass' for the account ubuntu"), (["more", pub, "--box", "shop", "--account", "ubuntu"], "for the account ubuntu"), (["the hub", pub, "--hub"], "already on the list for box-002"),
                         (["multipass", str(tmp_path / "laptop.pub"), "--box", "shop"], "already has a key named")):
         with pytest.raises(SystemExit, match=said):
             cli.main(["keys", "trust", *again])
@@ -966,10 +970,21 @@ def test_a_key_listed_for_one_account_may_be_there_and_goes_nowhere(scratch, box
         cli.main(["keys", "trust", "the hub", str(tmp_path / "laptop.pub"), "--hub"])
     assert found(f"ubuntu:{ring['laptop'][1]}=,", "box-003") == []
     inv = yaml.safe_load((scratch / "fleet.yml").read_text())
-    inv["root_keys"][-1]["account"] = "two words"
+    for wrong in ("two words", "", None):
+        inv["root_keys"][-1]["account"] = wrong
+        with pytest.raises(SystemExit, match="account is the name of one account"):
+            keys.entries(inv)
+    inv["root_keys"] = [{"name": "everywhere", "key": ring["laptop"][0], "account": "ubuntu"}]      # such an entry alone is a list too
     (scratch / "fleet.yml").write_text(yaml.safe_dump(inv, sort_keys=False))
-    with pytest.raises(SystemExit, match="account is the name of one account"):
-        keys.entries(config.load_inventory())
+    said = []
+    keys.judge({"id": "box-003"}, {"root_keys": phone[1], "other_root_keys": f"frappe:{fp}=,"}, inv, lambda *a: said.append(a[:2]))
+    assert said == [("CRIT", "rootkey"), ("CRIT", "rootkey")]
+    for half in ("", ".pub"):                                                                # the check and the command agree on a listed key whose private half is on the hub
+        shutil.copy(tmp_path / f"laptop{half}", tmp_path / "hubssh" / f"id_rsa{half}")
+    boxes.hold("box-003", hub)
+    account(scratch / "root" / "box-003", "ubuntu", ring["laptop"][0])
+    capsys.readouterr()
+    assert cli.main(["keys", "status", "hotel"]) == 0 and "--hub" not in capsys.readouterr().out
 
 
 def test_the_check_never_says_to_take_the_hubs_own_key_off_another_account(scratch, ring, tmp_path, boxes):
