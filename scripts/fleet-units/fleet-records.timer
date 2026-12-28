@@ -1,0 +1,10 @@
+[Unit]
+Description=Every hour, the other hub's newest records (its export is made around 03:00)
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

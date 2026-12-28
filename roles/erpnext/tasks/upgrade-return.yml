@@ -1,0 +1,61 @@
+---
+# What scripts/bench-upgrade.sh needs on the box so that an upgrade cut off anywhere goes back by
+# itself. On a box already installed, this step alone:
+#   fleet runrole ID erpnext --tags upgrade-return
+# While /root/bench-upgrade.open is there an upgrade is under way or unfinished: none of the
+# bench's services starts (Redis does), and bench-upgrade-return.service puts the old release back.
+
+- name: Install the unit that puts a bench back after an unfinished upgrade
+  ansible.builtin.template:
+    src: bench-upgrade-return.service.j2
+    dest: /etc/systemd/system/bench-upgrade-return.service
+    mode: "0644"
+  notify: Reload systemd
+  tags: [upgrade-return]
+
+- name: Create the folders for the condition on the bench's web, worker and socket services
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.service.d"
+    state: directory
+    mode: "0755"
+  loop: [frappe-bench-frappe-, frappe-bench-node-]
+  tags: [upgrade-return]
+
+- name: Keep those services stopped while an upgrade is unfinished
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      ConditionPathExists=!/root/bench-upgrade.open
+    dest: "/etc/systemd/system/{{ item }}.service.d/bench-upgrade.conf"
+    mode: "0644"
+  loop: [frappe-bench-frappe-, frappe-bench-node-]
+  notify: Reload systemd
+  tags: [upgrade-return]
+
+- name: Read the new units before one of them is enabled
+  ansible.builtin.meta: flush_handlers
+  tags: [upgrade-return]
+
+- name: Enable the unit, for the boot after a power cut
+  ansible.builtin.systemd:
+    name: bench-upgrade-return.service
+    enabled: true
+  tags: [upgrade-return]
+
+- name: Create needrestart's folder, whether or not it is installed yet
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    mode: "0755"
+  tags: [upgrade-return]
+
+- name: Keep Ubuntu's own updates from restarting an upgrade halfway
+  ansible.builtin.copy:
+    content: |
+      # needrestart stops and starts what uses a replaced library; a bench upgrade would begin again on a site already half moved
+      $nrconf{override_rc}{qr(^(bench-(upgrade|rollback)|fleet-agent-upgrade))} = 0;
+      # and while one is open, the database and Redis that it works on
+      $nrconf{override_rc}{qr(^(mariadb|frappe-bench-redis))} = 0 if -e "/root/bench-upgrade.open";
+    dest: /etc/needrestart/conf.d/bench-upgrade.conf
+    mode: "0644"
+  tags: [upgrade-return]

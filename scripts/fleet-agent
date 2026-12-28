@@ -64,6 +64,7 @@ from zoneinfo import ZoneInfo
 
 CONF = Path(os.environ.get("FLEET_AGENT_CONF", "/etc/iiab/fleet-agent.conf"))
 STATE = Path(os.environ.get("FLEET_AGENT_STATE", "/var/lib/fleet"))
+UPGRADES = Path(os.environ.get("FLEET_AGENT_UPGRADES", "/var/backups/bench-upgrade"))     # a folder for each upgrade of the bench, with its record
 PROBE = Path(os.environ.get("FLEET_PROBE") or Path(__file__).resolve().with_name("fleet-probe"))
 TARGETS = ["frappe-bench-frappe-schedule", "frappe-bench-web.target", "frappe-bench-workers.target"]
 LEASE = Path(os.environ.get("FLEET_LEASE", "/etc/iiab/fleet-lease.json"))
@@ -687,6 +688,19 @@ def checkout_commit() -> str:
     return out if re.fullmatch(r"[0-9a-f]{40}", out or "") else ""
 
 
+def went_back(rid: str) -> str:
+    """Why a release is not tried again: the box went back from it. Read from the records the upgrade keeps, since this
+    agent can end with the run it started. One that was only cut off (the power, a stop) gets one more night."""
+    whys = []
+    for record in sorted(UPGRADES.glob("*/record.env")):
+        said = dict(line.partition("=")[::2] for line in record.read_text().splitlines())
+        if said.get("RELEASE") == rid and said.get("DONE") == "rolled-back":
+            why = record.with_name("why")
+            whys.append("a person went back from it" if "ROLLBACK_STARTED" in said else why.read_text().strip() if why.exists() else "")
+    cut = all(not w or w.startswith("the run was ended from outside") for w in whys)
+    return "" if not whys or (cut and len(whys) == 1) else whys[-1] or "it was cut off twice"
+
+
 def upgrade(c: dict) -> int:
     bench_less = (c.get("PLATFORM") or "frappe").strip().lower() != "frappe"
     try:
@@ -722,6 +736,9 @@ def upgrade(c: dict) -> int:
     applied = STATE / "agent-applied-release"
     if applied.exists() and applied.read_text().strip() == rid:
         print(f"release {rid} already applied")
+        return 0
+    if why := went_back(rid):
+        print(f"release {rid}: the box went back from it ({why}). It waits for another release, or for a person who runs /root/bench-upgrade.sh")
         return 0
     if not in_window(c):
         print(f"release {rid} pending; outside the maintenance window {c.get('MAINTENANCE_WINDOW')}")

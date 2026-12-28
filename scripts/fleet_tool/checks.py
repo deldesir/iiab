@@ -9,6 +9,7 @@ import re
 import shlex
 import sys
 import time
+from fnmatch import fnmatch
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -53,20 +54,56 @@ def domain_info(host: str) -> dict:
 _BACKUP_BOX: dict | None = None   # the box running fleet-backup-mail when it is not this machine
 
 
+# What makes a night's copy of a machine, by the name of its file. The hub's own export is two files, and a copy
+# only once both are there: it is as old as the older of the newest two.
+COPIES = ("*-database*.sql.gz", "box-data-*.tar.gz", "control-plane-export-*.tar.gpg")
+EXPORT_FILES = ("control-plane-records-*.tar.gpg", "control-plane-rest-*.tar.gpg")
+
+
+def newest_copy(files: list[tuple[float, str]]) -> float | None:
+    """When the newest whole copy among (time, file name) was made."""
+    def newest(*patterns: str) -> float | None:
+        return max((t for t, name in files if any(fnmatch(name, p) for p in patterns)), default=None)
+    export = [newest(p) for p in EXPORT_FILES]
+    return max((t for t in (newest(*COPIES), None if None in export else min(export)) if t is not None), default=None)
+
+
 def hub_backup_age_hours(host: str) -> float | None:
-    d = HUB_BACKUPS / host
-    if not d.is_dir() and _BACKUP_BOX:
-        rc, out = run_on(_BACKUP_BOX, f"f=$(ls -t {HUB_BACKUPS}/{host}/*/*-database*.sql.gz {HUB_BACKUPS}/{host}/*/control-plane-export-*.tar.gpg {HUB_BACKUPS}/{host}/*/box-data-*.tar.gz 2>/dev/null | head -1); [ -n \"$f\" ] && echo $(( ($(date +%s) - $(stat -c %Y \"$f\")) / 3600 )) || echo none")
-        return float(out.strip()) if rc == 0 and out.strip().replace(".", "").isdigit() else None
-    if not d.is_dir():
+    d, now = HUB_BACKUPS / host, time.time()
+    if d.is_dir():
+        files = [(f.stat().st_mtime, f.name) for sub in d.iterdir() if sub.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", sub.name) for f in sub.iterdir()]
+    elif _BACKUP_BOX:
+        _, out = run_on(_BACKUP_BOX, f"find {d} -mindepth 2 -maxdepth 2 -type f -printf '%T@ %f\\n' 2>/dev/null; echo NOW $(date +%s)")
+        rows = [ln.split(" ", 1) for ln in out.splitlines() if re.match(r"(\d+(\.\d+)?|NOW) \S", ln)]
+        now = next((float(r[1]) for r in rows if r[0] == "NOW"), 0)         # by its own clock
+        files = [(float(t), name) for t, name in rows if t != "NOW"] if now else []
+    else:
         return None
-    newest = None
-    for sub in d.iterdir():
-        if sub.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", sub.name):
-            for f in [*sub.glob("*-database*.sql.gz"), *sub.glob("control-plane-export-*.tar.gpg"), *sub.glob("box-data-*.tar.gz")]:
-                m = f.stat().st_mtime
-                newest = m if newest is None or m > newest else newest
-    return None if newest is None else round((time.time() - newest) / 3600, 1)
+    newest = newest_copy(files)
+    return None if newest is None else round((now - newest) / 3600, 1)
+
+
+# What the hub that stands by last restored, as it said itself (fleet-backup-give records): the export's stamp, how it went, when.
+STANDBY_HAS = "standby-has"
+STANDBY_HOURS = 50      # two nights, and the time an export and its import take
+
+
+def standby_notes() -> list[str]:
+    """What the digest says of the hub that stands by: nothing while it holds the records of last night or the one before, or when there
+    is none. It is off its owner's mind until the day it is needed, so its own word is the only sign that it still follows."""
+    try:
+        stamp, how, _ = (STATE / STANDBY_HAS).read_text().split()
+        made = dt.datetime.strptime(stamp, "%Y%m%d-%H%M%S").astimezone()        # the export's name carries this machine's own time
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [f"the second hub: {STATE / STANDBY_HAS} cannot be read"]
+    hours = (dt.datetime.now().astimezone() - made).total_seconds() / 3600
+    if hours < -24:
+        return [f"the second hub says it has records of {made:%a %d %b %Y}, a day still to come: look at both machines' clocks"]
+    if hours > STANDBY_HOURS:
+        return [f"the second hub has the records of {made:%a %d %b}, {fmt_age(hours)} old: on it, journalctl -u fleet-records (when there is no second hub any more: rm {STATE / STANDBY_HAS})"]
+    return [f"the second hub restored the records of {made:%a %d %b} with warnings: on it, journalctl -u fleet-records"] if how != "whole" else []
 
 
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
@@ -623,6 +660,9 @@ def cmd_check(a, inv):
         hub_notes.append("hub: the installed fleet tool differs from the repository (" + ", ".join(drift[:4])
                          + (", …" if len(drift) > 4 else "") + "): run scripts/fleet-install/install-fleet.sh")
         print(f"   {state('WARN', 5)} {hub_notes[-1]}")
+    for note in standby_notes():
+        hub_notes.append(note)
+        print(f"   {state('WARN', 5)} {note}")
     lease_notes = []
     if inv.get("auto_renew"):                       # the leases renew themselves while the obligations hold; a refusal is a digest line
         from .lease import renew_due

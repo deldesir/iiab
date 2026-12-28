@@ -188,6 +188,39 @@ def _agent():
     return mod
 
 
+def test_the_agent_does_not_take_again_a_release_the_box_went_back_from(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    monkeypatch.setattr(agent, "UPGRADES", tmp_path / "upgrades")
+    monkeypatch.setattr(agent, "STATE", tmp_path)
+    monkeypatch.setattr(agent, "post_json", lambda url, body: {"message": {"release": "2026.12-r2", "manifest": "release=2026.12-r2\n"}})
+    monkeypatch.setattr(agent, "in_window", lambda c: False)                  # it would wait for its window: how far it got is what it says
+
+    def ran(stamp, release, done, why=None):
+        d = tmp_path / "upgrades" / stamp
+        d.mkdir(parents=True)
+        (d / "record.env").write_text(f"STAMP={stamp}\nRELEASE={release}\nDONE={done}\nPREV_HEADS=\"frappe=1 erpnext=2\"\n")
+        if why is not None:
+            (d / "why").write_text(why)
+
+    def says():
+        assert agent.upgrade({"FLEET_BOX_ID": "b", "FLEET_AGENT_TOKEN": "t", "FLEET_HUB_URL": "http://hub"}) == 0
+        return capsys.readouterr().out
+    assert "outside the maintenance window" in says()                         # no upgrade ran here yet
+    ran("20261201T010000", "2026.12-r1", "rolled-back", "build")              # another release is no reason
+    ran("20261202T010000", "2026.12-r2", "rolled-back")                       # the power went: one more night
+    assert "outside the maintenance window" in says()
+    ran("20261203T010000", "2026.12-r2", "rolled-back", "the run was ended from outside (its unit was stopped, or memory ran out)")
+    assert "went back from it (the run was ended from outside" in says()
+    shutil.rmtree(tmp_path / "upgrades")
+    ran("20261204T010000", "2026.12-r2", "rolled-back", "migrate site.local")
+    assert "went back from it (migrate site.local)" in says()
+    shutil.rmtree(tmp_path / "upgrades")
+    ran("20261205T010000", "2026.12-r2", "rolled-back")
+    with open(tmp_path / "upgrades" / "20261205T010000" / "record.env", "a") as record:
+        record.write("ROLLBACK_STARTED=20261205T090000\n")                    # someone took it back by hand
+    assert "went back from it (a person went back from it)" in says()
+
+
 def test_the_agent_reads_the_probe_as_the_hub_does(tmp_path):
     agent = _agent()
     assert agent.PROBE == checks.PROBE                              # beside the script, in the repository as on a box
@@ -1678,6 +1711,16 @@ def test_upgrade_stops_the_rollout_at_the_first_failed_box(scratch, fake, capsys
     assert "UPGRADE-FAILED box-002" in out and "stopping the rollout" in out
     assert not [c for c in fake.calls if c[0] in ("run_on", "scp_to") and c[1] == "box-003"]   # the canary failed: nothing reached the next box
     assert "result=FAILED" in (scratch / "state" / "actions.log").read_text()
+
+
+def test_a_box_that_went_back_by_itself_is_named_and_stops_the_rollout(scratch, fake, capsys, monkeypatch):
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    _script_bench_run(fake, "shop.example.test", "bench-upgrade", "UPGRADE-BACK: build. The release of before runs again, with the data it had at the stop")
+    assert cli.main(["upgrade", "shop", "hotel", "--now"]) == 1
+    out = capsys.readouterr().out
+    assert "UPGRADE-BACK: build" in out and "works on the release it had" in out and "UPGRADE-FAILED box-002" in out
+    assert not [c for c in fake.calls if c[0] in ("run_on", "scp_to") and c[1] == "box-003"]
+    assert "UPGRADE-BACK" in next(c[2] for c in fake.calls if c[0] == "run_on" and "tail -n +5" in c[2])
 
 
 def test_upgrade_waits_for_the_window_and_skips_a_suspended_box(scratch, fake, capsys, monkeypatch):

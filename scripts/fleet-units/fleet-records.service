@@ -1,0 +1,9 @@
+[Unit]
+Description=The other hub's newest records, restored on this hub that stands by
+# Only on a machine that does not act: a quiet hub, or one that has no inventory yet (each "|" line is enough by itself).
+ConditionPathExists=|/etc/iiab/fleet-quiet
+ConditionPathExists=|!/etc/iiab/fleet.yml
+
+[Service]
+Type=oneshot
+ExecStart=/opt/iiab/iiab/scripts/fleet-install/take-records.sh

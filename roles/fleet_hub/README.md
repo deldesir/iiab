@@ -15,6 +15,9 @@ machine's own checkout, so a hub can be built, or built again, on any IIAB machi
 stops the console and takes away its unit, its root rule and its door. Its program, its settings and its
 database stay, so `fleet_hub_console: True` and another run bring it back with its history.
 
+`fleet_hub_standby_for: ADDRESS` makes the machine stand by for the hub at that address: it fetches that
+one's newest records every hour and stays quiet (`scripts/FLEET.md`, "A hub that stands by").
+
 ERPNext comes first (`erpnext_install: True`, then `./runrole erpnext`): the fleet site is a second site on
 its bench, and the role stops and says so when there is no bench.
 
@@ -22,7 +25,7 @@ its bench, and the role stops and says so when there is no bench.
 
 - the `fleet` command, its package and the monitor's seeder, as copies (`install-fleet.sh`), so the
   running hub never depends on the branch of the checkout;
-- the units of the nightly check, digest, backup mirror and export;
+- the units of the nightly check, digest, backup mirror and export, and of the hourly fetch of a hub that stands by;
 - the fleet site, `fleet.local`, when the bench has none;
 - Semaphore, on IIAB's PostgreSQL. Its door is on the VPN address; a machine that has not joined the VPN
   gets none, and `./runrole --reinstall fleet_hub` adds it later, with the VPN address in its settings.

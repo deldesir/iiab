@@ -7,14 +7,21 @@
 #   restrict,command="/usr/local/sbin/fleet-backup-give shop" ssh-ed25519 AAAA...
 # So what the job asks for never reaches a shell: it is compared with one word, and refused otherwise.
 #
+# A hub that stands by asks the same way for the records of the hub that acts (fleet-install/take-records.sh),
+# with a key of its own whose line ends in `records`. It never gets the rest of an export.
+#
 # What it hands over, as one tar on its standard output:
 #   shop  the newest database backup with the files of the same set, the uploaded files (public/files,
 #         private/files), a dump of the flow engine's databases where they are, and `backup-key`
 #         when the site encrypts its own backups
 #   box   the newest dated copy `fleet-agent backup` made, on a machine without a bench
-#   hub   the newest export of the fleet hub (already encrypted)
+#   hub   the newest export of the fleet hub, both its files (already encrypted)
 # and last a small file, `given`, that says it is whole: the job takes nothing without it. What should
 # be there and could not be read is named in it (`missing=`): the rest goes, and the job's run fails.
+# And to the hub that stands by:
+#   records   `which-records` answers with the stamp of the newest export, and `give-records STAMP` with its
+#             records, opened here, so that machine needs no passphrase; `have-records STAMP whole` (or
+#             `with-warnings`) writes down for the digest what it restored
 #
 # By hand, to look at what it would give:
 #   SSH_ORIGINAL_COMMAND=give-backup fleet-backup-give shop | tar -t
@@ -28,11 +35,32 @@ EXPORTS=${FLEET_GIVE_EXPORTS:-/library/backups}
 DUMPS=${FLEET_GIVE_DUMPS:-/var/backups}
 FLOW=${FLEET_GIVE_FLOW:-/opt/iiab/rapidpro}
 LOCK=${FLEET_GIVE_LOCK:-/run/lock/fleet-backup-give.lock}
+PASS=${FLEET_GIVE_PASS:-/etc/iiab/fleet-backup.passphrase}
+STATE=${FLEET_GIVE_STATE:-/var/lib/fleet}
+QUIET=${FLEET_GIVE_QUIET:-/etc/iiab/fleet-quiet}
 
 stop() { echo "fleet-backup-give: $*" >&2; exit 1; }
 
-[ "${SSH_ORIGINAL_COMMAND-}" = give-backup ] || { echo "fleet-backup-give: this key hands over the backup and does nothing else" >&2; exit 64; }
-KIND=${1-}
+KIND=${1-}; ASKED=${SSH_ORIGINAL_COMMAND-}
+STAMP='[0-9]{8}-[0-9]{6}'                                     # an export's, in the names of its files
+if [ "$KIND" = records ]; then
+  [[ $ASKED =~ ^(which-records|give-records\ $STAMP|have-records\ $STAMP\ (whole|with-warnings))$ ]] || { echo "fleet-backup-give: this key hands over the fleet's records and does nothing else" >&2; exit 64; }
+  [ ! -e "$QUIET" ] || stop "this hub is quiet (fleet hub), so its records are not the ones to follow"
+  read -r word stamp how <<< "$ASKED"
+  [ -z "$stamp" ] || [ -f "$EXPORTS/control-plane-records-$stamp.tar.gpg" ] || stop "no records of $stamp here"
+  case $word in
+    which-records)
+      newest=$(ls "$EXPORTS" 2>/dev/null | sed -nE "s/^control-plane-records-($STAMP)\.tar\.gpg\$/\1/p" | awk -v last="$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S)" '$0 <= last' | sort | tail -1)
+      [ -n "$newest" ] || stop "no records in $EXPORTS (fleet-export.timer)"
+      echo "$newest" ;;
+    give-records)
+      gpg --batch --quiet --passphrase-file "$PASS" -d "$EXPORTS/control-plane-records-$stamp.tar.gpg" || stop "the records of $stamp do not open" ;;
+    have-records)
+      echo "$stamp $how $(date +%s)" > "$STATE/standby-has.new" && mv -f "$STATE/standby-has.new" "$STATE/standby-has" || stop "that could not be written down" ;;
+  esac
+  exit 0
+fi
+[ "$ASKED" = give-backup ] || { echo "fleet-backup-give: this key hands over the backup and does nothing else" >&2; exit 64; }
 exec 9> "$LOCK" || stop "the lock $LOCK cannot be opened"
 flock -n 9 || stop "a backup is being handed over at this moment"
 
@@ -53,6 +81,21 @@ finished() {
   while IFS= read -r f; do
     ! compgen -G "$1/${f%%-*}-*-site_config_backup*.json" > /dev/null || { echo "$f"; return; }
   done < <(ls -t "$1" 2>/dev/null | grep -E '^[0-9]{8}_[0-9]{6}-[A-Za-z0-9_.-]+-database[a-z-]*\.sql\.gz$' | grep -v -e '-partial-database')
+}
+# newest_export: reads the names of a folder and prints those of the newest whole export: the records and the rest, or the
+# one file an older hub writes. It ends with 1 when a newer one stands there by half. A stamp still to come (written
+# while this machine's clock was wrong) is passed over, or no later export would ever be the newest.
+newest_export() {
+  local names stamp newest=""
+  names=$(grep -xE 'control-plane-(export|records|rest)-[0-9]{8}-[0-9]{6}\.tar\.gpg')
+  while read -r stamp; do
+    newest=${newest:-$stamp}
+    if grep -qxF "control-plane-export-$stamp.tar.gpg" <<< "$names"; then echo "control-plane-export-$stamp.tar.gpg"
+    elif [ "$(grep -cxF -e "control-plane-records-$stamp.tar.gpg" -e "control-plane-rest-$stamp.tar.gpg" <<< "$names")" = 2 ]; then printf 'control-plane-%s-'"$stamp"'.tar.gpg\n' records rest
+    else continue; fi
+    [ "$stamp" = "$newest" ]; return
+  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | awk -v last="$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S)" '$0 <= last' | sort -ru)
+  [ -z "$newest" ]
 }
 dump() {  # dump DATABASE FILE: beside its final name first, so a dump cut short never passes for one
   # shellcheck disable=SC2024   # the dump is root's file, on purpose
@@ -85,8 +128,9 @@ case $KIND in
     [ -n "$newest" ] || stop "no data copy in $BOX_BACKUPS (fleet-agent backup has not run)"
     said; give --exclude='*.new' -C "$newest" . ;;
   hub)
-    bundle=$(ls -t "$EXPORTS"/control-plane-export-*.tar.gpg 2>/dev/null | head -1)
-    [ -n "$bundle" ] || stop "no export in $EXPORTS (fleet-export.timer)"
-    said; give -C "$EXPORTS" "./$(basename "$bundle")" ;;
-  *) stop "its line in authorized_keys names no kind of machine (shop, box or hub)" ;;
+    names=$(ls "$EXPORTS" 2>/dev/null | newest_export) || miss "a half of the newest export"
+    [ -n "$names" ] || stop "no whole export in $EXPORTS (fleet-export.timer)"
+    parts=(-C "$EXPORTS"); while read -r f; do parts+=("./$f"); done <<< "$names"
+    said; give "${parts[@]}" ;;
+  *) stop "its line in authorized_keys names no kind of machine (shop, box, hub or records)" ;;
 esac
