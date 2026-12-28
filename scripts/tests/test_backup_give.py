@@ -8,6 +8,7 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import threading
@@ -414,6 +415,27 @@ def test_a_box_without_a_bench_hands_over_its_newest_dated_copy(lab):
         got = lab.bundle("school.example.test")
         assert set(got) == {"box-data-2026-12-28.tar.gz", "RESTORE.txt"} and got["box-data-2026-12-28.tar.gz"] == b"2026-12-28"
         assert 'tar -xzpf "$f" -C /' in got["RESTORE.txt"].decode()
+
+
+def test_a_stopped_job_deletes_its_work_folder(lab):
+    """A stop signals every process of the job, the ones its clean-up has just started too, and the folder holds unpacked dumps."""
+    lab.job("box=school.example.test")                         # writes the configuration
+    kept = set(lab.tmp.glob("dest*-work.*"))
+    for name, text in (("ssh", 'touch "$LAB/asked"; sleep 30 & wait'), ("rm", 'sleep 0.5; exec /usr/bin/rm "$@"')):
+        (lab.bin / name).write_text(f"#!/bin/sh\n{text}\n")
+        (lab.bin / name).chmod(0o755)
+    p = subprocess.Popen(["bash", str(JOB)], env={**lab.env, "FLEET_BACKUP_CONF": str(lab.tmp / "conf"), "FLEET_BACKUP_PASSDIR": str(lab.tmp / "none"), "DRY_RUN": "1"},
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(400):
+        if (lab.tmp / "asked").exists():
+            break
+        time.sleep(0.05)
+    assert set(lab.tmp.glob("dest*-work.*")) - kept
+    for _ in range(2):
+        os.killpg(p.pid, signal.SIGTERM)
+        time.sleep(0.2)
+    p.wait(timeout=20)
+    assert set(lab.tmp.glob("dest*-work.*")) == kept
 
 
 def test_root_s_own_key_says_too_when_the_flow_engines_database_is_not_there(lab):

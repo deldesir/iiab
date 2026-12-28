@@ -123,7 +123,7 @@ umask 077
 mkdir -p "$DEST"
 find "$(dirname "$DEST")" -mindepth 1 -maxdepth 1 -type d -name "$(basename "$DEST")-work.*" -mtime +1 -exec rm -rf {} +      # left by a run that was killed
 WORK=$(mktemp -d "$DEST-work.XXXXXX") || exit 1       # beside the copies: /tmp is memory on some machines
-[ "${KEEP_WORK:-0}" = 1 ] && echo "workdir kept: $WORK" || trap 'rm -rf "$WORK"' EXIT
+[ "${KEEP_WORK:-0}" = 1 ] && echo "workdir kept: $WORK" || trap 'trap "" TERM; rm -rf "$WORK"' EXIT      # a stop signals the rm too, which has to end all the same
 FAILED=(); UNREACHABLE=()
 
 # on <box> <cmd…> — run on the box ("local" = this machine), as root.
