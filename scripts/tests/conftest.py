@@ -94,13 +94,16 @@ class Fake(transport.Real):
             raise RuntimeError(f"fake transport: {addr} is not a test host (refusing to reach it)")
         return self.hosts[addr]
 
-    def run_on(self, box, cmd, timeout=120, fresh=False):
+    def run_on(self, box, cmd, timeout=120):
         h = self._host(box)
         self.calls.append(("run_on", box.get("id"), cmd))
         for key, answer in (h.get("run") or {}).items():
             if key in cmd:
                 return answer
         return 1, f"fake: no answer scripted for: {cmd[:60]}"
+
+    def run_afresh(self, box, cmd, timeout=120):
+        return (*self.run_on(box, cmd, timeout), self._host(box).get("opened_by"))
 
     def scp_to(self, box, src, dest, mode="0755"):
         self._host(box)
