@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -138,6 +139,14 @@ def test_the_two_files_together_hold_what_one_did(hub):
     assert b"control-plane-rest-" in has["MANIFEST.txt"] and b"control-plane-records-" in others["MANIFEST.txt"]
 
 
+def test_the_rest_has_its_name_before_the_records_have_theirs(hub):
+    """A hub that stands by asks for records: when it sees some, the other file is there too."""
+    program(hub.bin, "mv", f'echo "$*" >> "{hub.tmp}/moved"\nexec /usr/bin/mv "$@"')
+    hub.export()
+    named = [ln.rpartition("/")[2] for ln in (hub.tmp / "moved").read_text().splitlines() if ".part " in ln]
+    assert [n.split("-")[2] for n in named] == ["rest", "records"]
+
+
 def test_an_export_goes_whole_and_an_older_one_file_export_ages_out_with_them(hub):
     for day in range(1, 5):
         (hub.out / f"control-plane-export-202612{day:02}-030000.tar.gpg").write_text("one file")
@@ -206,7 +215,7 @@ class Pair(Hub):
         (self.etc / "fleet-records.key").write_text("a private half\n")
         give = " ".join(f"{k}={v}" for k, v in {"FLEET_GIVE_PATH": "/usr/bin:/bin", "FLEET_GIVE_EXPORTS": self.out, "FLEET_GIVE_PASS": self.root / "etc/iiab/fleet-backup.passphrase",
                                                 "FLEET_GIVE_STATE": self.root / "var/lib/fleet", "FLEET_GIVE_QUIET": self.root / "etc/iiab/fleet-quiet", "FLEET_GIVE_LOCK": tmp / "lock", "GNUPGHOME": tmp / "gnupg"}.items())
-        program(self.by_bin, "ssh", f'echo "$*" >> "{self.log}"\n[ ! -e "{tmp}/says" ] || {{ cat "{tmp}/says" >&2; exit 255; }}\nasked="${{@: -1}}"\n'
+        program(self.by_bin, "ssh", f'echo "$*" >> "{self.log}"\n[ ! -e "{tmp}/waits" ] || [[ "${{@: -1}}" != "$(cat "{tmp}/waits")"* ]] || exec sleep 30\n[ ! -e "{tmp}/says" ] || {{ cat "{tmp}/says" >&2; exit 255; }}\nasked="${{@: -1}}"\n'
                                     f'[ ! -e "{tmp}/drops" ] || [[ $asked != $(cat "{tmp}/drops")* ]] || {{ {give} SSH_ORIGINAL_COMMAND="$asked" bash "{GIVE}" records | head -c 2000; exit "$(cat "{tmp}/rc")"; }}\n'
                                     f'{give} SSH_ORIGINAL_COMMAND="$asked" exec bash "{GIVE}" records')
         program(self.by_bin, "import", "")
@@ -218,13 +227,16 @@ class Pair(Hub):
         program(self.by_bin, "import", f'echo "import $*" >> "{self.log}"\ntar -tf "$1" > "{self.tmp}/given"\n'
                                        + ("" if rc == 2 else f'printf "restored from %s\\nsince=x\\n{unfinished}" "$(basename "$1")" > "{self.etc}/fleet-quiet"\n') + f"exit {rc}")
 
-    def take(self, *args, real=False):
+    def standby_env(self, real=False):
         env = {"PATH": f"{self.by_bin}:/usr/bin:/bin", "HOME": str(self.tmp), "FLEET_RECORDS_ETC": str(self.etc), "FLEET_RECORDS_TMP": str(self.by / "tmp"), "FLEET_RECORDS_STATE": str(self.by / "var/lib/fleet"), "GNUPGHOME": str(self.tmp / "gnupg-standby")}
         if not real:
             env["FLEET_RECORDS_IMPORT"] = str(self.by_bin / "import")
         else:
             env |= {"FLEET_IMPORT_ROOT": str(self.by), "PATH": f"{self.by_bin}:{os.environ['PATH']}"}
-        r = subprocess.run(["bash", str(INSTALL / "take-records.sh"), *args], env=env, capture_output=True, text=True, timeout=90)
+        return env
+
+    def take(self, *args, real=False):
+        r = subprocess.run(["bash", str(INSTALL / "take-records.sh"), *args], env=self.standby_env(real), capture_output=True, text=True, timeout=90)
         assert not list((self.by / "tmp").iterdir())                            # opened records never stay in a folder of their own
         return r.returncode, r.stdout + r.stderr
 
@@ -340,6 +352,12 @@ def test_nothing_older_is_restored(pair):
         assert rc == 1 and "nothing older is restored" in out and pair.asked() == ["which-records"]
 
 
+def test_records_dated_ahead_give_way_once_the_clock_is_right(pair):
+    (pair.etc / "fleet-quiet").write_text("restored from control-plane-records-20361228-030000.tar\n")
+    rc, out = pair.take()
+    assert rc == 0 and "a clock was wrong" in out and "import" in pair.asked()
+
+
 def test_a_hub_that_acted_keeps_its_records_until_it_is_told(pair):
     """It is quiet again, and what it did as a hub is not in the other one's export yet."""
     (pair.etc / "fleet.yml").write_text("boxes: []\n")
@@ -387,6 +405,20 @@ def test_a_hub_whose_export_is_old_is_said(pair):
     assert pair.take()[0] == 0
     rc, out = pair.take()
     assert rc == 1 and "its newest export is of" in out and "fleet-export.timer" in out
+
+
+def test_a_stop_while_it_fetches_does_not_count_against_the_export(pair):
+    (pair.tmp / "waits").write_text("give-records")
+    p = subprocess.Popen(["bash", str(INSTALL / "take-records.sh")], env=pair.standby_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(100):
+        if pair.log.exists() and "give-records" in pair.log.read_text():
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    os.killpg(p.pid, signal.SIGTERM)
+    assert p.wait(20) != 0 and not (pair.etc / "fleet-records.failed").exists() and not (pair.etc / "fleet-quiet").exists()
+    (pair.tmp / "waits").unlink()
+    assert pair.take()[0] == 0                                                  # which also finds nothing left in the folder it unpacks in
 
 
 @pytest.mark.parametrize("ended", ["0", "255", "1"])
@@ -468,7 +500,7 @@ def test_a_take_over_finds_the_rest_beside_the_records(standby):
     here = everything(standby.by)
     assert here["etc/iiab/fleet-lease.key"] == standby.key.read_bytes() and here["etc/iiab/fleet-lease-codes/box-002.code"] == b"secret-day-code\n"
     assert here["etc/iiab/fleet-backup.passphrase.d/box-002"] == b"secret-of-a-box\n" and here["var/lib/fleet/assistant/box-002.json"] == b"secret-pair-of-an-assistant\n"
-    assert here["etc/iiab/fleet-vars/box-000.local_vars.yml"] == b"a: secret-setting-pulled\n" and here["etc/iiab/fleet-vars/box-002.local_vars.yml"] == b"a: b\n"
+    assert "etc/iiab/fleet-vars/box-000.local_vars.yml" not in here and here["etc/iiab/fleet-vars/box-002.local_vars.yml"] == b"a: b\n"
     assert not list((standby.by / "run").iterdir())
     newer = old(0)
     for part in ("records", "rest"):
@@ -509,6 +541,70 @@ def test_an_import_that_breaks_off_early_is_not_a_restored_one(standby):
     assert rc == 3 and "IMPORT-STOPPED" in out and not (standby.etc / "fleet-quiet").exists()
 
 
+def rename(p, stamp):
+    """The hub's export, as if it had been made at another moment."""
+    for part in ("records", "rest"):
+        (p.out / f"control-plane-{part}-{p.stamp}.tar.gpg").rename(p.out / f"control-plane-{part}-{stamp}.tar.gpg")
+    p.stamp = stamp
+
+
+@pytest.mark.parametrize("quiet", ["restored from control-plane-records-{}.tar\nsince=2026-12-01T03:00:00+00:00\n", "put quiet by hand\nsince={}\n", ""],
+                         ids=["restored", "by hand", "an empty file"])
+def test_an_import_never_puts_older_records_over_newer_ones(standby, quiet):
+    """The last whole export anyone has may be of the night before the one this machine already follows."""
+    (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
+    shutil.copy(standby.key.with_suffix(".pub"), standby.etc / "fleet-lease.pub")
+    (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") if quiet.startswith("put") else old(3)
+    (standby.etc / "fleet-quiet").write_text(quiet.format(now))
+    rename(standby, old(24))
+    before = everything(standby.by)
+    for args in ((), ("--own-sites",)):
+        rc, out = bring(standby, *args)
+        assert rc == 2 and "is older than the records here" in out and everything(standby.by) == before, out
+    rc, out = bring(standby, "--lease-secrets")                                 # what the older one is still good for
+    assert rc == 0 and (standby.etc / "fleet-lease.key").exists() and (standby.etc / "fleet.yml").read_text() == "boxes: [{id: box-009}]\n", out
+    assert bring(standby, "--own-sites", "--older")[0] in (0, 1) and "box-009" not in (standby.etc / "fleet.yml").read_text()
+
+
+def test_following_again_needs_an_export_made_after_this_machine_went_quiet(standby):
+    (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
+    (standby.etc / "fleet-quiet").write_text("put quiet by hand\nsince=" + (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat(timespec="seconds") + "\n")
+    made = standby.stamp
+    rename(standby, old(30))
+    rc, out = standby.take("--now", real=True)
+    assert rc == 1 and "is older than the records here" in out and "box-009" in (standby.etc / "fleet.yml").read_text()
+    rename(standby, made)
+    rc, out = standby.take("--now", real=True)
+    assert rc == 0 and "box-009" not in (standby.etc / "fleet.yml").read_text(), out
+
+
+def test_the_hubs_mail_settings_follow_and_this_machines_own_stay(standby):
+    own, hubs = standby.etc / "second-brain-offsite.conf", standby.etc / "fleet-backup.conf"
+    own.write_text("this machine's\n")
+    for night, text in enumerate(("one", "two", "two", "three")):
+        for f in ("fleet-backup.conf", "second-brain-offsite.conf"):
+            (standby.root / "etc/iiab" / f).write_text(text + "\n")
+        for f in standby.exports():
+            (standby.out / f).unlink()
+        assert standby.export()[0] == 0
+        standby.stamp = standby.exports()[0][len("control-plane-records-"):][:15]
+        rename(standby, old(10 - night))
+        rc, out = standby.take(real=True)
+        assert rc == 0 and hubs.read_text() == text + "\n" and own.read_text() == "this machine's\n", out
+        assert "second-brain-offsite.conf was here already" in out and "fleet-backup.conf was here already" not in out
+
+
+def test_an_import_holds_its_lock_to_the_end_and_gpg_does_not_get_it(standby):
+    (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
+    probe = f'flock -n "{standby.etc}" true && echo free >> "{standby.tmp}/lock-seen" || echo held >> "{standby.tmp}/lock-seen"\n'
+    program(standby.by_bin, "systemctl", probe)
+    program(standby.by_bin, "gpg", f'{probe}[ ! -e /proc/$$/fd/8 ] || echo inherited >> "{standby.tmp}/lock-seen"\nexec /usr/bin/gpg "$@"')
+    assert bring(standby)[0] in (0, 1)
+    assert set((standby.tmp / "lock-seen").read_text().split()) == {"held"}
+    assert subprocess.run(["flock", "-n", str(standby.etc), "true"]).returncode == 0
+
+
 def test_two_imports_never_run_at_once(standby):
     held = subprocess.Popen(["flock", str(standby.etc), "sleep", "20"])
     time.sleep(0.5)
@@ -520,7 +616,7 @@ def test_two_imports_never_run_at_once(standby):
 
 def test_a_hub_that_was_let_act_while_the_export_was_read_is_not_put_quiet_again(standby):
     (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
-    (standby.etc / "fleet-quiet").write_text("restored from an older one\n")
+    (standby.etc / "fleet-quiet").write_text("restored from control-plane-records-20260101-030000.tar\n")
     (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
     program(standby.by_bin, "gpg", f'/usr/bin/gpg "$@"; rc=$?; rm -f "{standby.etc}/fleet-quiet"; exit $rc')
     rc, out = bring(standby)

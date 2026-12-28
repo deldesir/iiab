@@ -300,13 +300,26 @@ def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
     assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
 
 
-def test_a_hub_does_not_act_while_an_import_is_at_work(machine, fake):
+def test_a_hub_does_not_act_while_an_import_is_at_work(machine, fake, monkeypatch):
     quiet(machine)
     held = os.open(machine, os.O_RDONLY)                  # the folder of the quiet file, as the import holds it
     fcntl.flock(held, fcntl.LOCK_EX)
     assert "an import is at work" in refused(["--other-hub", "none"]) and not started(fake)
     os.close(held)
-    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake)
+    seen, asked = [], fake.run_local
+
+    def run_local(argv):                                  # and no import starts meanwhile, to the last unit
+        fd = os.open(machine, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append("free")
+        except BlockingIOError:
+            seen.append("held")
+        finally:
+            os.close(fd)
+        return asked(argv)
+    monkeypatch.setattr(fake, "run_local", run_local)
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) and set(seen) == {"held"}
 
 
 def own_site(machine, name, **conf):

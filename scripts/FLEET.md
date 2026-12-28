@@ -1028,11 +1028,12 @@ On the other machine, with this repository's checkout:
 3. `bash scripts/fleet-install/import-control-plane.sh RECORDS.tar.gpg`. It says what came back and what did not.
 
 The records still hold the passwords of the hub's own consoles, the settings of every box and the fleet site's
-database, so the disk of a machine that has them should be encrypted. Whoever reads those passwords and reaches the
-first hub's task console can start its tasks. That console answers the addresses in `tailscale_web_admit` alone, so the
-second machine's address stays out of that list. A machine that stands by gets the records without the passphrase (below).
+database, so the disk of a machine that has them should be encrypted. Whoever reads them and reaches the first hub's
+consoles can act through that hub. Its consoles answer the addresses in `tailscale_web_admit` alone, so a second machine
+with an address of its own stays out of that list. A machine that stands by gets the records without the passphrase (below).
 
-The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
+The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub, and
+refuses an export older than the records that are there, unless `--older` is given.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
 one for good. They then exist twice: here they wait, paused, until `fleet hub act --own-sites`, and on the other
 machine they go on until `fleet hub quiet --own-sites` pauses them there. A site already in use on this machine is
@@ -1077,14 +1078,18 @@ It takes no other request.
 the hours before. The hub that acts notes what the second one has, and its digest speaks of it when that is older than two
 days or was restored with warnings. The timer does nothing on a machine that acts.
 
-Nothing older than what is there is restored, and nothing at all on a machine that acted and was put quiet by hand, since
-its records may be the newer ones. Once the hub that acts has everything the other one knew, `take-records.sh --now` there
-makes it follow again. What it held to act is then taken off it, which the script names each time until it is gone:
-`rm -r /etc/iiab/fleet-lease.key /etc/iiab/fleet-lease-codes /etc/iiab/fleet-backup.passphrase* /var/lib/fleet/assistant`.
-
 To let it act, `systemctl disable --now fleet-records.timer` on it, so no newer records arrive meanwhile. The rest of the
 export is brought there by hand, with the passphrase and the records of the same stamp. They are on the first hub, and in
 the backup mail when that hub is lost.
+
+Nothing older than what is there is restored, and nothing at all on a machine that acted and was put quiet by hand, since
+its records may be the newer ones. To make it follow again, once the hub that acts has everything it knew:
+
+1. On the hub that acts, `systemctl start fleet-export.service`.
+2. On the other one, `bash scripts/fleet-install/take-records.sh --now`, then `systemctl enable --now fleet-records.timer`.
+3. What it held to act goes: `rm -r /etc/iiab/fleet-lease.key /etc/iiab/fleet-lease-codes
+   /etc/iiab/fleet-backup.passphrase* /var/lib/fleet/assistant`. The script names what is left of these each time. The
+   other sites it took over stay on it, paused, with their data.
 
 ### To let the restored hub act
 
@@ -1096,13 +1101,17 @@ When the first hub still runs, these come first, on it, since a quiet hub does n
    the new machine's address (and `--own-sites` when it takes those over too). The address is what this machine asks
    before it ever acts again.
 
-When it is lost, the newest export is last night's, the new machine's record is written into the inventory by
-hand, and a machine that already has a key on the boxes puts the new one there. An export carries no root key.
+When it is lost, the newest export is last night's, and a machine that already has a key on the boxes puts the new one
+there. An export carries no root key. The new machine's record is written into the inventory by hand, at step 4, since the
+import brings the inventory of the export.
 
 Then on the new machine:
 
 3. The newest export once more, both its files in one folder: `import-control-plane.sh RECORDS.tar.gpg` (with
    `--own-sites` when this machine takes those over), then `import-control-plane.sh RECORDS.tar.gpg --lease-secrets`.
+   A machine that stood by may hold newer records than the last export anyone has in full. Then the second command alone
+   is enough, with that older export: it brings the keys and leaves the records as they are. The other sites come with
+   `--own-sites --older`, which takes the records back to that night too.
 4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
    which has its address as `host`. The other record takes `role: customer`. A record of the other machine's own ERP
    site loses `local: true` too, or keeps it and gets this machine's address when the site moves here. `fleet hub

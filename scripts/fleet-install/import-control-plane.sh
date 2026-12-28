@@ -14,15 +14,18 @@
 # Before it: ./runrole erpnext and ./runrole fleet_hub on this machine, and the fleet passphrase at
 # /etc/iiab/fleet-backup.passphrase. Everything it installs comes from those two roles and the export, so it
 # needs no Internet. Run it again with a newer export to bring a quiet hub up to date: the export's records win.
-# On a machine that acts as a hub it refuses.
+# On a machine that acts as a hub it refuses. It refuses an export older than what is here too, since the records in
+# between would be lost; with --older, as a last word, it restores that one all the same.
 #
 # What a hub needs to act is never restored unasked, and is named at the end.
 # Prints no secrets. Exit 0 restored, 1 restored with warnings, 2 refused with nothing changed, 3 stopped on
 # the way: the machine is quiet and not complete, and the same command again starts over.
 set -Eeuo pipefail
-USAGE="usage: import-control-plane.sh control-plane-records-STAMP.tar.gpg [--own-sites | --lease-secrets]"
-BUNDLE=${1:?$USAGE}; MODE=${2:-}
-case "$MODE" in ""|--own-sites|--lease-secrets) ;; *) echo "$USAGE"; exit 2 ;; esac
+USAGE="usage: import-control-plane.sh control-plane-records-STAMP.tar.gpg [--own-sites | --lease-secrets] [--older]"
+BUNDLE=${1:?$USAGE}; shift; MODE=""; OLDER=0
+for a in "$@"; do
+  case "$a" in --older) OLDER=1 ;; --own-sites|--lease-secrets) [ -z "$MODE" ] || { echo "$USAGE"; exit 2; }; MODE=$a ;; *) echo "$USAGE"; exit 2 ;; esac
+done
 ROOT=${FLEET_IMPORT_ROOT:-}     # the tests' own tree; empty on a machine
 ETC=$ROOT/etc/iiab; STATE=$ROOT/var/lib/fleet; QUIET=$ETC/fleet-quiet; PASS=$ETC/fleet-backup.passphrase
 B=$ROOT/home/frappe/frappe-bench; SITE=fleet.local; FLEET=$ROOT/usr/local/sbin/fleet
@@ -45,6 +48,16 @@ step() { echo "=== $(date +%T) $*"; }
 asf() { sudo -u frappe -H bash -lc "cd $B && $*"; }
 open_bundle() { case $1 in *.gpg) gpg --batch --quiet --passphrase-file "$PASS" -d "$1" 8<&- ;; *) cat "$1" ;; esac; }     # not the lock (8): gpg may leave its agent running
 refuse_when_acting() { [ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || refuse "this machine acts as a hub (it has an inventory and is not quiet). Its records would be replaced: run 'fleet hub quiet' first if that is what is wanted"; }
+
+# The night of what is here, as an export's stamp: the export it was restored from, or, on a hub that was put quiet by
+# hand, that moment, since it acted until then. A stamp that is still to come (a clock was wrong) says nothing.
+here() {
+  local s
+  [ -e "$QUIET" ] && [ -e "$ETC/fleet.yml" ] || return 0
+  s=$(sed -nE '1s/^restored from control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\..*/\1/p' "$QUIET")
+  if [ -z "$s" ]; then s=$(sed -n 's/^since=//p' "$QUIET" | tail -1); s=$(date -d "${s:-@$(stat -c %Y "$QUIET")}" +%Y%m%d-%H%M%S) || s=""; fi
+  [[ $s > $(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S) ]] || echo "$s"
+}
 
 [ "$(id -u)" = 0 ] || refuse "run it as root"
 # The two files of an export, whichever of them was named: the same folder, the same stamp.
@@ -69,7 +82,6 @@ if [ "$MODE" = --lease-secrets ]; then
   [ -s "$F/fleet-lease.key" ] || refuse "$(basename "$REST") holds no lease signing key"
   openssl pkey -in "$F/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the export's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
   cp -a "$F/fleet-lease.key" "$ETC/"; chmod 0600 "$ETC/fleet-lease.key"
-  [ ! -d "$F/fleet-vars" ] || { mkdir -p "$ETC/fleet-vars"; cp -a "$F/fleet-vars/." "$ETC/fleet-vars/"; }     # the other hub's own settings, as one of its boxes from now on
   for d in fleet-lease-codes fleet-backup.passphrase.d; do
     [ ! -d "$F/$d" ] || { cp -a "$F/$d" "$ETC/"; chmod -R go= "$ETC/$d"; }
   done
@@ -79,6 +91,9 @@ if [ "$MODE" = --lease-secrets ]; then
   exit 0
 fi
 
+HERE=$(here); STAMP=$(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\..*/\1/p' <<< "$NAME")
+[ "$OLDER" = 1 ] || [ -z "$HERE" ] || [ -z "$STAMP" ] || [[ ! $STAMP < $HERE ]] \
+  || refuse "$NAME is older than the records here, which are of $HERE and would be lost. --lease-secrets takes what a hub needs to act from it and leaves these records alone. --older restores it all the same"
 [ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
 T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX") || refuse "no room in $ROOT/var/tmp"
 step "the export"
@@ -112,10 +127,16 @@ UNFINISHED=1
 "$FLEET" hub quiet || { echo "something of the hub still runs here (above)"; exit 3; }
 
 step "$ETC and $STATE"
-# Two of the files also belong to a machine that mails backups or keeps a copy off the site: its own stay.
+# Two of the files also belong to a machine that mails backups or keeps a copy off the site: its own stay. What an
+# import wrote itself is known by its sum, and follows the export.
+SUMS=$ETC/fleet-import.sums
+sum() { sha256sum < "$1" | cut -d' ' -f1; }
 for f in fleet-backup.conf second-brain-offsite.conf; do
-  if [ -e "$T/etc/iiab/$f" ] && [ -e "$ETC/$f" ] && ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the export's: this machine's was kept"; fi
+  [ -e "$T/etc/iiab/$f" ] || continue
+  if [ ! -e "$ETC/$f" ] || grep -qxF "$f $(sum "$ETC/$f")" "$SUMS" 2>/dev/null; then echo "$f $(sum "$T/etc/iiab/$f")" >> "$T/sums"
+  elif ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the export's: this machine's was kept"; fi
 done
+[ ! -e "$T/sums" ] || cp "$T/sums" "$SUMS"
 cp -a "$T/etc/iiab/." "$ETC/"
 # Not the state of the agent, which is about the machine it runs on (scripts/fleet-agent).
 # Nor the assistants' keys, which --lease-secrets brings and no newer export takes away again.

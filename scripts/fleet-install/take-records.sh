@@ -9,7 +9,8 @@
 # It restores nothing older than what is here, and nothing over the records of a machine that was put quiet by hand:
 # that one acted as a hub, and may know more than the other. An export that could not be restored is not fetched again
 # for twelve hours.
-#   take-records.sh [--now]      --now: both all the same, once the other hub has everything this one knew
+#   take-records.sh [--now]      --now: neither waits any longer, once the other hub has everything this one knew. The
+#                                import still refuses an export made before this machine was put quiet.
 #
 # /etc/iiab/fleet-records.conf   HUB=<address of the hub that acts>   (roles/fleet_hub writes it: fleet_hub_standby_for)
 # /etc/iiab/fleet-records.key    its key; the line to list on the other hub is in fleet-records.line beside it
@@ -30,7 +31,7 @@ HUB=$(sed -n 's/^HUB=//p' "$CONF" | tail -1)
 [[ $HUB =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] || fail "HUB in $CONF is no address"
 [ -s "$KEY" ] || fail "no key at $KEY: ./runrole fleet_hub makes it"
 [ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || { echo "this machine acts as the hub: it takes no other hub's records"; exit 0; }
-[ -n "${1-}" ] || [ ! -e "$ETC/fleet.yml" ] || [[ $(head -n 1 "$QUIET") == "restored from "* ]] || fail "this machine was put quiet by hand, and its records may be newer than the other hub's: nothing is restored over them. Once the hub at $HUB has all of them, $0 --now"
+[ -n "${1-}" ] || [ ! -e "$ETC/fleet.yml" ] || [[ $(head -n 1 "$QUIET") == "restored from "* ]] || fail "this machine was put quiet by hand, and its records may be newer than the other hub's: nothing is restored over them. Once the hub at $HUB has all of them, and has made an export since, $0 --now"
 held=""; for f in "$ETC"/fleet-lease.key "$ETC"/fleet-lease-codes "$ETC"/fleet-backup.passphrase "$ETC"/fleet-backup.passphrase.d "$STATE"/assistant; do [ ! -e "$f" ] || held+=" $f"; done
 [ -z "$held" ] || echo "from an earlier time, this machine holds what only a hub that acts needs:$held (scripts/FLEET.md, \"A hub that stands by\")" >&2
 W=$(mktemp -d "$TMP/fleet-records.XXXXXX") || fail "no room in $TMP"
@@ -64,6 +65,9 @@ if [ "$newest" = "$have" ]; then
   echo "up to date: the records of $have"; exit 0
 fi
 
+if [[ $have > $(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S) ]]; then
+  echo "the records here are of $have, a day still to come: a clock was wrong, and they count as old"; have=""
+fi
 [[ -z $have || $newest > $have ]] || fail "the newest export of the hub at $HUB is of $newest, and the records here are of $have: nothing older is restored (import-control-plane.sh does it by hand)"
 if [ -z "${1-}" ] && read -r stamp when 2>/dev/null < "$FAILED" && [ "$stamp" = "$newest" ] && [ $(( $(date +%s) - when )) -lt 43200 ]; then
   fail "the records of $newest could not be restored at $(date -d "@$when" '+%d %b %H:%M'), so they are left for twelve hours (journalctl -u fleet-records; $0 --now tries again)"
@@ -78,3 +82,4 @@ case $rc in 0) how=whole ;; 1) how=with-warnings ;; *) echo "$newest $(date +%s)
 rm -f "$FAILED"
 ask "have-records $newest $how" || echo "the hub at $HUB could not be told that they are here: its digest goes on counting from the last time" >&2
 echo "restored the records of $newest ($how)"
+[ -z "${1-}" ] || systemctl is-enabled -q fleet-records.timer 2>/dev/null || echo "and the timer is off: systemctl enable --now fleet-records.timer makes this machine follow from now on"
