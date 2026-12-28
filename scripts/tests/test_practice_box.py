@@ -176,7 +176,7 @@ def test_reboot_all_passes_over_a_practice_box_that_is_off(scratch, fake, bench_
     p.write_text(p.read_text().replace("    canary_rank: 4\n", "    canary_rank: 2\n"))     # rank 2, id box-004: after box-002, before box-003
     _vm(fake, monkeypatch, "Stopped")
     for h in ("shop.example.test", "hotel-tailnet.example.test"):
-        fake.hosts[h]["run"]["flock -n"] = (0, "lock-free")
+        fake.hosts[h]["run"].update({"flock -n": (0, "lock-free"), "systemctl reboot": (0, "")})
     fake.hosts["school.example.test"]["run"]["targets="] = (255, "ssh: connect to host: No route to host")
     fake.hosts["school.example.test"]["run"]["flock -n"] = (255, "ssh: connect to host: No route to host")
     fake.hosts["hotel-tailnet.example.test"]["http"]["http://hotel-tailnet.example.test/erp/api/method/ping"] = "200"

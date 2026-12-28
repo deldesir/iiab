@@ -18,7 +18,7 @@ from .transport import http_code, local_addresses, run_local, run_on
 
 QUIET = Path(os.environ.get("FLEET_QUIET", "/etc/iiab/fleet-quiet"))
 SITES = Path(os.environ.get("FLEET_SITES", "/home/frappe/frappe-bench/sites"))
-CONSOLE_CONF = Path(os.environ.get("FLEET_CONSOLE_CONF", "/etc/semaphore/config.json"))     # there when the task console is installed
+CONSOLE_UNIT = Path(os.environ.get("FLEET_CONSOLE_UNIT", "/etc/systemd/system/semaphore.service"))     # there while the task console is switched on (fleet_hub_console)
 TIMERS = ["fleet-check.timer", "fleet-backup-pull.timer", "fleet-export.timer"]
 SERVICES = ["fleet-check.service", "fleet-digest.service", "fleet-backup-pull.service", "fleet-export.service"]
 CONSOLE = "semaphore.service"
@@ -261,7 +261,7 @@ def act(a) -> int:
         set_site_quiet(site, False)
     QUIET.unlink()                                      # before the units: each looks for it when it starts
     restart_bench()
-    units = [*([CONSOLE] if CONSOLE_CONF.exists() else []), *TIMERS]
+    units = [*([CONSOLE] if CONSOLE_UNIT.exists() else []), *TIMERS]
     failed = [u for u in units if run_local(["systemctl", "enable", "--now", u])[0] != 0]
     log_action(f"hub act other={a.other_hub}")
     print("This hub acts from now on: its timers run and its commands reach the boxes.")

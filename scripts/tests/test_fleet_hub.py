@@ -30,7 +30,7 @@ def machine(scratch, fake, monkeypatch):
     """This machine's own files in the scratch tree: a fleet site with one setting, the signing key and its pair, the task console, no quiet file.
     The inventory's own machine (hub.example.test) is this one."""
     for name, path in {"QUIET": "fleet-quiet", "SITES": "sites", "LEASE_KEY": "fleet-lease.key", "PUSH_CONF": "fleet.conf", "INVENTORY": "fleet.yml", "PROC": "proc",
-                       "CONSOLE_CONF": "semaphore.json"}.items():
+                       "CONSOLE_UNIT": "semaphore.service"}.items():
         monkeypatch.setattr(hub, name, scratch / path)
     monkeypatch.setattr(lease, "LEASE_KEY", scratch / "fleet-lease.key")
     monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "hub.example.test"})
@@ -48,7 +48,7 @@ def machine(scratch, fake, monkeypatch):
     (scratch / "proc").mkdir()
     (scratch / "sites" / "fleet.local").mkdir(parents=True)
     (scratch / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local"}')
-    (scratch / "semaphore.json").write_text("{}")
+    (scratch / "semaphore.service").write_text("")
     key_pair(scratch / "fleet-lease.key")
     return scratch
 
@@ -366,7 +366,7 @@ def test_a_record_without_a_role_is_named_before_the_hub_acts(machine, fake):
 
 def test_a_hub_without_a_task_console_acts(machine, fake):
     quiet(machine)
-    (machine / "semaphore.json").unlink()
+    (machine / "semaphore.service").unlink()
     assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) == hub.TIMERS
 
 
@@ -489,7 +489,7 @@ def test_the_task_console_is_installed_and_stays_off_on_a_quiet_hub(tree, is_qui
     (tree.root / "usr/local/bin/semaphore").chmod(0o755)
     (tree.root / "etc/semaphore/config.json").write_text('{"postgres": {"pass": "p"}, "interface": "127.0.0.1", "web_host": "http://127.0.0.1:3002"}')
     tree.program("install", "true")
-    tree.program("sudo", "echo 1")
+    tree.program("sudo", "[ ! -p /dev/stdin ] || cat >/dev/null\necho 1")      # what is piped to it is read: a pipe closed early ends the script
     tree.program("curl", "echo pong")
     tree.program("python3", f'exec {sys.executable} "$@"')
     if is_quiet:

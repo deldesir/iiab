@@ -62,6 +62,9 @@ and contacts live in the hub's private inventory, never in this repository.
   does not have; the agent on an offline box of this kind applies no bench release and is not
   given the bench's upgrade script.
 - **Per-box push monitors** ("<id> check") plus the fleet-wide one.
+- **The page's buttons** (the fleet_ops app, `/fleet`) check, restart, pause or resume one machine through
+  `scripts/fleet-button`, the one program the page's account may run as root on the hub
+  (`roles/fleet_hub`, "The page's buttons").
 - **Semaphore UI** (on the hub only, behind NGINX on the tailnet address) runs each runbook as a template with survey questions;
   templates call `scripts/fleet-tasks/*.sh`, which run `fleet` through a sudoers rule.
 - `bench-upgrade.sh` handles every app in `sites/apps.txt`, follows each app's own
@@ -983,8 +986,7 @@ Then on the new machine:
    Silence is still no proof that the other machine is off. It may only have lost its network, and its timers go
    on without one, so look at the machine.
 6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
-   observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
-   the task console (`console-link.py`).
+   observer's list for the backup mail (`BOXES`, `hub=`), and the monitor (`fleet-kuma-seed`).
    The check now names the other hub's root key as not on the list, on every box, until that key is trusted (`fleet
    keys trust`) or taken off.
 

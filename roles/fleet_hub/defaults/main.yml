@@ -8,6 +8,8 @@
 # If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
 
 fleet_hub_console: True    # the task console (Semaphore), with its database on IIAB's PostgreSQL
+fleet_hub_buttons: True    # the buttons of the fleet's page: its account may run fleet-button as root, and nothing else
+fleet_hub_page_user: frappe    # the account the page runs as (the bench's)
 
 fleet_hub_scripts: "{{ iiab_dir }}/scripts"                 # the hub's own checkout: the tool comes with its commit
 fleet_hub_state: /var/lib/fleet                             # the checks' history, the leases issued, the action log

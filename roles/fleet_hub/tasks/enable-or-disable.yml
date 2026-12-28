@@ -27,6 +27,42 @@
     daemon_reload: true
   when: fleet_hub_units.changed
 
+- name: Look for what switches the task console on (its unit) and off (its settings, which stay)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  with_items:
+    - /etc/systemd/system/semaphore.service
+    - /etc/semaphore/config.json
+  register: fleet_hub_console_files
+
+- name: Stop the task console when 'fleet_hub_console' is False
+  ansible.builtin.systemd:
+    name: semaphore.service
+    enabled: false
+    state: stopped
+  when: not fleet_hub_console and fleet_hub_console_files.results[0].stat.exists
+
+- name: Take away its unit, its root rule and its door (its program, settings and database stay)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  with_items:
+    - /etc/systemd/system/semaphore.service
+    - /etc/sudoers.d/semaphore-fleet
+    - /etc/nginx/sites-enabled/semaphore-tailnet.conf
+  register: fleet_hub_console_gone
+  when: not fleet_hub_console
+
+- name: Tell systemd and NGINX that they are gone
+  ansible.builtin.shell: systemctl daemon-reload && nginx -t && systemctl try-reload-or-restart nginx
+  changed_when: true
+  when: fleet_hub_console_gone.changed
+
+- name: Put them back when 'fleet_hub_console' is True again (log in /var/lib/fleet/semaphore-install.log)
+  ansible.builtin.command: bash {{ fleet_hub_scripts }}/fleet-install/semaphore-install.sh
+  changed_when: true
+  when: fleet_hub_console and fleet_hub_console_files.results[1].stat.exists and not fleet_hub_console_files.results[0].stat.exists
+
 # Before the fleet command, whose script fills the console's forms when it runs.
 - name: Start the task console, or stop it when 'fleet_hub_enabled' is False or this hub is quiet
   ansible.builtin.systemd:
@@ -47,3 +83,35 @@
     enabled: "{{ fleet_hub_acts }}"
     state: "{{ 'started' if fleet_hub_acts else 'stopped' }}"
   with_items: "{{ fleet_hub_timers }}"
+
+# The fleet's page starts its four actions through this one program. install-fleet.sh keeps it current once it is there.
+- name: Install fleet-button in /usr/local/sbin, for the buttons of the fleet's page
+  ansible.builtin.copy:
+    src: "{{ fleet_hub_scripts }}/fleet-button"
+    dest: /usr/local/sbin/fleet-button
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  when: fleet_hub_enabled and fleet_hub_buttons
+
+- name: Let the page's account run it as root, and nothing else
+  ansible.builtin.copy:
+    content: |
+      # The buttons of the fleet's page (roles/fleet_hub). fleet-button itself refuses all but four actions on one named machine.
+      {{ fleet_hub_page_user }} ALL=(root) NOPASSWD: /usr/local/sbin/fleet-button
+    dest: /etc/sudoers.d/fleet-button
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+  when: fleet_hub_enabled and fleet_hub_buttons
+
+- name: Take both away when 'fleet_hub_buttons' or 'fleet_hub_enabled' is False (the page then says it is not connected)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  with_items:
+    - /etc/sudoers.d/fleet-button
+    - /usr/local/sbin/fleet-button
+  when: not (fleet_hub_enabled and fleet_hub_buttons)
