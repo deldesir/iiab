@@ -1,0 +1,50 @@
+---
+# The operator's briefing on his phone (ai_gateway_brief_command). The gateway runs as its own user and can read
+# neither root's sessions nor root's GitHub login, so root writes the page and the gateway reads it.
+- name: Install the script that writes the briefing page
+  ansible.builtin.copy:
+    src: brief-page
+    dest: /usr/local/sbin/brief-page
+    mode: "0755"
+  when: ai_gateway_brief_command | length > 0
+  become: true
+
+- name: Install the folder rule and the units of the briefing page
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop: "{{ ai_gateway_brief_files }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: ai_gateway_brief_command | length > 0
+  become: true
+  register: ai_gateway_brief_written
+
+- name: Make the folder of the briefing page
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/ai-gateway-brief.conf
+  when: ai_gateway_brief_command | length > 0
+  become: true
+  changed_when: ai_gateway_brief_written is changed
+
+- name: Look for the units of a briefing page that is switched off
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ai-gateway-brief.path
+  register: ai_gateway_brief_unit
+
+- name: Watch for the gateway asking, or stop watching
+  ansible.builtin.systemd:
+    name: ai-gateway-brief.path
+    enabled: "{{ ai_gateway_brief_command | length > 0 and ai_gateway_enabled }}"
+    state: "{{ 'stopped' if ai_gateway_brief_command | length == 0 or not ai_gateway_enabled else 'restarted' if ai_gateway_brief_written is changed else 'started' }}"
+    daemon_reload: true
+  when: ai_gateway_brief_command | length > 0 or ai_gateway_brief_unit.stat.exists
+  become: true
+
+- name: Remove the briefing page when its command is unset
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ ai_gateway_brief_files | map(attribute='dest') | list + [ai_gateway_brief_dir, '/usr/local/sbin/brief-page'] }}"
+  when: ai_gateway_brief_command | length == 0
+  become: true

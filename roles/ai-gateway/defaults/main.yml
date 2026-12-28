@@ -136,6 +136,19 @@ ai_gateway_admin_phone: ""
 ai_gateway_api_key: ""
 ai_gateway_authorized_users: ""
 
+# "brief me" from the operator's own WhatsApp number (the gateway's docs/briefing.md). Empty = off. The command is run
+# by root when the gateway asks, never on a timer, and files/brief-page keeps only the lines it knows. An item shows
+# its title only when its repository is listed here, and its number alone otherwise.
+# e.g. ai_gateway_brief_command: "/usr/local/bin/briefing --short"
+#      ai_gateway_brief_titles: [website, handbook]
+ai_gateway_brief_command: ""
+ai_gateway_brief_titles: []
+ai_gateway_brief_dir: /run/ai-gateway-brief
+ai_gateway_brief_files:
+  - {src: ai-gateway-brief.tmpfiles.j2, dest: /etc/tmpfiles.d/ai-gateway-brief.conf}
+  - {src: ai-gateway-brief.service.j2, dest: /etc/systemd/system/ai-gateway-brief.service}
+  - {src: ai-gateway-brief.path.j2, dest: /etc/systemd/system/ai-gateway-brief.path}
+
 # Cockpit deliverables (capture → weekly sitrep / month-end report drafts).
 # Empty = the app's generic fallbacks; set the real labels in local_vars.yml.
 ai_gateway_work_site: ""            # site/city shown on the drafts' From: line

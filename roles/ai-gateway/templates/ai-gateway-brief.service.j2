@@ -1,0 +1,14 @@
+# Started by ai-gateway-brief.path alone. The file that asks is removed first and never opened, so one asked for while
+# this runs starts it once more. rm takes away whatever stands at that name and follows no link.
+[Unit]
+Description=Write the operator's briefing page for the gateway
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStartPre=/usr/bin/rm -rf {{ ai_gateway_brief_dir }}/ask/now
+ExecStart=/usr/local/sbin/brief-page --to {{ ai_gateway_brief_dir }}/page --owner {{ ai_gateway_user }} --titles={{ ai_gateway_brief_titles | join(',') }} -- {{ ai_gateway_brief_command }}
+TimeoutStartSec=60
+NoNewPrivileges=yes
+Nice=5

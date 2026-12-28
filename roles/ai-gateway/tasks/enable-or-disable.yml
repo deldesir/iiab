@@ -56,6 +56,9 @@
   become: true
   become_user: postgres
 
+- name: The operator's briefing page (ai_gateway_brief_command)
+  ansible.builtin.include_tasks: brief-page.yml
+
 - name: Every name in ai_gateway_jobs_off must be a job of the gateway
   ansible.builtin.assert:
     that: ai_gateway_jobs_off | difference(ai_gateway_jobs | list) | length == 0

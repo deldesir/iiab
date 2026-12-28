@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""brief-page - run the operator's briefing command and keep the few facts of it that may leave this box.
+
+    brief-page --to PAGE --owner USER [--titles REPO,REPO] -- COMMAND [WORD ...]
+
+The gateway asks for a page (ai-gateway-brief.path), root makes it here, and the gateway sends it to the operator's
+phone. So the page is made of what this script knows, never of what the command happens to print:
+
+- Only the lines below are read: the counts of background sessions, what closed and what merged, and the numbered
+  choices that wait. Any other line is dropped, a kind of line the command learns later included.
+- A session's name and the words on why it is stuck stay here. They are free text, and may quote anything.
+- An item's title goes along only when its repository is named in --titles, and never when it holds what looks like a
+  key, an address or a phone number. Its number goes along either way.
+
+The page is JSON, written beside PAGE and moved over it, readable by USER alone. A command that fails or runs late gives
+a page that says so and nothing else, since somebody is waiting for the answer.
+"""
+import argparse
+import json
+import os
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import time
+import unicodedata
+
+SESSIONS = re.compile(r"Sessions in the background: (\d+) working, (\d+) stuck, (\d+) finished\b")
+CLOSED = re.compile(r"Issues closed since (\d{1,2} [A-Z][a-z]+, \d\d:\d\d) UTC: (\d+)\.")
+BY_REPOSITORY = re.compile(r"By repository: ((?:[\w.-]+ \d+(?:, )?)+)\.")
+MERGED = re.compile(r"Pull requests merged since then: (\d+)\.")
+WAITING = re.compile(r"Waiting for his decision: (\d+), the oldest \d+ here\.")
+CHOICE = re.compile(r"- ([\w.-]+)#(\d+) (.*) \(https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+\)")
+UNFIT = re.compile(r"""
+    \S@\S                                               # an address
+  | ://|\bwww\.                                         # a link
+  | \d(?:[\s().-]{0,2}\d){7,}                           # a phone number, or any long number
+  | \b\d{1,3}(?:\.\d{1,3}){3}\b                         # a machine's address
+  | (?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}   # a key
+""", re.VERBOSE)
+DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")          # digits enough for a phone number, and no secret
+CHOICES, REPOSITORIES, LENGTH = 9, 3, 90
+
+
+def title(text, repository, shown):
+    """The title as it may travel, or None."""
+    text = " ".join("".join(c if unicodedata.category(c)[0] != "C" else " " for c in text).split())
+    if repository not in shown or not text or UNFIT.search(DATE.sub("", text)):
+        return None
+    return text if len(text) <= LENGTH else text[:LENGTH - 1].rstrip() + "…"
+
+
+def page_of(said, shown):
+    """What is known from the command's output. A line that is missing, or that says it has no answer, leaves None."""
+    page = {"sessions": None, "closed": None, "merged": None, "waiting": None, "choices": []}
+    choosing = False
+    for line in said.splitlines():
+        if choosing:
+            found = CHOICE.fullmatch(line)
+            choosing = bool(found) and len(page["choices"]) < CHOICES
+            if choosing:
+                repository, number, words = found.groups()
+                page["choices"].append({"ref": f"{repository}#{number}", "title": title(words, repository, shown)})
+                continue
+        if found := SESSIONS.match(line):
+            page["sessions"] = dict(zip(("working", "stuck", "finished"), map(int, found.groups())))
+        elif found := CLOSED.fullmatch(line):
+            page["closed"] = {"since": found[1], "count": int(found[2]), "most": []}
+        elif page["closed"] and (found := BY_REPOSITORY.match(line)):
+            page["closed"]["most"] = [[name, int(n)] for name, n in (part.rsplit(" ", 1) for part in found[1].split(", "))][:REPOSITORIES]
+        elif found := MERGED.fullmatch(line):
+            page["merged"] = int(found[1])
+        elif found := WAITING.fullmatch(line):
+            page["waiting"], choosing = int(found[1]), True
+    return page
+
+
+def output(command, seconds):
+    """(what the command printed, why there is nothing to read). What it started is stopped with it when it runs late."""
+    try:
+        run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               start_new_session=True, encoding="utf-8", errors="replace")
+    except OSError as fault:
+        return "", type(fault).__name__
+    try:
+        said, _ = run.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.wait()
+        return "", f"it took more than {seconds} seconds"
+    return said, f"it ended with {run.returncode}" if run.returncode else None
+
+
+def made(command, shown, seconds):
+    said, why = output(command, seconds)
+    if why is None:
+        page = page_of(said, shown)
+        if any(page[part] is not None for part in ("sessions", "closed", "merged", "waiting")):
+            return page
+        why = "none of its lines is known"
+    print(f"brief-page: no page, {why}", file=sys.stderr)
+    return {"failed": True}
+
+
+def write(path, page, owner):
+    """Never through a file that is there already, and complete from the first moment it can be read."""
+    beside = path + ".new"
+    if os.path.lexists(beside):
+        os.unlink(beside)
+    with open(os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"made": int(time.time()), **page}, f, ensure_ascii=False)
+        f.flush()
+        user = pwd.getpwnam(owner)
+        os.fchown(f.fileno(), user.pw_uid, user.pw_gid)
+    os.replace(beside, path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Keep the few facts of a briefing that may leave this box.")
+    parser.add_argument("--to", required=True, metavar="PAGE")
+    parser.add_argument("--owner", required=True, metavar="USER")
+    parser.add_argument("--titles", default="", metavar="REPO,REPO", help="the repositories whose titles go along")
+    parser.add_argument("--seconds", type=int, default=35, help="how long the command may take")
+    parser.add_argument("command", nargs="+")
+    asked = parser.parse_args(argv)
+    shown = {name.strip() for name in asked.titles.split(",") if name.strip()}
+    write(asked.to, made(asked.command, shown, asked.seconds), asked.owner)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+# The gateway asks by making one empty file, which says nothing but "now". No timer starts this.
+[Unit]
+Description=Watch for the gateway asking for the operator's briefing
+
+[Path]
+PathExists={{ ai_gateway_brief_dir }}/ask/now
+
+[Install]
+WantedBy=multi-user.target
