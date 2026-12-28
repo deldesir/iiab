@@ -188,6 +188,34 @@ def _agent():
     return mod
 
 
+def test_the_agent_does_not_take_again_a_release_the_box_went_back_from(tmp_path, monkeypatch, capsys):
+    agent = _agent()
+    monkeypatch.setattr(agent, "UPGRADES", tmp_path / "upgrades")
+    monkeypatch.setattr(agent, "STATE", tmp_path)
+    monkeypatch.setattr(agent, "post_json", lambda url, body: {"message": {"release": "2026.12-r2", "manifest": "release=2026.12-r2\n"}})
+    monkeypatch.setattr(agent, "in_window", lambda c: False)                  # it would wait for its window: how far it got is what it says
+
+    def ran(stamp, release, done, why=None):
+        d = tmp_path / "upgrades" / stamp
+        d.mkdir(parents=True)
+        (d / "record.env").write_text(f"STAMP={stamp}\nRELEASE={release}\nDONE={done}\nPREV_HEADS=\"frappe=1 erpnext=2\"\n")
+        if why is not None:
+            (d / "why").write_text(why)
+
+    def says():
+        assert agent.upgrade({"FLEET_BOX_ID": "b", "FLEET_AGENT_TOKEN": "t", "FLEET_HUB_URL": "http://hub"}) == 0
+        return capsys.readouterr().out
+    assert "outside the maintenance window" in says()                         # no upgrade ran here yet
+    ran("20261201T010000", "2026.12-r1", "rolled-back", "build")              # another release is no reason
+    ran("20261202T010000", "2026.12-r2", "rolled-back")                       # the power went: one more night
+    assert "outside the maintenance window" in says()
+    ran("20261203T010000", "2026.12-r2", "rolled-back", "the run was ended from outside (its unit was stopped, or memory ran out)")
+    assert "went back from it (the run was ended from outside" in says()
+    shutil.rmtree(tmp_path / "upgrades")
+    ran("20261204T010000", "2026.12-r2", "rolled-back", "migrate site.local")
+    assert "went back from it (migrate site.local)" in says()
+
+
 def test_the_agent_reads_the_probe_as_the_hub_does(tmp_path):
     agent = _agent()
     assert agent.PROBE == checks.PROBE                              # beside the script, in the repository as on a box

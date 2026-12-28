@@ -5,16 +5,20 @@
 Description=Put the bench back when an upgrade did not finish
 ConditionPathExists=/root/bench-upgrade.open
 After=mariadb.service network.target
-StartLimitIntervalSec=2h
-StartLimitBurst=5
+# it never gives up: whatever holds it (a full disk, a database server that is down), the shop is closed until it ends
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 Environment=HOME=/root RETURN=1
 ExecStart=/bin/bash -c '. /root/bench-upgrade.open && exec /bin/bash "$$RUN/bench-upgrade.sh"'
-TimeoutStartSec=1h
+# ended between the last two steps, it leaves nothing open and nothing started
+ExecStopPost=/bin/bash -c '[ -e /root/bench-upgrade.open ] || systemctl --no-block start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target'
+TimeoutStartSec=3h
 Restart=on-failure
 RestartSec=60
+RestartSteps=5
+RestartMaxDelaySec=15min
 OOMPolicy=continue
 
 [Install]

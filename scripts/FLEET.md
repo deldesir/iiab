@@ -187,18 +187,22 @@ An upgrade that doesn't work goes back by itself:
   it's there none of the bench's web, worker and socket services starts, Redis aside. Every site
   is dumped after the stop, so nothing sold until then is lost.
 - **Before it opens**, the new release answers on a port of its own. A page that worked before
-  (`/login`, `/app`, `/pos`, the front page) and now gives an error counts as a failure.
+  (`/login`, `/app`, `/pos`, the front page) and still gives an error the fourth time counts as a
+  failure. A site that doesn't answer at all is refused before the stop (`DOWN_OK=1`, by hand,
+  for a release that is meant to repair it).
 - **When it fails**, is killed or loses power, `bench-upgrade-return.service` puts back the kept
   release, its Python, uv and `bench`, and the data of every site if the migration had begun. It
   runs at the next boot too, and goes on where it was cut. The last line is `UPGRADE-BACK: <reason>`.
 - **When it can't vouch for the result** (a dump that doesn't read to its end, a commit that isn't
   the one recorded), it changes no data, leaves the services stopped and says `UPGRADE-FAILED`
-  with what it met. After a repair, `systemctl start bench-upgrade-return` goes on.
+  with what it met. It tries again by itself, every quarter of an hour in the end, and
+  `systemctl start bench-upgrade-return` does so at once after a repair.
 
 The unit comes with the erpnext role: `fleet runrole ID erpnext --tags upgrade-return` on a box
 that is already installed. It also tells `needrestart` to leave a running upgrade alone during
-Ubuntu's own updates. A box whose agent takes the release by itself doesn't try one again after
-it went back (`agent-release-went-back` in the agent's state folder names it).
+Ubuntu's own updates. A box whose agent takes the release by itself reads the upgrade's records:
+a release that the box went back from isn't tried again, and one that was only cut off (the power,
+a stop) gets one more night.
 
 An upgrade also brings the bench's Python, its uv and the `bench` command to the releases named
 at the top of `bench-upgrade.sh`, with every package `bench` needs in its own environment. The

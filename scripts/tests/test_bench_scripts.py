@@ -50,6 +50,7 @@ case "$1" in
     tar -cf "$d/$s-lab-private-files.tar" -C "$PWD/sites" "./$site/private/files"
     touch -d "@$n" "$d/$s-lab-"*; ls "$d/$s-lab-"*;;
   migrate)
+    [ ! -e "$LAB/newer-script" ] || cat "$LAB/newer-script" > "$LAB/bench-upgrade.sh"     # someone copies another one over the script that runs
     if [ -e "$LAB/fail-migrate" ] || [ -e "$LAB/fail-migrate-$site" ]; then echo "half a migration" >> "$db"; exit 1; fi    # a migrate that fails leaves its mark
     [ ! -e "$LAB/KILL-in-migrate" ] || echo "half a migration" >> "$db"; end_caller migrate
     echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$db"
@@ -60,21 +61,25 @@ case "$1" in
     [ -e "$LAB/fail-build" ] && { echo piece > "$a/frappe/dist/desk.js"; exit 1; }
     mkdir -p "$a/frappe/dist"; git -C apps/frappe rev-parse HEAD | tee "$a/assets.json" > "$a/frappe/dist/desk.js";;
   mariadb) echo 0;;
-  setup) echo "$1 $2 CYPRESS_INSTALL_BINARY=${CYPRESS_INSTALL_BINARY-}" >> "$LAB/setups"; echo "packages of $(git -C apps/frappe rev-parse HEAD)" > env/packages; [ ! -e "$LAB/fail-setup" ];  exit $?;;
+  setup) if [ -e .yarnrc ]; then how="offline$UV_OFFLINE"; else how=online; fi; echo "$how" >> "$LAB/asked"; [ ! -e "$LAB/fail-$how" ] || exit 1
+    echo "$1 $2 CYPRESS_INSTALL_BINARY=${CYPRESS_INSTALL_BINARY-}" >> "$LAB/setups"; echo "packages of $(git -C apps/frappe rev-parse HEAD)" > env/packages; [ ! -e "$LAB/fail-setup" ];  exit $?;;
 esac
 exit 0
 ''',
     "mysql": r'''#!/bin/bash
 # -N -e: how many tables (5 when the lab's database holds anything, 0 when not); -e: DROP and CREATE; otherwise an import from stdin
 if [ "$1" = -N ]; then { [ -e "$LAB/fail-server" ] && exit 1; }; if [ -s "$("$LAB/db-of" "$(sed -n "s/.*table_schema='\([^']*\)'.*/\1/p" <<<"$3")")" ]; then echo 5; else echo 0; fi; exit 0; fi
+[[ "$1 $2" == "-e SET GLOBAL"* ]] && exit 0
 echo "mysql $*" >> "$LAB/calls"
+db=$1; [[ "$db" == --* ]] && db=$2
 . "$LAB/end-caller"
 if [ "$1" = -e ]; then { [ -e "$LAB/fail-drop" ] && exit 1; }; : > "$("$LAB/db-of" "$(sed 's/.*CREATE DATABASE `\([^`]*\)`.*/\1/' <<<"$2")")"; end_caller drop; exit 0; fi
-db=$("$LAB/db-of" "$1")
+db=$("$LAB/db-of" "$db")
 if [ -e "$LAB/fail-import" ]; then head -c 20 > "$db"; exit 1; fi      # an import that dies leaves a piece
 grep -v '^-- Dump completed' > "$db"; end_caller import; exit 0
 ''',
     "mysqldump": r'''#!/bin/bash
+[[ "$*" == *--no-data* ]] && { [ ! -e "$LAB/fail-dumpable" ] || echo "a view of it is broken" >&2; [ ! -e "$LAB/fail-dumpable" ]; exit $?; }     # asked before the stop
 echo "mysqldump $*" >> "$LAB/calls"
 . "$LAB/end-caller"; end_caller dump
 cat "$("$LAB/db-of" "${*: -1}")"; [ -e "$LAB/fail-dump" ] && exit 0      # cut short without a word: its last line is missing
@@ -92,6 +97,7 @@ exec /usr/bin/tar "$@"
 url=${*: -1}; port=${url#http://127.0.0.1:}; page=/${port#*/}; port=${port%%/*}
 [ "$port" = 8000 ] && { [ -e "$LAB/fail-web" ] || [ "$(cat "$LAB/silent-at" 2>/dev/null)" = "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" ]; } && { printf 000; exit 0; }
 [ "$port" = 8000 ] || [ -s "$BENCH/logs/bench-upgrade-try.pid" ] || { /usr/bin/sleep 0.2; printf 000; exit 0; }      # it takes a moment to start
+code=$(sed -n "s#^$page ##p" "$LAB/first-$port" 2>/dev/null); [ -z "$code" ] || { : > "$LAB/first-$port"; printf '%s' "$code"; exit 0; }     # the first time only
 code=$(sed -n "s#^$page ##p" "$LAB/answers-$port" 2>/dev/null); printf '%s' "${code:-200}"
 ''',
     "date": r'''#!/bin/bash
@@ -177,6 +183,11 @@ while [[ "$1" == --* ]]; do shift; done
 setsid "$@" </dev/null >/dev/null 2>&1 &
 '''
 STUBS["pipx"] = '#!/bin/bash\necho "pipx $*" >> "$LAB/calls"; exit 1\n'     # it changes more than it is asked to: the scripts leave it alone
+# With a file $LAB/free-mb, each question on the room there is takes its next line.
+STUBS["df"] = r'''#!/bin/bash
+[ "$1" = -Pm ] && [ -s "$LAB/free-mb" ] || exec /usr/bin/df "$@"
+n=$(head -n 1 "$LAB/free-mb"); sed -i 1d "$LAB/free-mb"; printf 'Filesystem 1M-blocks Used Available Use%% Mounted\nlab 1 1 %s 1%% /\n' "$n"
+'''
 STUBS["yarn"] = '#!/bin/bash\necho "yarn $* in $(cat version)" >> "$LAB/calls"\n'
 NOOPS = ("sleep", "sync", "chown", "pkill", "mkswap", "swapon", "swapoff")
 # the file that stands for a database: the shop's is $LAB/db, another site's has its name
@@ -1530,7 +1541,7 @@ def back(lab, out: str, before: dict, why: str) -> bool:
     """The release of before runs again, whole, nothing is left open, and the services were started last."""
     assert verdict(out).startswith(f"UPGRADE-BACK: {why}"), out
     assert the_release_of_before(lab) == before
-    assert not lab.open.exists() and not list(lab.root.glob("bench.before*")), list(lab.root.iterdir())
+    assert not lab.open.exists() and not list(lab.root.glob("bench.before*")) and not (lab.bench / ".yarnrc").exists(), list(lab.root.iterdir())
     assert re.match("systemctl start .*web.*workers", lab.calls().splitlines()[-1]) and lab.record()["DONE"] == "rolled-back"
     return True
 
@@ -1595,6 +1606,7 @@ def test_a_run_that_is_killed_outright_goes_back_without_a_restart_of_the_machin
         assert time.time() < until, (lab.root / "log").read_text()
         time.sleep(0.2)
     assert back(lab, (lab.root / "log").read_text(), before, "the upgrade was cut off")
+    subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
     lab.later(1)
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"                        # and the guard of an upgrade that ends well does nothing
     subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
@@ -1647,7 +1659,65 @@ def test_the_new_release_opens_only_when_the_pages_answer_as_before(lab, was, no
 def test_a_new_release_whose_web_never_answers_once_open_goes_back(lab):
     before = the_release_of_before(lab)
     (lab.root / "silent-at").write_text(lab.B + "\n")
-    assert back(lab, lab.upgrade(lab.B), before, "web did not answer ping")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "web did not answer ping")
+    calls = lab.calls()
+    opened = calls.index("systemctl start frappe-bench-redis.target frappe-bench-web.target\n")
+    assert "worker" not in calls[opened:calls.index("systemctl stop", opened)]          # no job was done that going back could not undo
+    assert "schema of" in lab.dump(next(lab.hold.glob("*/sites/site.local/entered-since.sql.gz")))       # and what a shop may have entered is held for a person
+
+
+def test_a_page_that_is_slow_the_first_time_is_asked_again(lab):
+    (lab.root / "first-8099").write_text("/login 000\n")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and (lab.root / "first-8099").read_text() == ""
+
+
+def test_a_newer_script_copied_over_the_one_that_runs_does_not_change_its_run(lab):
+    script = lab.root / "bench-upgrade.sh"
+    shutil.copy(SCRIPTS / "bench-upgrade.sh", script)
+    (lab.root / "newer-script").write_text("echo WRONG\n" * 9000)
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\n")
+    p = subprocess.run(["bash", str(script)], env={**lab.env, "MANIFEST": str(lab.root / "manifest")}, capture_output=True, text=True, timeout=180)
+    out = (lab.root / "log").read_text()
+    assert script.read_text().startswith("echo WRONG") and verdict(out) == "UPGRADE-OK" and "WRONG" not in out + p.stdout
+    assert next(lab.hold.glob("*/bench-upgrade.sh")).read_text().strip() == (SCRIPTS / "bench-upgrade.sh").read_text().strip()     # the way back is the one that began
+
+
+def test_a_full_disk_is_seen_again_before_the_copy_and_cleared_first_on_the_way_back(lab):
+    (lab.root / "free-mb").write_text("99999\n1\n")
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: there is no room any more") and "systemctl stop" not in lab.calls(), out
+    assert not list(lab.root.glob("bench.before*")) and not lab.open.exists()
+    lab.later(1)
+    before = the_release_of_before(lab)
+    (lab.root / "free-mb").write_text("99999\n99999\n100\n")
+    lab.fail("migrate")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and out.index("little room on the disk") < out.index("has its data of before")
+
+
+def test_a_site_that_could_not_be_put_back_or_tried_is_refused_before_the_stop(lab):
+    before = lab.snapshot()
+    def refuses(says):
+        return all(refused(lab, lab.upgrade(lab.B, **how), before, says) for how in ({"PREFLIGHT_ONLY": "1"}, {})) and "systemctl stop" not in lab.calls()
+    lab.fail("dumpable")
+    assert refuses("the database of site.local cannot be dumped (a view of it is broken)")
+    lab.mend("dumpable")
+    (lab.root / "answers-8000").write_text("/api/method/ping 503\n")
+    assert refuses("the site does not answer now (ping 503)")
+    (lab.root / "answers-8000").unlink()
+    (lab.bench / "sites" / "half.local").mkdir()
+    (lab.bench / "sites" / "half.local" / "site_config.json").write_text("{}")
+    assert refuses("half.local names no database")
+
+
+def test_uv_and_bench_that_cannot_come_back_do_not_keep_the_shop_closed(lab, tools):
+    before = the_release_of_before(lab)
+    lab.fail("migrate")
+    lab.fail("unpack")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and verdict(out).endswith("The newer uv and bench stay, as the copy held could not be put back")
+    assert tools.now()["bench"] == named()["bench"]
 
 
 @pytest.mark.parametrize("broken", ["the dump", "the kept code", "the commit"])
@@ -1698,6 +1768,17 @@ def test_packages_that_cannot_be_fetched_stop_the_upgrade_with_the_till_up(lab):
     assert "systemctl stop" not in lab.calls() and lab.head() == lab.A and not lab.kept.exists() and not list((lab.root / "stage").iterdir())
 
 
+def test_the_packages_come_from_what_was_fetched_and_from_the_network_only_when_something_lacks(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and (lab.root / "asked").read_text().split() == ["offline1"]
+    lab.fail("offline1")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and (lab.root / "asked").read_text().split() == ["offline1", "offline1", "online"]
+    assert not (lab.bench / ".yarnrc").exists()
+    (lab.bench / ".yarnrc").write_text("registry x\n")                       # a bench with settings of its own keeps them
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and (lab.bench / ".yarnrc").read_text() == "registry x\n"
+
+
 def test_only_the_lock_files_that_change_are_followed_before_the_stop(lab):
     (lab.upstream / "ui").mkdir()
     for lock in ("yarn.lock", "ui/yarn.lock"):
@@ -1725,6 +1806,8 @@ def test_the_role_and_the_script_name_the_same_file_and_unit():
     units = [t["ansible.builtin.template"] for t in tasks.values() if "ansible.builtin.template" in t]
     assert [u["dest"] for u in units] == [f"/etc/systemd/system/{unit}"]
     text = (role / "templates" / units[0]["src"]).read_text()
+    assert f"ExecStopPost=/bin/bash -c '[ -e {path} ] || systemctl --no-block start " in text and "\nStartLimitIntervalSec=0\n" in text
+    assert f'if -e "{path}"' in next(t for n, t in tasks.items() if n.startswith("Keep Ubuntu's own"))["ansible.builtin.copy"]["content"]
     assert f"ConditionPathExists={path}\n" in text and f". {path} && exec" in text and "RETURN=1" in text
     gate = next(t for n, t in tasks.items() if n.startswith("Keep those services stopped"))
     assert f"ConditionPathExists=!{path}\n" in gate["ansible.builtin.copy"]["content"]

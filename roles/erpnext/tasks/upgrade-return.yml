@@ -53,7 +53,9 @@
   ansible.builtin.copy:
     content: |
       # needrestart stops and starts what uses a replaced library; a bench upgrade would begin again on a site already half moved
-      $nrconf{override_rc}{qr(^bench-(upgrade|rollback))} = 0;
+      $nrconf{override_rc}{qr(^(bench-(upgrade|rollback)|fleet-agent-upgrade))} = 0;
+      # and while one is open, the database and Redis that it works on
+      $nrconf{override_rc}{qr(^(mariadb|frappe-bench-redis))} = 0 if -e "/root/bench-upgrade.open";
     dest: /etc/needrestart/conf.d/bench-upgrade.conf
     mode: "0644"
   tags: [upgrade-return]

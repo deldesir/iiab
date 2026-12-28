@@ -39,6 +39,7 @@
 # this returns one. It refuses there with a restore.
 # The run ends with ROLLBACK-OK or ROLLBACK-FAILED: <reason> as its verdict line.
 set -uo pipefail
+{     # to the last line: bash reads all of it before it runs any, and a newer copy of this file cannot change a run that is under way
 B=${BENCH:-/home/frappe/frappe-bench}; U=${BENCH_USER:-frappe}
 SITE=${SITE:-site.local}
 LAST_ENV=${LAST_ENV:-/root/bench-upgrade.last.env}
@@ -249,6 +250,7 @@ fi
 # One run at a time on a bench: an upgrade and a rollback together leave one's code over the other's database.
 exec 9>"$LOCK" || refuse "the lock $LOCK cannot be opened"
 flock -n 9 || refuse "another upgrade or rollback is running on this bench"
+[ ! -e "$OPEN" ] || refuse "an upgrade was opened here since this plan was read ($OPEN)"
 
 # An upgrade cut short while it changed uv and bench can leave a bench that does not run, and the
 # safety backup below needs one: then the ones it held go back first, while the site runs on.
@@ -381,3 +383,5 @@ done
 [ "${code:-}" = 200 ] || fail "web did not answer ping within 400s (the code and the backup are back; this is the web service to look at, not a rollback to run again)"
 trap '' TERM INT HUP
 echo "ROLLBACK-OK${RELEASE:+ release $RELEASE}${UNDONE:+ (the upgrade to release $UNDONE is undone)}${stays:+. $stays}"
+exit 0
+}
