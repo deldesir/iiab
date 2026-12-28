@@ -34,6 +34,7 @@
 
 - name: Read the new units before one of them is enabled
   ansible.builtin.meta: flush_handlers
+  tags: [upgrade-return]
 
 - name: Enable the unit, for the boot after a power cut
   ansible.builtin.systemd:

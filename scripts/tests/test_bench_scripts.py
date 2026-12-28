@@ -171,7 +171,7 @@ END_CALLER = r'''end_caller() {
 '''
 # It says what it was asked to run; with a file $LAB/guard it runs it too, beside the script, as systemd does.
 STUBS["systemd-run"] = r'''#!/bin/bash
-echo "systemd-run $*" >> "$LAB/calls"
+echo "systemd-run $1 $2 $3" >> "$LAB/calls"
 [ -e "$LAB/guard" ] || exit 0
 while [[ "$1" == --* ]]; do shift; done
 setsid "$@" </dev/null >/dev/null 2>&1 &
@@ -1729,4 +1729,4 @@ def test_the_role_and_the_script_name_the_same_file_and_unit():
     gate = next(t for n, t in tasks.items() if n.startswith("Keep those services stopped"))
     assert f"ConditionPathExists=!{path}\n" in gate["ansible.builtin.copy"]["content"]
     assert f"OPEN=${{OPEN:-{path}}}" in (SCRIPTS / "bench-rollback.sh").read_text()
-    assert all(t.get("tags") == ["upgrade-return"] for t in tasks.values() if "ansible.builtin.meta" not in t)
+    assert all(t.get("tags") == ["upgrade-return"] for t in tasks.values())
