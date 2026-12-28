@@ -421,10 +421,34 @@ list, remove its entry from `root_keys` in the inventory.
 The way back, until the old key is off a box: put the old pair back in root's folder. The mark
 `hub: true` and the `root_keys_leaving` list may stay, since both keys are known.
 
+### The backup job's key
+
+The backup job on the observer (`fleet-backup-mail`) can sign in with a key that hands over the
+night's backup and does nothing else. On a box, that key's line names the one command it may run,
+`fleet-backup-give`, which refuses everything but one word.
+
+1. On the observer: `ssh-keygen -t ed25519 -N '' -C 'backup job' -f /etc/iiab/fleet-backup.key`, and its `.pub` brought to the hub.
+   On each shop, `ls -ld` on `public/files` and `private/files` of the site: the program refuses a folder that is itself a link.
+2. The program on each box: `fleet lease deploy ID --by-role` (`./runrole fleet_agent` on the box). On the hub, `fleet self-update`.
+3. For each shop and for the hub: `fleet keys trust "backup job" fleet-backup.key.pub --box ID --backup`, then `fleet keys apply ID`.
+4. One try from the observer, with a configuration of its own that names the key, one box and another folder:
+   `FLEET_BACKUP_CONF=/root/try.conf DRY_RUN=1 fleet-backup-mail`.
+5. `SSH_KEY=/etc/iiab/fleet-backup.key` in `/etc/iiab/fleet-backup.conf`.
+
+The way back is that one setting: empty, the job signs in with root's own key and runs its commands
+on the box, as before. That works for as long as root's own key on the observer opens the boxes.
+
+A machine that turns the job away fails the run, and so does a shop that doesn't answer. A hub or a box
+without a bench that doesn't answer is only "not refreshed". A backup still being written is left for the
+next night, and the one before it goes out, marked STALE when it is old. A dump that is cut short fails
+the run. When a database of the box doesn't answer, the rest is mailed and the run fails with its name.
+With the key, one box has two hours to hand over its backup (`TAKE_LIMIT`), and what it sends is unpacked
+beside the kept copies, so that disk needs room for one more copy of the uploaded files.
+
 ### Taking the old key off a box
 
 Whatever else signs in with the old key stops working on that box, so it gets a key of its own first.
-On the observer that is the backup job (`fleet-backup-mail`), the nightly off-box copy
+On the observer that is the backup job (`fleet-backup-mail`, above), the nightly off-box copy
 (`second-brain-backup`, which only warns when its copy fails), and anybody's work by hand.
 
 One box at a time, with a sign-in open on that box from the owner's laptop until the end.
@@ -438,8 +462,8 @@ One box at a time, with a sign-in open on that box from the owner's laptop until
    that key unknown there. Once it is off every box, it is off the list too.
 
 The way back is on the box, from the sign-in that is still open: `cp -p COPY /root/.ssh/authorized_keys`
-with the copy that step 2 named, and the same with `authorized_keys2` when it named one too. The copies named `authorized_keys.before-DATE` are older, and
-the first of them doesn't have the hub's new key.
+with the copy that step 2 named, and the same with `authorized_keys2` when it named one too. The copies
+named `authorized_keys.before-DATE` are older, and the first of them doesn't have the hub's new key.
 
 ## Adding a box
 
@@ -465,7 +489,8 @@ the lists is CRIT at the first check.
    console's "Fleet · update tool"), so the box lists in the console's forms show the new box.
 2. Add its host to `BOXES` in `/etc/iiab/fleet-backup.conf` on the box that runs
    `fleet-backup-mail`, so its backup is pulled and mailed (a hub goes in as `hub=<address>`:
-   its nightly control-plane export is mailed instead of a site backup).
+   its nightly control-plane export is mailed instead of a site backup). Once the job signs in with a key
+   of its own, that key goes on the box too: The backup job's key, above.
 3. `fleet check <id>`; in the fleet site, link the Managed Box to its Customer and start
    its Subscription; add its VPS and domain as Fleet Subscription rows.
 4. Inside its window: `fleet hostname <id>`.

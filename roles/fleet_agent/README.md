@@ -5,6 +5,10 @@ day and applies it; it can also report to the hub, take its nightly upgrade, and
 Frappe bench, copy its data every night. This role puts all of that in place from the box's own
 checkout, so a box rebuilt from its `local_vars.yml` and the roles comes back with its fleet pieces.
 
+It also brings `fleet-backup-give`, the one command the backup job's key may run on the box: it hands over
+the night's backup and refuses everything else. Nothing uses it until that key is on the box
+(`fleet keys trust NAME FILE.pub --box ID --backup`, "The backup job's key" in `scripts/FLEET.md`).
+
 ## Switches
 
 `fleet_agent_install` and `fleet_agent_enabled` are off in `vars/default_vars.yml`, so a machine outside
