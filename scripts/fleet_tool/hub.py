@@ -5,6 +5,7 @@ look for the same file), and the restored sites run no scheduled job and send no
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import os
 import sys
@@ -255,6 +256,19 @@ def refuse_to_act(a) -> None:
 
 
 def act(a) -> int:
+    """Under the lock an import holds while it runs (import-control-plane.sh): neither starts while the other is at work."""
+    lock = os.open(QUIET.parent, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("fleet: an import is at work on this machine. Run this again when it has ended.")
+        return start_to_act(a)
+    finally:
+        os.close(lock)
+
+
+def start_to_act(a) -> int:
     refuse_to_act(a)
     wake = own_sites_paused() if a.own_sites else []
     for site in [hub_sites()[0], *wake]:

@@ -1014,7 +1014,7 @@ same stamp in their names:
   leases, the checks, the fleet site and the task console;
 - `control-plane-rest-STAMP.tar.gpg` is what a hub needs to act, and what else stands on that machine: the lease
   signing key, the day-code secrets, the backup passphrases, the assistants' keys for the shops, the other sites of
-  the bench, the asset register, the monitor.
+  the bench, the asset register, the monitor, this machine's own settings.
 
 `import-control-plane.sh` restores the records on another machine, to have a second hub at hand or to move the hub. It
 needs the rest only for `--own-sites` and `--lease-secrets`, and finds it by its name in the same folder. An export in
@@ -1028,8 +1028,9 @@ On the other machine, with this repository's checkout:
 3. `bash scripts/fleet-install/import-control-plane.sh RECORDS.tar.gpg`. It says what came back and what did not.
 
 The records still hold the passwords of the hub's own consoles, the settings of every box and the fleet site's
-database, so the disk of a machine that has them should be encrypted. A machine that stands by gets them without the
-passphrase (below).
+database, so the disk of a machine that has them should be encrypted. Whoever reads those passwords and reaches the
+first hub's task console can start its tasks. That console answers the addresses in `tailscale_web_admit` alone, so the
+second machine's address stays out of that list. A machine that stands by gets the records without the passphrase (below).
 
 The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
@@ -1043,8 +1044,8 @@ What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
   `manifest list|show`, `edition list|show`, `vars show`) and refuses every other command;
 - the nightly units and the task console look for the file and do not start, after a restart too;
 - the restored sites run no scheduled job and send no mail (Frappe's `pause_scheduler` and `mute_emails`);
-- after an import, the lease signing key, the day-code secrets, the backup passphrases of single boxes and the
-  assistants' keys are not on the machine. They stay in the rest of the export.
+- an import brings no lease signing key, no day-code secrets, no backup passphrases and no assistants' keys. They stay in
+  the rest of the export. A machine that had them before keeps them.
 
 `fleet hub` says whether a machine acts or is quiet, since when, and from which export. It reads the units, the
 sites and the running fleet commands, and names whatever still acts.
@@ -1053,7 +1054,12 @@ sites and the running fleet commands, and names whatever still acts.
 
 A second hub can bring itself up to date. Every hour it asks the hub that acts for the stamp of its newest records, and
 fetches and restores them when they are new (`take-records.sh`, `fleet-records.timer`). A machine that was off catches up
-when it is back. On the second one:
+when it is back.
+
+The other machines come first: `fleet-backup-mail` on the observer (`./runrole ai-gateway`), since an older one takes no
+export in two files, then the hub that acts (`fleet self-update`, and `systemctl start fleet-export.service` for a first
+export in two files). The second hub needs `./runrole erpnext` and `./runrole fleet_hub`, and neither the passphrase nor
+an import by hand. On it:
 
 1. `fleet_hub_standby_for: ADDRESS` in `/etc/iiab/local_vars.yml`, with the address of the hub that acts, then `./runrole
    fleet_hub`. The role makes a key, `/etc/iiab/fleet-records.key`, and writes the line to list for it in
@@ -1071,8 +1077,14 @@ It takes no other request.
 the hours before. The hub that acts notes what the second one has, and its digest speaks of it when that is older than two
 days or was restored with warnings. The timer does nothing on a machine that acts.
 
-To let it act, the rest of the export is brought there by hand, with the passphrase and the records of the same stamp. They
-are on the first hub, and in the backup mail when that hub is lost.
+Nothing older than what is there is restored, and nothing at all on a machine that acted and was put quiet by hand, since
+its records may be the newer ones. Once the hub that acts has everything the other one knew, `take-records.sh --now` there
+makes it follow again. What it held to act is then taken off it, which the script names each time until it is gone:
+`rm -r /etc/iiab/fleet-lease.key /etc/iiab/fleet-lease-codes /etc/iiab/fleet-backup.passphrase* /var/lib/fleet/assistant`.
+
+To let it act, `systemctl disable --now fleet-records.timer` on it, so no newer records arrive meanwhile. The rest of the
+export is brought there by hand, with the passphrase and the records of the same stamp. They are on the first hub, and in
+the backup mail when that hub is lost.
 
 ### To let the restored hub act
 

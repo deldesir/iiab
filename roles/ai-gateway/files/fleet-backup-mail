@@ -177,7 +177,7 @@ finished() { grep -E '^[0-9]{8}_[0-9]{6}-[A-Za-z0-9_.-]+-database[a-z-]*\.sql\.g
 send_mail() {  # send_mail <to> <subject> <body> [file]
   [ "$DRY_RUN" = 1 ] && { echo "  DRY_RUN: would send to $1: '$2' ${4:+(+ $(basename "$4"))}"; return 0; }
   local args=(-s -m 300 -o "$WORK/resp" -w '%{http_code}' -H "Authorization: $SEND_AUTH"
-              -F "to=$1" -F "subject=$2" -F "text=$3")
+              --form-string "to=$1" --form-string "subject=$2" --form-string "text=$3")     # as they are: -F ends a text at its first ";"
   [ -n "${4:-}" ] && args+=(-F "files=@$4;type=application/octet-stream")
   local code; code=$(curl "${args[@]}" "$BRIDGE_URL")
   [ "$code" = 200 ] || { echo "  email-bridge HTTP $code: $(head -c 200 "$WORK/resp")" >&2; return 1; }
@@ -202,7 +202,8 @@ This backup is split: save all ${#parts[@]} parts, then  cat $(basename "$bundle
 }
 
 # newest_export: reads the names of a folder and prints those of the newest whole export: the records and the rest, or the
-# one file an older hub writes. It ends with 1 when a newer one stands there by half. As in fleet-backup-give.
+# one file an older hub writes. It ends with 1 when a newer one stands there by half, and passes over a
+# stamp still to come. As in fleet-backup-give.
 newest_export() {
   local names stamp newest=""
   names=$(grep -xE 'control-plane-(export|records|rest)-[0-9]{8}-[0-9]{6}\.tar\.gpg')
@@ -212,7 +213,7 @@ newest_export() {
     elif [ "$(grep -cxF -e "control-plane-records-$stamp.tar.gpg" -e "control-plane-rest-$stamp.tar.gpg" <<< "$names")" = 2 ]; then printf 'control-plane-%s-'"$stamp"'.tar.gpg\n' records rest
     else continue; fi
     [ "$stamp" = "$newest" ]; return
-  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | sort -ru)
+  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | awk -v last="$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S)" '$0 <= last' | sort -ru)
   [ -z "$newest" ]
 }
 

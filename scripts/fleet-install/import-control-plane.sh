@@ -30,11 +30,12 @@ NGINX_SITES=$ROOT/etc/nginx/sites-enabled; CONSOLE_CONF=$ROOT/etc/semaphore/conf
 # What a hub needs to act: in the rest of an export, and in an older one-file export among everything else.
 TO_ACT=(./etc/iiab/fleet-lease.key ./etc/iiab/fleet-lease-codes ./etc/iiab/fleet-backup.passphrase ./etc/iiab/fleet-backup.passphrase.d ./var/lib/fleet/assistant)
 
-T=""; UNFINISHED=0
+T=""; UNFINISHED=0; SAID=0
 end() {     # whatever ends the run, nothing unpacked stays behind, and a run that did not end says so
   local rc=$?
   [ -z "$T" ] || rm -rf "$T"
   [ "$UNFINISHED" = 0 ] || { echo "IMPORT-STOPPED: this hub is quiet and not complete (above says where it stopped). Run the same command again"; exit 3; }
+  [ "$rc" != 1 ] || [ "$SAID" = 1 ] || { echo "IMPORT-STOPPED: it did not end (above says where). Run the same command again"; exit 3; }     # 1 says restored, with warnings
   exit "$rc"
 }
 trap end EXIT; trap 'exit 130' INT TERM
@@ -61,13 +62,14 @@ exec 8< "$ETC"; flock -n 8 || refuse "another import is at work on this machine"
 
 if [ "$MODE" = --lease-secrets ]; then
   [ -s "$ETC/fleet-lease.pub" ] || refuse "no $ETC/fleet-lease.pub here to check the key against: restore the hub first (the same command without --lease-secrets)"
-  T=$(mktemp -d "$ROOT/run/cp-import.XXXXXX")     # in memory: nothing is written in $ETC before the pair is checked
+  T=$(mktemp -d "$ROOT/run/cp-import.XXXXXX") || refuse "no room in $ROOT/run"     # in memory: nothing is written in $ETC before the pair is checked
   OTHERS=(); for x in site app semaphore nginx erp snipeit kuma reference var/lib/fleet/checks; do OTHERS+=(--exclude "./$x"); done
   open_bundle "$REST" | tar -C "$T" -xpf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
   F=$T/etc/iiab
   [ -s "$F/fleet-lease.key" ] || refuse "$(basename "$REST") holds no lease signing key"
   openssl pkey -in "$F/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the export's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
   cp -a "$F/fleet-lease.key" "$ETC/"; chmod 0600 "$ETC/fleet-lease.key"
+  [ ! -d "$F/fleet-vars" ] || { mkdir -p "$ETC/fleet-vars"; cp -a "$F/fleet-vars/." "$ETC/fleet-vars/"; }     # the other hub's own settings, as one of its boxes from now on
   for d in fleet-lease-codes fleet-backup.passphrase.d; do
     [ ! -d "$F/$d" ] || { cp -a "$F/$d" "$ETC/"; chmod -R go= "$ETC/$d"; }
   done
@@ -78,7 +80,7 @@ if [ "$MODE" = --lease-secrets ]; then
 fi
 
 [ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
-T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX")
+T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX") || refuse "no room in $ROOT/var/tmp"
 step "the export"
 LEAVE=(--exclude ./erp --exclude ./snipeit --exclude ./kuma); for x in "${TO_ACT[@]}"; do LEAVE+=(--exclude "$x"); done
 open_bundle "$BUNDLE" | tar -C "$T" -xf - "${LEAVE[@]}" || refuse "$NAME does not open, or is not whole"
@@ -263,5 +265,5 @@ echo "not in the export: the hub's own key, which every box must accept before t
 [ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until 'fleet hub act --own-sites', and 'fleet hub quiet --own-sites' pauses them on the other one"
 sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
 "$FLEET" hub || warn "this hub is not quiet yet (above)"
-[ "$WARN" = 0 ] || { echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is quiet and not complete"; exit 1; }
+[ "$WARN" = 0 ] || { echo "IMPORT-DONE-WITH-WARNINGS: see the IMPORT-WARN lines above; the hub is quiet and not complete"; SAID=1; exit 1; }
 echo "IMPORT-OK: this hub is quiet. See it with: fleet status, or http://$ADDR:8931"

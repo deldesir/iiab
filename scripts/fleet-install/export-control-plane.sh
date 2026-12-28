@@ -29,6 +29,13 @@ done
 for f in fleet-lease.key fleet-lease-codes fleet-backup.passphrase fleet-backup.passphrase.d; do
   [ ! -e /etc/iiab/$f ] || cp -a /etc/iiab/$f "$S/etc/iiab/"
 done
+# This machine's own settings go with the rest, under whichever of its records they were pulled too (fleet vars pull).
+if own=$(python3 -c "import sys, yaml; print(*[b['id'] for b in yaml.safe_load(open(sys.argv[1]))['boxes'] if b.get('local')])" /etc/iiab/fleet.yml 2>/dev/null); then
+  mkdir -p "$S/etc/iiab/fleet-vars"
+  for id in $own; do [ ! -e "$R/etc/iiab/fleet-vars/$id.local_vars.yml" ] || mv "$R/etc/iiab/fleet-vars/$id.local_vars.yml" "$S/etc/iiab/fleet-vars/"; done
+elif [ -d "$R/etc/iiab/fleet-vars" ]; then
+  echo "WARN: the inventory does not say which records are this machine's, so every box's settings go with the rest"; mv "$R/etc/iiab/fleet-vars" "$S/etc/iiab/"
+fi
 # Not what is about this machine: its open connections (ssh), and what a hub that stands by said of its own copy.
 rsync -a --exclude venv --exclude '*.log' --exclude agent-test --exclude /ssh --exclude /standby-has --exclude /assistant /var/lib/fleet/ "$R/var/lib/fleet/"
 [ ! -d /var/lib/fleet/assistant ] || cp -a /var/lib/fleet/assistant "$S/var/lib/fleet/"
@@ -117,6 +124,7 @@ for part in rest records; do
 done
 for part in rest records; do mv -f "$OUT/control-plane-$part-$STAMP.tar.gpg.part" "$OUT/control-plane-$part-$STAMP.tar.gpg"; done
 # An export goes whole: both its files, or the one file (control-plane-export-) an older version of this script wrote.
-find "$OUT" -maxdepth 1 -type f -printf '%f\n' | sed -nE 's/^control-plane-(export|records|rest)-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\2/p' | sort -ru | tail -n +$(( ${KEEP:-7} + 1 )) \
+# This one stays, whatever the clock said when the others were made.
+find "$OUT" -maxdepth 1 -type f -printf '%f\n' | sed -nE 's/^control-plane-(export|records|rest)-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\2/p' | sed "/^$STAMP\$/d" | sort -ru | tail -n +"${KEEP:-7}" \
   | while read -r old; do rm -f "$OUT/control-plane-"{export,records,rest}"-$old.tar.gpg"; done
 echo "EXPORT-OK $OUT/control-plane-records-$STAMP.tar.gpg ($(du -h "$OUT/control-plane-records-$STAMP.tar.gpg" | cut -f1)) and control-plane-rest-$STAMP.tar.gpg ($(du -h "$OUT/control-plane-rest-$STAMP.tar.gpg" | cut -f1))"

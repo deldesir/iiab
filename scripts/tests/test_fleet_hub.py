@@ -1,5 +1,6 @@
 """A hub restored from its export stays quiet: the fleet command's gate, the units, the role, and the import
 itself, run in a tree of its own with the machine's programs replaced by ones that write down what they are asked."""
+import fcntl
 import json
 import os
 import re
@@ -297,6 +298,15 @@ def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
     with (machine / "fleet-quiet").open("a") as fh:
         fh.write("unfinished=yes\n")
     assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
+
+
+def test_a_hub_does_not_act_while_an_import_is_at_work(machine, fake):
+    quiet(machine)
+    held = os.open(machine, os.O_RDONLY)                  # the folder of the quiet file, as the import holds it
+    fcntl.flock(held, fcntl.LOCK_EX)
+    assert "an import is at work" in refused(["--other-hub", "none"]) and not started(fake)
+    os.close(held)
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake)
 
 
 def own_site(machine, name, **conf):

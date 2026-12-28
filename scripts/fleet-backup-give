@@ -37,6 +37,7 @@ FLOW=${FLEET_GIVE_FLOW:-/opt/iiab/rapidpro}
 LOCK=${FLEET_GIVE_LOCK:-/run/lock/fleet-backup-give.lock}
 PASS=${FLEET_GIVE_PASS:-/etc/iiab/fleet-backup.passphrase}
 STATE=${FLEET_GIVE_STATE:-/var/lib/fleet}
+QUIET=${FLEET_GIVE_QUIET:-/etc/iiab/fleet-quiet}
 
 stop() { echo "fleet-backup-give: $*" >&2; exit 1; }
 
@@ -44,16 +45,16 @@ KIND=${1-}; ASKED=${SSH_ORIGINAL_COMMAND-}
 STAMP='[0-9]{8}-[0-9]{6}'                                     # an export's, in the names of its files
 if [ "$KIND" = records ]; then
   [[ $ASKED =~ ^(which-records|give-records\ $STAMP|have-records\ $STAMP\ (whole|with-warnings))$ ]] || { echo "fleet-backup-give: this key hands over the fleet's records and does nothing else" >&2; exit 64; }
+  [ ! -e "$QUIET" ] || stop "this hub is quiet (fleet hub), so its records are not the ones to follow"
   read -r word stamp how <<< "$ASKED"
+  [ -z "$stamp" ] || [ -f "$EXPORTS/control-plane-records-$stamp.tar.gpg" ] || stop "no records of $stamp here"
   case $word in
     which-records)
-      newest=$(ls "$EXPORTS" 2>/dev/null | sed -nE "s/^control-plane-records-($STAMP)\.tar\.gpg\$/\1/p" | sort | tail -1)
+      newest=$(ls "$EXPORTS" 2>/dev/null | sed -nE "s/^control-plane-records-($STAMP)\.tar\.gpg\$/\1/p" | awk -v last="$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S)" '$0 <= last' | sort | tail -1)
       [ -n "$newest" ] || stop "no records in $EXPORTS (fleet-export.timer)"
       echo "$newest" ;;
     give-records)
-      f=$EXPORTS/control-plane-records-$stamp.tar.gpg
-      [ -f "$f" ] || stop "no records of $stamp here any more"
-      gpg --batch --quiet --passphrase-file "$PASS" -d "$f" || stop "the records of $stamp do not open" ;;
+      gpg --batch --quiet --passphrase-file "$PASS" -d "$EXPORTS/control-plane-records-$stamp.tar.gpg" || stop "the records of $stamp do not open" ;;
     have-records)
       echo "$stamp $how $(date +%s)" > "$STATE/standby-has.new" && mv -f "$STATE/standby-has.new" "$STATE/standby-has" || stop "that could not be written down" ;;
   esac
@@ -82,7 +83,8 @@ finished() {
   done < <(ls -t "$1" 2>/dev/null | grep -E '^[0-9]{8}_[0-9]{6}-[A-Za-z0-9_.-]+-database[a-z-]*\.sql\.gz$' | grep -v -e '-partial-database')
 }
 # newest_export: reads the names of a folder and prints those of the newest whole export: the records and the rest, or the
-# one file an older hub writes. It ends with 1 when a newer one stands there by half.
+# one file an older hub writes. It ends with 1 when a newer one stands there by half. A stamp still to come (written
+# while this machine's clock was wrong) is passed over, or no later export would ever be the newest.
 newest_export() {
   local names stamp newest=""
   names=$(grep -xE 'control-plane-(export|records|rest)-[0-9]{8}-[0-9]{6}\.tar\.gpg')
@@ -92,7 +94,7 @@ newest_export() {
     elif [ "$(grep -cxF -e "control-plane-records-$stamp.tar.gpg" -e "control-plane-rest-$stamp.tar.gpg" <<< "$names")" = 2 ]; then printf 'control-plane-%s-'"$stamp"'.tar.gpg\n' records rest
     else continue; fi
     [ "$stamp" = "$newest" ]; return
-  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | sort -ru)
+  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | awk -v last="$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S)" '$0 <= last' | sort -ru)
   [ -z "$newest" ]
 }
 dump() {  # dump DATABASE FILE: beside its final name first, so a dump cut short never passes for one

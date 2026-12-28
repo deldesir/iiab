@@ -98,7 +98,10 @@ def standby_notes() -> list[str]:
         return []
     except (OSError, ValueError):
         return [f"the second hub: {STATE / STANDBY_HAS} cannot be read"]
-    if (hours := (dt.datetime.now().astimezone() - made).total_seconds() / 3600) > STANDBY_HOURS:
+    hours = (dt.datetime.now().astimezone() - made).total_seconds() / 3600
+    if hours < -24:
+        return [f"the second hub says it has records of {made:%a %d %b %Y}, a day still to come: look at both machines' clocks"]
+    if hours > STANDBY_HOURS:
         return [f"the second hub has the records of {made:%a %d %b}, {fmt_age(hours)} old: on it, journalctl -u fleet-records (when there is no second hub any more: rm {STATE / STANDBY_HAS})"]
     return [f"the second hub restored the records of {made:%a %d %b} with warnings: on it, journalctl -u fleet-records"] if how != "whole" else []
 
