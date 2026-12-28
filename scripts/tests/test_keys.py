@@ -386,7 +386,7 @@ def test_the_hubs_own_key_is_told_from_the_one_it_shares(scratch, boxes, ring, t
     by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in "))
     subprocess.run(["bash", "-c", by_hand.replace("/root/.ssh", str(boxes.file("box-002").parent))], check=True)      # taken off the shop, with the command it names
     assert boxes.lines("box-002") == [phone, laptop, new]
-    assert (boxes.file("box-002").parent / "authorized_keys.before-leaving").read_text().splitlines() == [shared, phone, laptop, new]
+    assert next(boxes.file("box-002").parent.glob("authorized_keys.before-leaving-*")).read_text().splitlines() == [shared, phone, laptop, new]
     assert found("box-002") == []
     assert cli.main(["keys", "apply", "shop"]) == 0 and boxes.lines("box-002") == [phone, laptop, new]       # and never put back by the tool
     assert cli.main(["keys", "left", "the hub's former key (id_rsa)", "shop"]) == 0
@@ -473,6 +473,10 @@ def test_the_command_that_takes_the_old_key_off_waits_until_the_hub_comes_in_wit
     assert cli.main(["keys", "status", "shop"]) == 0
 
 
+def command(capsys):
+    return next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in "))
+
+
 def test_the_command_that_takes_a_key_off_can_be_given_twice(scratch, boxes, ring, tmp_path, capsys):
     """The key is in both files that ssh reads, one of them a link, and the copy is of the file as it was, the second time too."""
     shared, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
@@ -484,13 +488,73 @@ def test_the_command_that_takes_a_key_off_can_be_given_twice(scratch, boxes, rin
     boxes.file("box-002").symlink_to(tmp_path / "elsewhere")
     (folder / "authorized_keys2").write_text(shared + "\n")
     assert cli.main(["keys", "left", OLD, "shop"]) == 1
-    by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in ")).replace("/root/.ssh", str(folder))
-    for _ in range(2):
-        subprocess.run(["bash", "-c", by_hand], check=True)
+    by_hand = command(capsys).replace("/root/.ssh", str(folder)).replace("$(id -u)", "0")
+    for word in ("taken off", "not in"):
+        said = subprocess.run(["bash", "-c", by_hand], check=True, capture_output=True, text=True).stdout.splitlines()
+        assert len(said) == 2 and all(ln.startswith(word) for ln in said), said
         assert boxes.lines("box-002") == [phone, new] and (folder / "authorized_keys2").read_text() == "" and boxes.file("box-002").is_symlink()
-        assert (folder / "authorized_keys.before-leaving").read_text().splitlines() == [phone, 'no-pty ' + shared, new, shared]
-        assert (folder / "authorized_keys2.before-leaving").read_text() == shared + "\n" and (tmp_path / "elsewhere").stat().st_mode & 0o777 == 0o600
+        kept, kept2 = sorted(folder.glob("*.before-leaving-*"))
+        assert kept.read_text().splitlines() == [phone, 'no-pty ' + shared, new, shared] and kept2.read_text() == shared + "\n"
+        assert (tmp_path / "elsewhere").stat().st_mode & 0o777 == 0o600
     assert cli.main(["keys", "left", OLD, "shop"]) == 0 and "it is gone" in capsys.readouterr().out
+
+
+def test_the_command_that_takes_a_key_off_does_nothing_on_another_machine(scratch, boxes, ring, tmp_path, capsys):
+    """Pasted in the wrong window: on a box that has not got the hub's new key, it would shut the hub out for good."""
+    shared, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-002", shared, phone, new)
+    boxes.hold("box-004", shared, phone)
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1
+    by_hand = command(capsys).replace("/root/.ssh", str(boxes.file("box-004").parent)).replace("$(id -u)", "0")
+    here = Path("/etc/machine-id").read_text().strip()
+    assert here in by_hand
+    for other in (by_hand.replace(f"'0 {here}'", "'0 " + "a" * 32 + "'"), by_hand.replace('"0 $(cat', '"1000 $(cat')):
+        assert other != by_hand
+        said = subprocess.run(["bash", "-c", other], check=True, capture_output=True, text=True).stdout
+        assert said.count("nothing done: this is ") == 2 and boxes.lines("box-004") == [shared, phone] and not list(boxes.file("box-004").parent.glob("*.before-*"))
+
+
+def test_the_old_key_stays_where_nobody_but_the_hub_could_sign_in(scratch, boxes, ring, tmp_path, capsys):
+    """The owner signs in with a copy of the shared key, and the list holds nothing else of theirs."""
+    shared, new, _ = changed(scratch, boxes, ring, tmp_path, capsys)
+    inv = config.load_inventory()
+    inv["root_keys"] = [e for e in inv["root_keys"] if e.get("hub")]
+    config.save_inventory(inv)
+    boxes.hold("box-002", shared, new)
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1
+    out = capsys.readouterr().out
+    assert "nobody could open the box without the hub" in out and "sed -i" not in out
+    boxes.hold("box-002", new)
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1 and "it is gone" not in capsys.readouterr().out
+
+
+def test_two_keys_on_one_line_are_said_before_a_command_deletes_both(scratch, boxes, ring, tmp_path, capsys):
+    shared, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-002", new, phone + shared)
+    assert cli.main(["keys", "status", "shop"]) == 1 and "two keys stand on one line" in capsys.readouterr().out
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1 and "sed -i" not in capsys.readouterr().out
+    boxes.hold("box-002", new, phone, "# " + phone + shared)
+    assert cli.main(["keys", "status", "shop"]) == 0
+
+
+def test_a_hub_that_takes_over_again_is_told_how_its_key_comes_back(scratch, boxes, ring, tmp_path, capsys):
+    changed(scratch, boxes, ring, tmp_path, capsys)
+    with pytest.raises(SystemExit, match="on its way out as .* the same command with --hub, then fleet keys apply --all"):
+        (tmp_path / "first.pub").write_text(ring["hub"][0] + "\n")
+        cli.main(["keys", "trust", "first hub", str(tmp_path / "first.pub")])
+    assert cli.main(["keys", "trust", "first hub", str(tmp_path / "first.pub"), "--hub"]) == 0
+    boxes.hold("box-002", ring["phone"][0])
+    cli.main(["keys", "apply", "shop"])
+    assert ring["hub"][0] in boxes.lines("box-002")
+
+
+def test_the_computer_that_runs_a_practice_box_is_named_when_keys_are_put(scratch, boxes, ring, tmp_path, capsys):
+    changed(scratch, boxes, ring, tmp_path, capsys)
+    inv = config.load_inventory()
+    next(b for b in inv["boxes"] if b["id"] == "box-002").update(vm={"name": "shop-vm", "host": "winhost"}, owner="self")
+    config.save_inventory(inv)
+    cli.main(["keys", "apply", "shop"])
+    assert "(winhost, the computer that runs it, is no box of this list: the hub's own key goes there by hand)" in capsys.readouterr().out
 
 
 def test_a_key_whose_first_line_is_limited_does_not_count_as_there(scratch, boxes, ring, tmp_path, capsys):

@@ -404,8 +404,9 @@ machine can't be told from it. To give the hub a key of its own:
    opening what they opened, the check stays quiet about them on those boxes, and no command puts
    them on a box any more.
 3. `fleet keys apply --all`, until every box has it. A practice box that is off is started for this:
-   a box left out shuts the hub out at step 4. Then a sign-in on each box with the new key alone:
-   `test -r /root/new-hub-key && ssh -F /dev/null -i /root/new-hub-key -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none root@HOST true`.
+   a box left out shuts the hub out at step 4. The computer that runs a practice box is on no list, so
+   it gets the new key by hand. Then a sign-in on each of them with the new key alone, which must answer "opens":
+   `test -r /root/new-hub-key && ssh -F /dev/null -i /root/new-hub-key -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none root@HOST echo opens`.
 4. The old pair is set aside in another folder, and the new pair takes the name `id_ed25519` in root's
    folder (`install -m 600` for the private half, which ssh ignores when others may read it).
 5. `fleet keys`. It signs in afresh on each box, while the other commands may use a connection that is
@@ -450,15 +451,15 @@ On the observer that is the backup job (`fleet-backup-mail`, above), the nightly
 One box at a time, with a sign-in open on that box from the owner's laptop until the end.
 
 1. `fleet keys left "the hub's former key (id_rsa)" ID` on the hub. It signs in afresh. When the hub came
-   in with its own key and every listed key is on the box, it prints the one command that takes the old
-   key off. Otherwise it says what is wrong, and the old key stays.
-2. That command, on the box. It keeps the file as it was in `authorized_keys.before-leaving`.
+   in with its own key and every listed key is on the box, the owner's among them, it prints the one
+   command that takes the old key off. Otherwise it says what is wrong, and the old key stays.
+2. That command, on the box. It works on that machine only, and answers "taken off" with the name of the
+   copy it kept.
 3. The same `fleet keys left` again, which then says that the key is gone. From then on the check calls
    that key unknown there. Once it is off every box, it is off the list too.
 
-The way back is on the box, from the sign-in that is still open:
-`cp -p /root/.ssh/authorized_keys.before-leaving /root/.ssh/authorized_keys`, the same with
-`authorized_keys2` when there is one. The copies named `authorized_keys.before-DATE` are older, and
+The way back is on the box, from the sign-in that is still open: `cp -p COPY /root/.ssh/authorized_keys`
+with the copy that step 2 named, and the same with `authorized_keys2` when it named one too. The copies named `authorized_keys.before-DATE` are older, and
 the first of them doesn't have the hub's new key.
 
 ## Adding a box
@@ -1080,7 +1081,8 @@ address of the hub that acts, which it asks before it acts again. The file does 
 version while it still acts.
 
 To make it the acting hub again, the same steps run the other way round, with a last export of the hub that acted
-meanwhile. Its bench is brought up to date first: a database does not go back to an older version of its apps. The
+meanwhile. Its key is on the list of keys on their way out by then, and a box added meanwhile doesn't have it. So the first of
+those steps is `fleet keys trust "the hub" KEY.pub --hub` with its key, then `fleet keys apply --all`, on the hub that acts. Its bench is brought up to date first: a database does not go back to an older version of its apps. The
 other sites of the bench do not come back by the import, which leaves the first hub's own copies as they are. When
 people worked in them on the other machine, a backup of each is restored here by hand before `--own-sites`.
 

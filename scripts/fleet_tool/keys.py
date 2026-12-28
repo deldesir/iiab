@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .config import is_frappe, label, log_action, require_targets, save_inventory, select_boxes
+from .vm import vm_host
 from .transport import run_afresh       # who gets in is asked at the door each time
 
 HUB_PUBKEYS = Path(os.environ.get("FLEET_HUB_PUBKEYS", "/root/.ssh"))
@@ -250,24 +251,28 @@ def held(box: dict, raw: dict, inv: dict) -> list[str] | None:
 
 class Seen(NamedTuple):
     """What a sign-in on a box found: (options, fingerprint, comment) of every line that lets root in, or None and why; the key
-    that let the hub in, when that is known; and a word on a file that sshd refuses to read."""
+    that let the hub in, when that is known; a word on what is wrong with the file itself; and the machine's own number."""
     rows: list[tuple[str, str, str]] | None
     why: str = ""
     by: str | None = None
     odd: str = ""
+    machine: str = ""
 
 
 def read_box(box: dict) -> Seen:
     """ssh reads both files, the second under an older name. A carriage return ends no line for it, and it takes no key from a
     file that others may write."""
-    _, out, by = run_afresh(box, f"for f in {BOX_KEYS} {BOX_KEYS}2; do cat $f 2>/dev/null | tr '\\r' ' '; echo; done; "
-                                 f"find -L /root/.ssh {BOX_KEYS} -maxdepth 0 \\( -perm /022 -o ! -user \"$(id -un)\" \\) -printf 'KEYS-OPEN %p\\n' 2>/dev/null; echo KEYS-READ", timeout=30)
+    _, out, by = run_afresh(box, f"for f in {BOX_KEYS} {BOX_KEYS}2; do cat $f 2>/dev/null | tr '\\r' ' '; echo; done; echo KEYS-ON $(cat /etc/machine-id); "
+                                 f"find -L /root/.ssh {BOX_KEYS} -maxdepth 0 \\( -perm /002 -o -perm /020 ! -group \"$(id -gn)\" -o ! -user \"$(id -un)\" \\) -printf 'KEYS-OPEN %p\\n' 2>/dev/null; echo KEYS-READ", timeout=30)
     if "KEYS-READ" not in out:
         last = (out.strip().splitlines() or ["nothing was said"])[-1][-120:]
         return Seen(None, f"{'refused the hub' if 'Permission denied' in out else 'did not answer'} ({last})")
     lines = out.split("\n")
-    odd = [ln.removeprefix("KEYS-OPEN ") for ln in lines if ln.startswith("KEYS-OPEN ")]
-    return Seen([found for found in (split_line(ln) for ln in lines) if found], "", by, f"others may write {' and '.join(odd)}, or own it: sshd takes no key from there" if odd else "")
+    said = {w: [ln.removeprefix(w).strip() for ln in lines if ln.startswith(w)] for w in ("KEYS-OPEN ", "KEYS-ON ")}
+    odd = f"others may write {' and '.join(said['KEYS-OPEN '])}, or own it: sshd takes no key from there" if said["KEYS-OPEN "] else ""
+    if any(len(re.findall(r"AAAA[A-Za-z0-9+/]{40,}", ln)) > 1 for ln in lines if not ln.lstrip().startswith("#")):
+        odd = odd or "two keys stand on one line there, and sshd reads the first alone: give each its own line, by hand"
+    return Seen([found for found in (split_line(ln) for ln in lines) if found], "", by, odd, (said["KEYS-ON "] or [""])[-1])
 
 
 def read_key_file(path: str) -> tuple[str, str, str]:
@@ -350,7 +355,7 @@ def trust(a, inv) -> int:
         if e["name"] == name and e["fp"] != fp and (where is None or box is None or where["id"] == box["id"]):
             sys.exit(f"fleet: the list already has a key named {name!r}: give this one another name")
     if fp in leaving(inv):
-        sys.exit(f"fleet: that key is on its way out as {leaving(inv)[fp]!r}")
+        sys.exit(f"fleet: that key is on its way out as {leaving(inv)[fp]!r}, so no box gets it. When it is the key of a hub that takes over again: the same command with --hub, then fleet keys apply --all")
     files = hub_files()
     if fp in files:
         sys.exit(f"fleet: that key is already on the list as {HUB_OWN!r}" if not hub_named(inv) else
@@ -426,6 +431,15 @@ def came_in_otherwise(inv: dict, box: dict, by: str | None) -> str:
         f": see that the new private half is in {HUB_PUBKEYS} with mode 600, that the old pair is not, and that no IdentityFile in {HUB_PUBKEYS}/config names another"
 
 
+def off_command(blob: str, fp: str, machine: str) -> str:
+    """What the owner gives on a box to take a key off. It looks at the machine first, since a command pasted in the wrong window
+    could take the last key of the hub off a box that has not got the new one. It may be given twice."""
+    copy = "before-leaving-" + re.sub(r"[^A-Za-z0-9]", "", fp.removeprefix("SHA256:"))[:8]      # one for each key: the second to go must not write over the first one's
+    return (f"for f in {BOX_KEYS} {BOX_KEYS}2; do if [ \"$(id -u) $(cat /etc/machine-id)\" != '0 {machine}' ]; then echo \"nothing done: this is $(id -un) on $(hostname), not the machine meant\"; "
+            f"elif ! grep -qF '{blob}' $f 2>/dev/null; then echo \"not in $f\"; "
+            f"else cp -pL $f $f.{copy} && sed -i --follow-symlinks '\\#{blob}#d' $f && echo \"taken off $f on $(hostname). The file as it was: $f.{copy}\"; fi; done")
+
+
 def left(a, inv) -> int:
     """A key on its way out is off these boxes: each is asked with a sign-in of its own, and from then on the key is
     unknown there. A box that lost another key with it is not let go, since nobody might be able to open it, and the command that takes
@@ -445,7 +459,7 @@ def left(a, inv) -> int:
     for b in select_boxes(inv, a.ids, a.all):
         if b["id"] not in row["boxes"]:
             continue
-        rows, why, by, odd = Seen(None, "is not reached from the hub") if b["mode"] == "push" else read_box(b)
+        rows, why, by, odd, machine = Seen(None, "is not reached from the hub") if b["mode"] == "push" else read_box(b)
         first = {}
         for options, have, _ in rows or []:         # a key that stands twice may do what its first line says
             first.setdefault(have, options)
@@ -453,12 +467,15 @@ def left(a, inv) -> int:
         if rows is None:
             print(f"{label(b)}: {why}, so it stays on the key's list")
         elif gone or odd:
-            print(f"{label(b)}: " + (odd or f"not everything listed is there as listed ({', '.join(gone)} missing)") + f", so it stays on the key's list. First: fleet keys apply {b['id']}")
+            print(f"{label(b)}: " + (f"{odd}. It stays on the key's list" if odd else f"not everything listed is there as listed ({', '.join(gone)} missing), so it stays on the key's list. First: fleet keys apply {b['id']}"))
         elif why := came_in_otherwise(inv, b, by):
             print(f"{label(b)}: {why}. It stays on the key's list")
+        elif not any(not e["hub"] and not e["only"] for e in entries(inv, b)):
+            print(f"{label(b)}: the list has no key but the hub's own, so nobody could open the box without the hub. List the owner's first: fleet keys trust NAME FILE.pub, then fleet keys apply {b['id']}")
+        elif fp in first and not re.fullmatch(r"[0-9a-f]{32}", machine):
+            print(f"{label(b)}: still holds it, and the machine did not say its number (/etc/machine-id), which the command that takes it off looks at")
         elif fp in first:
-            print(f"{label(b)}: still holds it. On the box, this takes it off and keeps the file as it was in authorized_keys.before-leaving:\n"
-                  f"  for f in {BOX_KEYS} {BOX_KEYS}2; do ! grep -qF '{blob}' $f 2>/dev/null || {{ cp -pL $f $f.before-leaving && sed -i --follow-symlinks '\\#{blob}#d' $f; }}; done")
+            print(f"{label(b)}: still holds it. On that machine, as root, this takes it off. It says so, and does nothing on any other:\n  {off_command(blob, fp, machine)}")
         else:
             here = {m["id"] for m in same_machine(inv, b)}
             row["boxes"] = [i for i in row["boxes"] if i not in here]
@@ -507,13 +524,15 @@ def cmd_keys(a, inv):
         want, goes = entries(inv, b), leaving(inv, b)
         listed = {e["fp"]: e for e in want}
         ok = {**hub_own(inv), **{fp: f"leaving: {n}" for fp, n in goes.items()}, **{e["fp"]: e["name"] for e in want}}
-        rows, why, by, odd = read_box(b)
+        rows, why, by, odd, _ = read_box(b)
         if rows is None:
             print(f"== {label(b)}: {why}")
             rc_all = 1
             continue
         have = {fp for _, fp, _ in rows}
         print(f"== {label(b)}")
+        if action == "apply" and vm_host(b) and hub_marked(inv):
+            print(f"   ({vm_host(b)}, the computer that runs it, is no box of this list: the hub's own key goes there by hand)")
         for options, fp, comment in rows:
             e = listed.get(fp)
             wrong = "" if e is None or e["only"] == options else ("  MAY RUN MORE than the one command listed" if e["only"] else "  MAY NOT RUN EVERYTHING, though the list says so")
