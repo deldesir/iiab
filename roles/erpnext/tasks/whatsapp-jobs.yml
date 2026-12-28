@@ -1,0 +1,30 @@
+---
+# WhatsApp's nightly template sync is off on a site with no active account, where it fails every night. After an
+# account is added, the next run puts it back on. On a box already installed, this step alone:
+#   fleet runrole ID erpnext --tags whatsapp-jobs
+
+- name: Deploy the script that sets WhatsApp's nightly job
+  ansible.builtin.template:
+    src: whatsapp_jobs.py.j2
+    dest: /home/{{ erpnext_user_name }}/frappe-bench/whatsapp_jobs.py
+    owner: "{{ erpnext_user_name }}"
+    group: "{{ erpnext_user_name }}"
+    mode: "0755"
+  tags: [whatsapp-jobs]
+
+- name: Switch WhatsApp's nightly template sync on or off, by the site's active accounts
+  become: true
+  become_user: "{{ erpnext_user_name }}"
+  ansible.builtin.command:
+    argv:
+      - /home/{{ erpnext_user_name }}/.local/bin/bench
+      - --site
+      - "{{ erpnext_site_name }}"
+      - execute
+      - "exec('import sys; sys.path.insert(0, \"/home/{{ erpnext_user_name }}/frappe-bench\"); import whatsapp_jobs; whatsapp_jobs.run()')"
+    chdir: /home/{{ erpnext_user_name }}/frappe-bench
+  environment:
+    PATH: "/home/{{ erpnext_user_name }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  register: erpnext_whatsapp_jobs
+  changed_when: "'sync set' in erpnext_whatsapp_jobs.stdout"
+  tags: [whatsapp-jobs]

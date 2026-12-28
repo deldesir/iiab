@@ -1,0 +1,20 @@
+import frappe
+
+# The app runs this every night, and it fails when the site has no active WhatsApp account.
+JOB = {"method": "whatsapp.whatsapp.doctype.wa_template.wa_template.sync_all"}
+
+
+def run():
+    """The nightly template sync is on exactly when the site has an active WhatsApp account."""
+    job = frappe.db.get_value("Scheduled Job Type", JOB, ["name", "stopped"], as_dict=True)
+    if not job:
+        print("No WhatsApp template sync on this site")
+        return
+    stopped = 0 if frappe.db.exists("WA Account", {"status": "Active", "disabled": 0}) else 1
+    state = "off, no active account" if stopped else "on"
+    if job.stopped == stopped:
+        print(f"WhatsApp template sync already {state}")
+        return
+    frappe.db.set_value("Scheduled Job Type", job.name, "stopped", stopped)
+    frappe.db.commit()
+    print(f"WhatsApp template sync set {state}")
