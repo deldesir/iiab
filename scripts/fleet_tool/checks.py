@@ -19,6 +19,7 @@ from .releases import heads_of, manifest_apps, read_manifest
 from .editions import digest_lines as edition_digest_lines, judge_edition
 from .site import kuma_heartbeats, latest_report, load_push_conf, push, site_get
 from .state import latest_check, latest_checks, write_check
+from .updates import judge_updates
 from .transport import box_http_code, http_code, local_addresses, rdap_fetch, run_local, run_on, scp_to, tailscale_status, tls_days_left
 
 
@@ -72,10 +73,12 @@ PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's c
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
               "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
               "iiab_release", "content_root", "content_mount", "content_free_gb", "iiab_edition", "edition_line", "edition_until", "edition_commit",
-              "edition_moving", "edition_hold", "iiab_commit", "python_version", "hardening")
+              "edition_moving", "edition_hold", "iiab_commit", "python_version", "hardening",
+              "reboot_for", "os_release", "php", "security_updates", "security_left", "security_list_h", "auto_update_h")
 PROBE_DEFAULTS = {"lease": "", "targets": "", "failed_list": "", "hotel_business_date": "", "reboot_required": "0", "kernel_running": "", "kernel_newest": "",
                   "iiab_release": "", "content_root": "", "content_mount": "", "content_free_gb": "", "iiab_edition": "", "edition_line": "",
-                  "edition_until": "", "edition_commit": "", "edition_moving": "", "edition_hold": "", "iiab_commit": "", "python_version": "", "hardening": ""}
+                  "edition_until": "", "edition_commit": "", "edition_moving": "", "edition_hold": "", "iiab_commit": "", "python_version": "", "hardening": "",
+                  "reboot_for": "", "os_release": "", "php": "", "security_updates": "", "security_left": "", "security_list_h": "", "auto_update_h": ""}
 
 
 def probe_command(bench: str, site: str, since: str, units: list[str], targets: list[str]) -> str:
@@ -334,7 +337,9 @@ def evaluate(box: dict, raw: dict, inv: dict, catalog: dict) -> dict:
         f("INFO", "rebooted", f"booted {int(up) // 3600} h ago")
     kr, kn = raw.get("kernel_running") or "", raw.get("kernel_newest") or ""
     if raw.get("reboot_required") == "1" or (kr and kn and kr != kn):
-        f("WARN", "reboot", f"reboot pending (running {kr or '?'}, installed {kn or '?'}); fleet reboot {box['id']} inside its window")
+        asks = (raw.get("reboot_for") or "").strip(",").replace(",", ", ")
+        f("WARN", "reboot", f"reboot pending ({f'for {asks}' if asks and kr == kn else f'running {kr or "?"}, installed {kn or "?"}'}); fleet reboot {box['id']} inside its window")
+    judge_updates(box, raw, f)
     oa = raw.get("offsite_copy_age_h")
     if oa is not None:
         if oa in ("none", "unreachable"):

@@ -12,6 +12,8 @@ accept id, alias or host; output shows "id alias".
   fleet check [ID...|--all] [--no-push]   OK / WARN / CRIT / STALE per box with levelled
                                           findings; feeds the per-box monitors; writes
                                           /var/lib/fleet/checks/<id>/ and the digest
+  fleet updates [ID...]                   each machine's PHP build, whether php-fpm started after it came,
+                                          the security updates that wait and whether a restart is needed
   fleet digest [--send]
   fleet manifest capture --id ID [--from BOX] [--notes ..] | list | show ID | set-current ID [--allow-drop]
   fleet edition cut ID --from BOX [--until DATE] [--run ROLE..] [--reinstall ROLE..] [--leave ROLE..] [--off UNIT..] | list | show ID
@@ -93,6 +95,7 @@ from .keys import cmd_authorize_key_replaced, cmd_keys
 from .lease import cmd_lease
 from .releases import cmd_manifest
 from .site import cmd_push
+from .updates import cmd_updates
 from .upgrade import cmd_backup_pull, cmd_console_update, cmd_reboot, cmd_rollback, cmd_runrole, cmd_self_update, cmd_upgrade
 
 
@@ -104,7 +107,7 @@ COMMANDS = {"list": cmd_list, "status": cmd_status, "tailnet": cmd_tailnet, "che
             "runrole": cmd_runrole, "self-update": cmd_self_update, "console": cmd_console_update, "vars": cmd_vars, "reboot": cmd_reboot, "backup-pull": cmd_backup_pull,
             "onboard": cmd_onboard, "rename": cmd_rename, "hostname": cmd_hostname, "authorize-key": cmd_authorize_key_replaced,
             "rollback": cmd_rollback, "dunning": cmd_dunning, "lease": cmd_lease, "assistant": cmd_assistant, "keys": cmd_keys, "apps": cmd_apps,
-            "edition": cmd_edition, "hub": cmd_hub}
+            "edition": cmd_edition, "hub": cmd_hub, "updates": cmd_updates}
 
 
 BY_ROLE_HELP = ("move the box onto the agent's IIAB role: its checkout brought to master first (a box on an edition "
@@ -127,6 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="every box (also sends the fleet-wide heartbeat)")
     p.add_argument("--no-push", action="store_true", help="do not mirror the results into the fleet site")
     p.add_argument("--strict", action="store_true", help="exit 1 when a box is CRIT or STALE")
+    p = sub.add_parser("updates", help="each machine's PHP build, whether php-fpm started after it, the security updates that wait, and whether a restart is needed")
+    p.add_argument("ids", nargs="*", help="box ids, aliases or hosts (none = every machine)")
     p = sub.add_parser("digest", help="print the last digest; --send delivers it")
     p.add_argument("--send", action="store_true", help="deliver it (the gateway here, else the fleet site, else the observer)")
     p = sub.add_parser("manifest", help="release manifests: capture, list, show, set-current")
