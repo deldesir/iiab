@@ -477,7 +477,7 @@ ai_gateway_job_units: >-
   {%- endfor -%}
   {{ out }}
 ai_gateway_units: >-
-  {{ ['ai-gateway.service.j2']
+  {{ ['ai-gateway.service.j2', 'fleet-backup-again.service.j2']
      + ai_gateway_job_units
      + (ai_gateway_maintenance_units | product(['.service.j2', '.timer.j2']) | map('join') | list) }}
 ai_gateway_timers: >-

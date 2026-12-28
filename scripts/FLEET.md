@@ -468,6 +468,22 @@ the run. When a database of the box doesn't answer, the rest is mailed and the r
 With the key, one box has two hours to hand over its backup (`TAKE_LIMIT`), and what it sends is unpacked
 beside the kept copies, so that disk needs room for one more copy of the uploaded files.
 
+### A backup run that a restart cut short
+
+The backup job on the observer starts again by itself after a restart or a power cut that ended it
+halfway, within about five minutes of the machine's start. It takes every machine again, so a copy that
+had gone out before the cut arrives twice. The afternoon run for the hub does the same. A run
+started by hand is left as it is.
+
+A systemd timer counts a day as done when its job starts. `fleet-backup-again` runs the job and notes in
+`/var/lib/fleet-backup-mail` when it came to its end. At boot, before the timers, it sets back the stamp of a
+run that never did, and the timer then starts the job as for a day it missed. A run that fails has come to
+its end. One that was stopped by hand, by its time limit or for lack of memory has not: it runs again after
+the next restart, unless another run has ended by then.
+
+After three runs cut short in a row the next one is refused, with the mail of a failed unit, in case the job is
+what brings the machine down. It runs again the next day.
+
 ### Taking the old key off a box
 
 Whatever else signs in with the old key stops working on that box, so it gets a key of its own first.
