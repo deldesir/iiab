@@ -405,29 +405,37 @@ machine can't be told from it. To give the hub a key of its own:
    them on a box any more.
 3. `fleet keys apply --all`, until every box has it. A practice box that is off is started for this:
    a box left out shuts the hub out at step 4. Then a sign-in on each box with the new key alone:
-   `ssh -F /dev/null -i /root/new-hub-key -o IdentitiesOnly=yes -o ControlPath=none root@HOST true`.
+   `test -r /root/new-hub-key && ssh -F /dev/null -i /root/new-hub-key -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none root@HOST true`.
 4. The old pair is set aside in another folder, and the new pair takes the name `id_ed25519` in root's
    folder (`install -m 600` for the private half, which ssh ignores when others may read it).
 5. `fleet keys`. It signs in afresh on each box, while the other commands may use a connection that is
-   still open from a minute ago.
+   still open from a minute ago, and it says so when the hub came in with a key that isn't its own.
+
+A wrong file given at step 2 is put right by the same command with the right one. To take a key off the
+list, remove its entry from `root_keys` in the inventory.
 
 The way back, until the old key is off a box: put the old pair back in root's folder. The mark
 `hub: true` and the `root_keys_leaving` list may stay, since both keys are known.
 
 ### Taking the old key off a box
 
+Whatever else signs in with the old key stops working on that box, so it gets a key of its own first.
+On the observer that is the backup job (`fleet-backup-mail`), the nightly off-box copy
+(`second-brain-backup`, which only warns when its copy fails), and anybody's work by hand.
+
 One box at a time, with a sign-in open on that box from the owner's laptop until the end.
 
-1. `fleet keys left "the hub's former key (id_rsa)" ID` on the hub. While the box still holds the key,
-   it prints the one command that takes that line off.
+1. `fleet keys left "the hub's former key (id_rsa)" ID` on the hub. It signs in afresh. When the hub came
+   in with its own key and every listed key is on the box, it prints the one command that takes the old
+   key off. Otherwise it says what is wrong, and the old key stays.
 2. That command, on the box. It keeps the file as it was in `authorized_keys.before-leaving`.
-3. The same `fleet keys left` again. It signs in afresh, sees that every listed key is still there, and
-   only then says that the key is gone. From then on the check calls that key unknown there. Once it
-   is off every box, it is off the list too.
+3. The same `fleet keys left` again, which then says that the key is gone. From then on the check calls
+   that key unknown there. Once it is off every box, it is off the list too.
 
 The way back is on the box, from the sign-in that is still open:
-`cp -p /root/.ssh/authorized_keys.before-leaving /root/.ssh/authorized_keys`. The copies named
-`authorized_keys.before-DATE` are older, and the first of them doesn't have the hub's new key.
+`cp -p /root/.ssh/authorized_keys.before-leaving /root/.ssh/authorized_keys`, the same with
+`authorized_keys2` when there is one. The copies named `authorized_keys.before-DATE` are older, and
+the first of them doesn't have the hub's new key.
 
 ## Adding a box
 
@@ -1033,8 +1041,8 @@ Then on the new machine:
    the task console (`console-link.py`).
 7. Root's keys. `fleet keys trust "the new hub" /root/.ssh/id_ed25519.pub --hub` says which key is this hub's own, whether
    the list names it already or not. Until then the check reports it on every box, and it must stay there: it is what
-   lets this hub in. The other hub's key still opens every box. When that hub is lost, its entry goes from `root_keys`
-   by hand, and then its line from each box.
+   lets this hub in. The other hub's key still opens every box and goes on the list of keys on their way out. When that
+   hub is lost, `fleet keys left` takes its key off box by box. When it comes back, the same `trust` on it gives it its place again.
 
 The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its
 place. A clone that was there keeps its history.

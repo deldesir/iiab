@@ -24,11 +24,13 @@ import hashlib
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from .config import is_frappe, label, log_action, require_targets, save_inventory, select_boxes
-from .transport import run_afresh as run_on       # who gets in is asked at the door each time
+from .transport import run_afresh       # who gets in is asked at the door each time
 
 HUB_PUBKEYS = Path(os.environ.get("FLEET_HUB_PUBKEYS", "/root/.ssh"))
 HUB_OWN = "the hub's own"
@@ -53,10 +55,10 @@ def whole(blob: bytes, kind: str) -> bool:
 def split_line(line: str) -> tuple[str, str, str] | None:
     """(options, fingerprint, comment) of one line of authorized_keys; None when it holds no key.
     The options end at the first space outside quotes, as sshd reads them."""
-    rest, options = str(line or "").strip(), ""
+    rest, options = str(line or "").strip(" \t\r\n"), ""
     if not rest or rest.startswith("#"):
         return None
-    if not _TYPE.fullmatch(rest.split()[0]):
+    if not _TYPE.fullmatch(re.split(r"[ \t]", rest)[0]):       # a blank or a tab and nothing else: sshd reads no other space, and a key pasted from a page may hold one
         quoted, i = False, 0
         while i < len(rest) and (quoted or rest[i] not in " \t"):
             if rest[i] == "\\" and rest[i + 1:i + 2] == '"':
@@ -64,8 +66,8 @@ def split_line(line: str) -> tuple[str, str, str] | None:
             elif rest[i] == '"':
                 quoted = not quoted
             i += 1
-        options, rest = rest[:i], rest[i:].strip()
-    parts = rest.split(None, 2)
+        options, rest = rest[:i], rest[i:].strip(" \t")
+    parts = re.split(r"[ \t]+", rest, maxsplit=2)
     if len(parts) < 2 or not _TYPE.fullmatch(parts[0]):
         return None
     try:
@@ -94,17 +96,32 @@ def short(fp: str) -> str:
     return fp[:19] + "…"
 
 
-def hub_files() -> dict[str, str]:
-    """Fingerprint to file name, for each public key in root's folder on the hub."""
+def _public(path: Path) -> str:
+    """The public line of a key file: the file itself, or, for a private half without one beside it, what ssh-keygen makes of it."""
+    try:
+        if path.suffix == ".pub":
+            return path.read_text().strip()
+        p = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def hub_keys() -> dict[str, tuple[str, str]]:
+    """Fingerprint to (file name, public line), for each key in root's folder on the hub. A private half alone counts: ssh offers it."""
     out = {}
-    for f in sorted(HUB_PUBKEYS.glob("id_*.pub")):
-        try:
-            fp = fingerprint(f.read_text())
-        except OSError:
-            fp = None
-        if fp:
-            out[fp] = f.name
+    for f in sorted(HUB_PUBKEYS.glob("id_*")):
+        if f.suffix != ".pub" and f.with_name(f.name + ".pub").exists():
+            continue
+        line = _public(f)
+        if fp := fingerprint(line):
+            out[fp] = (f.name, line)
     return out
+
+
+def hub_files() -> dict[str, str]:
+    """Fingerprint to file name, for each key in root's folder on the hub."""
+    return {fp: name for fp, (name, _) in hub_keys().items()}
 
 
 def hub_named(inv: dict) -> bool:
@@ -113,8 +130,13 @@ def hub_named(inv: dict) -> bool:
 
 
 def hub_ready(inv: dict) -> bool:
-    """Whether the hub signs in with the key the list names as its own: that key lies in root's folder."""
-    return any(e["hub"] and e["fp"] in hub_files() for e in entries(inv))
+    """Whether the key the list names as the hub's own lies in root's folder. Which key a box takes is known at its door only (Seen.by)."""
+    return any(fp in hub_files() for fp in hub_marked(inv))
+
+
+def hub_marked(inv: dict) -> set[str]:
+    """The fingerprint of the key the list names as the hub's."""
+    return {e["fp"] for e in entries(inv) if e["hub"]}
 
 
 def hub_own(inv: dict | None = None) -> dict[str, str]:
@@ -226,20 +248,32 @@ def held(box: dict, raw: dict, inv: dict) -> list[str] | None:
     return [e["name"] for e in want if e["fp"] in fps and not e["hub"] and not e["only"] and e["fp"] not in limited]
 
 
-def read_box(box: dict) -> tuple[list[tuple[str, str, str]] | None, str]:
-    """(options, fingerprint, comment) for every key that lets root in on a box, or None and why it was not read.
-    ssh reads both files, the second under an older name; a carriage return ends no line for it."""
-    _, out = run_on(box, f"for f in {BOX_KEYS} {BOX_KEYS}2; do cat $f 2>/dev/null | tr '\\r' ' '; echo; done; echo KEYS-READ", timeout=30)
+class Seen(NamedTuple):
+    """What a sign-in on a box found: (options, fingerprint, comment) of every line that lets root in, or None and why; the key
+    that let the hub in, when that is known; and a word on a file that sshd refuses to read."""
+    rows: list[tuple[str, str, str]] | None
+    why: str = ""
+    by: str | None = None
+    odd: str = ""
+
+
+def read_box(box: dict) -> Seen:
+    """ssh reads both files, the second under an older name. A carriage return ends no line for it, and it takes no key from a
+    file that others may write."""
+    _, out, by = run_afresh(box, f"for f in {BOX_KEYS} {BOX_KEYS}2; do cat $f 2>/dev/null | tr '\\r' ' '; echo; done; "
+                                 f"find -L /root/.ssh {BOX_KEYS} -maxdepth 0 \\( -perm /022 -o ! -user \"$(id -un)\" \\) -printf 'KEYS-OPEN %p\\n' 2>/dev/null; echo KEYS-READ", timeout=30)
     if "KEYS-READ" not in out:
         last = (out.strip().splitlines() or ["nothing was said"])[-1][-120:]
-        return None, f"{'refused the hub' if 'Permission denied' in out else 'did not answer'} ({last})"
-    return [found for found in (split_line(ln) for ln in out.split("\n")) if found], ""
+        return Seen(None, f"{'refused the hub' if 'Permission denied' in out else 'did not answer'} ({last})")
+    lines = out.split("\n")
+    odd = [ln.removeprefix("KEYS-OPEN ") for ln in lines if ln.startswith("KEYS-OPEN ")]
+    return Seen([found for found in (split_line(ln) for ln in lines) if found], "", by, f"others may write {' and '.join(odd)}, or own it: sshd takes no key from there" if odd else "")
 
 
 def read_key_file(path: str) -> tuple[str, str, str]:
     """(key line, fingerprint, options) of a file holding exactly one public key, which may begin with the one command it may run."""
     try:
-        lines = [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        lines = [ln.strip(" \t\r") for ln in Path(path).read_text().split("\n") if ln.strip() and not ln.strip().startswith("#")]
     except (OSError, UnicodeDecodeError) as e:
         sys.exit(f"fleet: the key file cannot be read ({e.__class__.__name__})")
     found = split_line(lines[0]) if len(lines) == 1 else None
@@ -260,7 +294,7 @@ def put(box: dict, e: dict, stamp: str) -> tuple[bool, str]:
     """Add one key line to a box, and read the file again: every key that was there still is, and the
     new one is there too. The line before it gets its end first when it lacks one, or both would be lost.
     The file as the run found it is kept beside it, under the run's stamp: without a whole copy nothing is added."""
-    before, why = read_box(box)
+    before, why, *_ = read_box(box)
     if before is None:
         return False, why
     copy = f"{BOX_KEYS}.before-{stamp}"
@@ -268,10 +302,10 @@ def put(box: dict, e: dict, stamp: str) -> tuple[bool, str]:
            f" || {{ rm -f {copy}.part; false; }}; }}"
            f" && {{ [ ! -s {BOX_KEYS} ] || [ -z \"$(tail -c 1 {BOX_KEYS})\" ] || echo >> {BOX_KEYS}; }}"
            f" && printf '%s\\n' {shlex.quote(e['key'])} >> {BOX_KEYS} && chmod 600 {BOX_KEYS} && echo ADDED")
-    _, out = run_on(box, add, timeout=30)
+    _, out, _ = run_afresh(box, add, timeout=30)
     if "ADDED" not in out:
         return False, out[-120:]
-    after, why = read_box(box)
+    after, why, *_ = read_box(box)
     if after is None:
         return False, f"added, and when it was read again the box {why}"
     kept = {(o, fp) for o, fp, _ in after}
@@ -305,10 +339,10 @@ def trust(a, inv) -> int:
         key = f"{only} {key}"
     if as_hub and (box or only):
         sys.exit("fleet: the hub's key goes on every box and may do everything there: no --box and no command with --hub")
-    if as_hub and (e := next((e for e in inv.get("root_keys") or [] if fingerprint(e.get("key")) == fp), None)):
-        name, row = e["name"], e                    # listed under a name already (a second hub's, before it took over): the entry gets the mark
-        entries(inv)
-        return mark_hub(inv, row, name, fp, listed=True)
+    if as_hub:
+        if at := next((b for b in inv["boxes"] for e in entries({"boxes": inv["boxes"]}, b) if e["fp"] == fp), None):
+            sys.exit(f"fleet: that key is already on the list for {label(at)} alone")
+        return mark_hub(inv, key, name, fp)
     listed = [(e, where) for where, rows in [(None, entries(inv))] + [(b, entries({"boxes": inv["boxes"]}, b)) for b in inv["boxes"]] for e in rows]
     for e, where in listed:                         # a key means one thing everywhere: all of a box, or one command on it
         if e["fp"] == fp and (where is None or box is None or where["id"] == box["id"] or bool(e["only"]) != bool(only)):
@@ -318,12 +352,10 @@ def trust(a, inv) -> int:
     if fp in leaving(inv):
         sys.exit(f"fleet: that key is on its way out as {leaving(inv)[fp]!r}")
     files = hub_files()
-    if fp in files and not as_hub:
+    if fp in files:
         sys.exit(f"fleet: that key is already on the list as {HUB_OWN!r}" if not hub_named(inv) else
                  f"fleet: that key lies in {HUB_PUBKEYS} on this hub: list it with --hub")
     row = {"name": name, "key": key}
-    if as_hub:
-        return mark_hub(inv, row, name, fp)
     (box if box else inv).setdefault("root_keys", []).append(row)
     save_inventory(inv)
     log_action(f"keys trust {name!r} {short(fp)}" + (f" box={box['id']}" if box else "") + (f" only={only!r}" if only else ""))
@@ -332,40 +364,72 @@ def trust(a, inv) -> int:
     return 0
 
 
-def mark_hub(inv: dict, row: dict, name: str, fp: str, listed: bool = False) -> int:
-    """One entry becomes the hub's own key. Every other key in root's folder that passed for the hub's own, listed as such or
-    not at all, is on its way out from here: it is named, or every box would report it, and no command puts it on a box."""
-    row["hub"] = True
-    rows = inv.setdefault("root_keys", [])
-    if not listed:
-        rows.append(row)
-    goes = []
-    for other, file in hub_files().items():
-        e = next((e for e in rows if fingerprint(e["key"]) == other), None)
-        if other == fp or other in leaving(inv) or (e and not e.get("hub")):
-            continue
-        goes.append({"name": e["name"] if e else f"the hub's former key ({file.removesuffix('.pub')})", "key": (HUB_PUBKEYS / file).read_text().strip(),
-                     "boxes": [b["id"] for b in inv["boxes"]]})
-        if e:
+def mark_hub(inv: dict, key: str, name: str, fp: str) -> int:
+    """One key becomes the hub's own. It may be on the list under a name already (a second hub's, before it took over). Every
+    other key that passed for the hub's own is on its way out from here, the one marked before it and those in root's folder:
+    each is named, or every box would report it, and no command puts it on a box."""
+    entries(inv)
+    leaving(inv)
+    rows, files, today = inv.setdefault("root_keys", []), hub_keys(), dt.date.today().isoformat()
+    row = next((e for e in rows if fingerprint(e["key"]) == fp), None)
+    if row is None and any(e["name"] == name and not e.get("hub") for e in rows):
+        sys.exit(f"fleet: the list already has a key named {name!r}: give this one another name")
+    if clash := next((e for e in rows if fingerprint(e["key"]) in files and fingerprint(e["key"]) != fp and not e.get("hub")), None):
+        sys.exit(f"fleet: {clash['name']!r} is on the list, and its private half lies in {HUB_PUBKEYS} on this hub too ({files[fingerprint(clash['key'])][0]}): it would stay on every box.\n"
+                 "Take that entry out of root_keys in the inventory first, then give this command again")
+    inv[LEAVING] = [e for e in inv.get(LEAVING) or [] if fingerprint(e["key"]) != fp]      # a hub that comes back takes its key back
+
+    def goes(was: str, line: str) -> None:
+        taken = {str(e["name"]) for e in [*rows, *inv[LEAVING]]} | {name}
+        new = next(n for n in (was, *(f"{was} ({i})" for i in range(2, 99))) if n not in taken)
+        inv[LEAVING].append({"name": new, "key": line, "boxes": [b["id"] for b in inv["boxes"]]})
+        log_action(f"keys leaving {new!r} {short(fingerprint(line))}")
+    stays = []
+    for e in [e for e in rows if e.get("hub") and e is not row]:
+        del e["hub"]
+        if e.pop("listed_before", False):           # it was somebody's key before it was given the mark, and is again
+            stays.append(e["name"])
+        else:
             rows.remove(e)
-    if goes:
-        inv.setdefault(LEAVING, []).extend(goes)
+            goes(f"{e['name']}, until {today}", e["key"])
+    out = {fingerprint(e["key"]) for e in inv[LEAVING]} | {fingerprint(e["key"]) for e in rows}
+    for other, (file, line) in files.items():
+        if other != fp and other not in out:
+            goes(f"the hub's former key ({file.removesuffix('.pub')})", line)
+    if row is None:
+        rows.append({"name": name, "key": key, "hub": True})
+    elif not row.get("hub"):
+        name, row["hub"], row["listed_before"] = row["name"], True, True
+    else:
+        name = row["name"]
+    if not inv[LEAVING]:
+        del inv[LEAVING]
     save_inventory(inv)
     log_action(f"keys trust {name!r} {short(fp)} hub")
     print(f"listed as {name!r} ({short(fp)}) for every box, as this hub's own. Put it on the machines: fleet keys apply --all")
-    for g in goes:
-        log_action(f"keys leaving {g['name']!r} {short(fingerprint(g['key']))}")
-        print(f"{g['name']!r} ({short(fingerprint(g['key']))}) is on its way out: it still opens what it opened, and no command puts it on a box any more")
-    if not goes:
-        print(f"No other key is in {HUB_PUBKEYS}, so none is on its way out")
-    if fp not in hub_files():
+    for n in stays:
+        print(f"{n!r} no longer counts as the hub's, and stays on the list")
+    for gone, n in leaving(inv).items():
+        print(f"{n!r} ({short(gone)}) is on its way out: it still opens what it opened, and no command puts it on a box any more")
+    if fp not in files:
         print(f"Next, once every box has it: the new pair goes in {HUB_PUBKEYS}, and only then does the old key come off a box (scripts/FLEET.md, \"The hub's own key\")")
     return 0
 
 
+def came_in_otherwise(inv: dict, box: dict, by: str | None) -> str:
+    """Why the old key must stay on a box for now: the hub came in with it, or with some other key that is not its own. Empty
+    when it came in with its own, and for this machine itself, which nobody signs in to."""
+    if box.get("local") or by in hub_marked(inv):
+        return ""
+    names = {**hub_files(), **known(inv, box)}
+    return ("which key let the hub in is not known" if by is None else f"the hub came in with {names.get(by, 'another key')!r} ({short(by)}), not with its own key") + \
+        f": see that the new private half is in {HUB_PUBKEYS} with mode 600, that the old pair is not, and that no IdentityFile in {HUB_PUBKEYS}/config names another"
+
+
 def left(a, inv) -> int:
     """A key on its way out is off these boxes: each is asked with a sign-in of its own, and from then on the key is
-    unknown there. A box that lost another key with it is not let go: nobody might be able to open it."""
+    unknown there. A box that lost another key with it is not let go, since nobody might be able to open it, and the command that takes
+    the key off is not given while the hub itself comes in with it."""
     require_targets(a)
     row = next((e for e in inv.get(LEAVING) or [] if str(e.get("name")) == " ".join(str(a.name).split())), None)
     if row is None:
@@ -381,23 +445,27 @@ def left(a, inv) -> int:
     for b in select_boxes(inv, a.ids, a.all):
         if b["id"] not in row["boxes"]:
             continue
-        rows, why = (None, "is not reached from the hub") if b["mode"] == "push" else read_box(b)
-        gone = [] if rows is None else [e["name"] for e in entries(inv, b) if (e["only"], e["fp"]) not in {(o, have) for o, have, _ in rows}]
+        rows, why, by, odd = Seen(None, "is not reached from the hub") if b["mode"] == "push" else read_box(b)
+        first = {}
+        for options, have, _ in rows or []:         # a key that stands twice may do what its first line says
+            first.setdefault(have, options)
+        gone = [e["name"] for e in entries(inv, b) if first.get(e["fp"]) != e["only"]]
         if rows is None:
             print(f"{label(b)}: {why}, so it stays on the key's list")
-            rc = 1
-        elif gone:
-            print(f"{label(b)}: not everything listed is there ({', '.join(gone)} missing), so it stays on the key's list. First: fleet keys apply {b['id']}")
-            rc = 1
-        elif any(have == fp for _, have, _ in rows):
-            print(f"{label(b)}: still holds it. On the box, this takes that line off and keeps the file as it was in authorized_keys.before-leaving:\n"
-                  f"  sed -i.before-leaving --follow-symlinks '\\#{blob}#d' {BOX_KEYS}")
-            rc = 1
+        elif gone or odd:
+            print(f"{label(b)}: " + (odd or f"not everything listed is there as listed ({', '.join(gone)} missing)") + f", so it stays on the key's list. First: fleet keys apply {b['id']}")
+        elif why := came_in_otherwise(inv, b, by):
+            print(f"{label(b)}: {why}. It stays on the key's list")
+        elif fp in first:
+            print(f"{label(b)}: still holds it. On the box, this takes it off and keeps the file as it was in authorized_keys.before-leaving:\n"
+                  f"  for f in {BOX_KEYS} {BOX_KEYS}2; do ! grep -qF '{blob}' $f 2>/dev/null || {{ cp -pL $f $f.before-leaving && sed -i --follow-symlinks '\\#{blob}#d' $f; }}; done")
         else:
             here = {m["id"] for m in same_machine(inv, b)}
             row["boxes"] = [i for i in row["boxes"] if i not in here]
             log_action(f"keys left {b['id']} {row['name']!r} {short(fp)}")
             print(f"{label(b)}: it is gone, and the check calls it unknown there from now on")
+            continue
+        rc = 1
     if not row["boxes"]:
         inv[LEAVING].remove(row)
         if not inv[LEAVING]:
@@ -439,7 +507,7 @@ def cmd_keys(a, inv):
         want, goes = entries(inv, b), leaving(inv, b)
         listed = {e["fp"]: e for e in want}
         ok = {**hub_own(inv), **{fp: f"leaving: {n}" for fp, n in goes.items()}, **{e["fp"]: e["name"] for e in want}}
-        rows, why = read_box(b)
+        rows, why, by, odd = read_box(b)
         if rows is None:
             print(f"== {label(b)}: {why}")
             rc_all = 1
@@ -454,6 +522,9 @@ def cmd_keys(a, inv):
                 rc_all = 1
                 if action == "apply":
                     print("   (that line is left as it is: take it off by hand, from a sign-in with another key, then apply again)")
+        if odd or (hub_ready(inv) and (odd := came_in_otherwise(inv, b, by))):
+            rc_all = 1
+            print(f"   ({odd})")
         if ours := [fp for fp in have if fp not in ok and fp in hub_files()]:
             rc_all = 1
             print(f"   ({hub_files()[ours[0]]} is a key this hub signs in with: {name_it(hub_files()[ours[0]])})")
@@ -469,7 +540,7 @@ def cmd_keys(a, inv):
                 continue
             program = re.match(r'restrict,command="([^"\s]+)', e["only"])
             if program:
-                _, there = run_on(b, f"test -x {shlex.quote(program[1])} && echo PROGRAM-THERE", timeout=30)
+                _, there, _ = run_afresh(b, f"test -x {shlex.quote(program[1])} && echo PROGRAM-THERE", timeout=30)
                 if "PROGRAM-THERE" not in there:
                     print(f"   {'NOT ADDED':<22} {short(e['fp'])}  {e['name']}  ({program[1]} is not on the box: "
                           + ("fleet self-update" if b.get("local") else f"fleet lease deploy {b['id']} --by-role") + " brings it)")

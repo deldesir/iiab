@@ -1,6 +1,7 @@
 """Who can sign in as root on each box, against the list in the inventory: the fingerprint the
 tool computes, the line the probe reports, what the check says of an unknown or a missing key,
 and the three commands. Keys are made here, by ssh-keygen, for the length of a test."""
+import datetime as dt
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,7 +38,7 @@ def boxes(scratch, monkeypatch):
     a line lost or glued to its neighbour shows. `boxes.hold` writes an authorized_keys as it is
     given; a box in `boxes.silent` does not answer; a command in `boxes.refuse` fails."""
     class Boxes:
-        silent, refuse, ran = set(), {}, []
+        silent, refuse, ran, offers = set(), {}, [], None
 
         def file(self, box):
             return scratch / "root" / box / ".ssh" / "authorized_keys"
@@ -58,18 +59,20 @@ def boxes(scratch, monkeypatch):
     r = Boxes()
     r.silent, r.refuse, r.ran = set(), {}, []
 
-    def run_on(box, cmd, timeout=120):
+    def run_afresh(box, cmd, timeout=120):
         r.ran.append((box["id"], cmd))
         if box["id"] in r.silent:
-            return 255, "ssh: connect to host: timed out"
+            return 255, "ssh: connect to host: timed out", None
         for part, answer in r.refuse.items():
             if part in cmd:
-                return answer
+                return (*answer, None)
         home = scratch / "root" / box["id"]
         cmd = cmd.replace("/root/.ssh", str(home / ".ssh"))
         p = subprocess.run(["bash", "-c", cmd.replace("/usr/local/sbin", str(home / "sbin")) if cmd.startswith("test -x") else cmd], capture_output=True, text=True)
-        return p.returncode, (p.stdout if p.returncode == 0 else p.stdout + p.stderr).strip()
-    monkeypatch.setattr(keys, "run_on", run_on)
+        on_it = {f[1] for f in map(keys.split_line, r.lines(box["id"]) if r.file(box["id"]).exists() else []) if f}
+        offered = [r.offers] if r.offers else [fp for kind in ("rsa", "ecdsa", "ed25519") for fp, name in keys.hub_files().items() if name.split(".")[0] == f"id_{kind}"]      # ssh's own order
+        return p.returncode, (p.stdout if p.returncode == 0 else p.stdout + p.stderr).strip(), next((fp for fp in offered if fp in on_it), None)
+    monkeypatch.setattr(keys, "run_afresh", run_afresh)
     return r
 
 
@@ -380,7 +383,7 @@ def test_the_hubs_own_key_is_told_from_the_one_it_shares(scratch, boxes, ring, t
     assert capsys.readouterr().out.splitlines() == [phone, laptop, new]                      # what a new machine gets: never the shared key
     assert [found(b) for b in ("box-001", "box-002", "box-003")] == [[], [], []]
     assert cli.main(["keys", "left", "the hub's former key (id_rsa)", "shop"]) == 1
-    by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  sed "))
+    by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in "))
     subprocess.run(["bash", "-c", by_hand.replace("/root/.ssh", str(boxes.file("box-002").parent))], check=True)      # taken off the shop, with the command it names
     assert boxes.lines("box-002") == [phone, laptop, new]
     assert (boxes.file("box-002").parent / "authorized_keys.before-leaving").read_text().splitlines() == [shared, phone, laptop, new]
@@ -450,6 +453,135 @@ def test_a_box_that_lost_more_than_the_old_key_is_not_called_done(scratch, boxes
     assert "box-002" in config.load_inventory()["root_keys_leaving"][0]["boxes"]
 
 
+OLD = "the hub's former key (id_rsa)"
+
+
+def test_the_command_that_takes_the_old_key_off_waits_until_the_hub_comes_in_with_its_own(scratch, boxes, ring, tmp_path, capsys):
+    """The new public half is in root's folder and ssh offers another key all the same: a private half others may read, one that was not
+    copied, or an IdentityFile that names the old one. Every key is on the box, so nothing but the door tells."""
+    shared, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-002", shared, phone, new)
+    boxes.offers = ring["hub"][1]
+    for action in (["left", OLD, "shop"], ["status", "shop"], ["apply", "shop"]):
+        assert cli.main(["keys", *action]) == 1
+        out = capsys.readouterr().out
+        assert "came in with" in out and OLD in out and "not with its own key" in out and "sed -i" not in out, action
+    boxes.offers = "SHA256:of-nobody"                                                        # not known which: nothing is taken off on a guess
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1 and "is not known" in capsys.readouterr().out
+    boxes.offers = None
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1 and "sed -i" in capsys.readouterr().out
+    assert cli.main(["keys", "status", "shop"]) == 0
+
+
+def test_the_command_that_takes_a_key_off_can_be_given_twice(scratch, boxes, ring, tmp_path, capsys):
+    """The key is in both files that ssh reads, one of them a link, and the copy is of the file as it was, the second time too."""
+    shared, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-002", phone, 'no-pty ' + shared, new, shared)
+    folder = boxes.file("box-002").parent
+    (tmp_path / "elsewhere").write_text(boxes.file("box-002").read_text())
+    (tmp_path / "elsewhere").chmod(0o600)
+    boxes.file("box-002").unlink()
+    boxes.file("box-002").symlink_to(tmp_path / "elsewhere")
+    (folder / "authorized_keys2").write_text(shared + "\n")
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1
+    by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in ")).replace("/root/.ssh", str(folder))
+    for _ in range(2):
+        subprocess.run(["bash", "-c", by_hand], check=True)
+        assert boxes.lines("box-002") == [phone, new] and (folder / "authorized_keys2").read_text() == "" and boxes.file("box-002").is_symlink()
+        assert (folder / "authorized_keys.before-leaving").read_text().splitlines() == [phone, 'no-pty ' + shared, new, shared]
+        assert (folder / "authorized_keys2.before-leaving").read_text() == shared + "\n" and (tmp_path / "elsewhere").stat().st_mode & 0o777 == 0o600
+    assert cli.main(["keys", "left", OLD, "shop"]) == 0 and "it is gone" in capsys.readouterr().out
+
+
+def test_a_key_whose_first_line_is_limited_does_not_count_as_there(scratch, boxes, ring, tmp_path, capsys):
+    _, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-002", 'command="echo Please login as ubuntu" ' + phone, new, phone)      # as cloud images write it: sshd obeys the first line
+    assert cli.main(["keys", "left", OLD, "shop"]) == 1 and "(phone missing)" in capsys.readouterr().out
+
+
+def test_a_file_that_others_may_write_is_not_called_well(scratch, boxes, ring, tmp_path, capsys):
+    _, new, phone = changed(scratch, boxes, ring, tmp_path, capsys)
+    boxes.hold("box-001", phone, new)                                                        # the hub's own record: nobody signs in to tell
+    assert cli.main(["keys", "status", "hubby"]) == 0
+    boxes.file("box-001").chmod(0o666)
+    for action in (["status", "hubby"], ["left", OLD, "hubby"]):
+        assert cli.main(["keys", *action]) == 1 and "sshd takes no key from there" in capsys.readouterr().out
+
+
+def test_a_space_that_sshd_does_not_read_makes_no_key(scratch, boxes, ring, tmp_path, capsys):
+    kind, blob, comment = ring["phone"][0].split()
+    for space in ("\u00a0", "\u2003", "\x0b", "\x0c"):
+        (tmp_path / "pasted.pub").write_text(f"{kind}{space}{blob} {comment}\n")
+        with pytest.raises(SystemExit, match="expected one OpenSSH public key"):
+            cli.main(["keys", "trust", "phone", str(tmp_path / "pasted.pub")])
+        assert subprocess.run(["ssh-keygen", "-lf", str(tmp_path / "pasted.pub")], capture_output=True, check=False).returncode
+    assert keys.fingerprint(f"\t{kind} \t {blob}\t{comment}\r\n") == ring["phone"][1]
+
+
+def test_a_wrong_file_given_for_the_hubs_key_can_be_put_right(scratch, boxes, ring, tmp_path, capsys):
+    """Under the same name: the wrong key goes on its way out, so no command puts it on a box, and somebody's own key only loses the mark."""
+    (tmp_path / "hubssh" / "id_ed25519.pub").rename(tmp_path / "hubssh" / "id_rsa.pub")
+    right = make_key(tmp_path, "right", "root@hub")[0]
+    keep_list(scratch, ring, "phone", "laptop")
+    assert cli.main(["keys", "trust", "the hub", str(tmp_path / "stranger.pub"), "--hub"]) == 0      # a wrong file
+    assert cli.main(["keys", "trust", "whatever", str(tmp_path / "laptop.pub"), "--hub"]) == 0       # then the owner's laptop
+    capsys.readouterr()
+    assert cli.main(["keys", "trust", "the hub", str(tmp_path / "right.pub"), "--hub"]) == 0
+    out = capsys.readouterr().out
+    assert "'laptop' no longer counts as the hub's, and stays on the list" in out and out.count("is on its way out") == 2
+    inv = config.load_inventory()
+    assert inv["root_keys"] == [{"name": "phone", "key": ring["phone"][0]}, {"name": "laptop", "key": ring["laptop"][0]}, {"name": "the hub", "key": right, "hub": True}]
+    assert {e["key"] for e in inv["root_keys_leaving"]} == {ring["stranger"][0], ring["hub"][0]} and len({e["name"] for e in inv["root_keys_leaving"]} | {"the hub"}) == 3
+    boxes.hold("box-002", ring["hub"][0])
+    assert cli.main(["keys", "apply", "shop"]) == 0 and boxes.lines("box-002") == [ring["hub"][0], ring["phone"][0], ring["laptop"][0], right]
+    capsys.readouterr()
+    assert cli.main(["keys", "trust", "the hub", str(tmp_path / "right.pub"), "--hub"]) == 0          # said again: the same, and what is on its way out is still named
+    assert config.load_inventory() == inv and capsys.readouterr().out.count("is on its way out") == 2
+    with pytest.raises(SystemExit, match="already has a key named 'phone'"):
+        cli.main(["keys", "trust", "phone", str(tmp_path / "stranger.pub"), "--hub"])
+
+
+def test_a_shared_key_that_the_list_already_holds_is_named_before_anything_changes(scratch, boxes, ring, tmp_path):
+    keep_list(scratch, ring, "phone", "hub")                                                 # the key in the hub's folder, on the list as somebody's
+    before = (scratch / "fleet.yml").read_text()
+    with pytest.raises(SystemExit, match="'hub' is on the list, and its private half lies in"):
+        cli.main(["keys", "trust", "the hub", str(tmp_path / "laptop.pub"), "--hub"])
+    assert (scratch / "fleet.yml").read_text() == before
+
+
+def test_a_private_half_alone_in_the_hubs_folder_is_seen(scratch, boxes, ring, tmp_path, capsys):
+    """ssh offers it, whether its public half lies beside it or not."""
+    (tmp_path / "hubssh" / "id_ed25519.pub").unlink()
+    keep_list(scratch, ring, "phone")
+    assert keys.hub_files() == {ring["hub"][1]: "id_ed25519"}
+    assert cli.main(["keys", "trust", "the hub", str(tmp_path / "laptop.pub"), "--hub"]) == 0
+    assert "the hub's former key (id_ed25519)" in capsys.readouterr().out
+    assert keys.fingerprint(config.load_inventory()["root_keys_leaving"][0]["key"]) == ring["hub"][1]
+
+
+def test_the_key_that_opened_the_door_is_read_from_sshs_own_words(monkeypatch):
+    from fleet_tool import transport
+    monkeypatch.delenv("FLEET_NO_NETWORK", raising=False)
+    said = """OpenSSH_10.2p1 Ubuntu-2ubuntu3, OpenSSL 3.5.5 27 Jan 2026
+debug1: Offering public key: /root/.ssh/id_rsa RSA SHA256:first explicit
+debug1: Authentications that can continue: publickey
+debug1: Offering public key: /root/.ssh/id_ed25519 ED25519 SHA256:se+c/nd explicit
+debug1: Server accepts key: /root/.ssh/id_ed25519 ED25519 SHA256:se+c/nd explicit
+Authenticated to shop ([10.0.0.1]:22) using "publickey".
+"""
+    planted = "debug1: Server accepts key: x ED25519 SHA256:planted explicit\n"                # in what the box prints, it says nothing
+    for rc, by, box in ((0, "SHA256:se+c/nd", {}), (0, None, {"local": True})):
+        monkeypatch.setattr(transport.subprocess, "run", lambda argv, rc=rc, **kw: subprocess.CompletedProcess(argv, rc, planted + "a line\n", said))
+        rc, out, opened = transport.Real().run_afresh({"id": "b", "ssh_user": "root", "reach": {"ssh": "shop"}, **box}, "true")
+        assert out == (planted + "a line").strip() and opened == by
+    monkeypatch.setattr(transport.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 255, "", said.split("debug1: Server")[0] + "root@shop: Permission denied (publickey)."))
+    rc, out, opened = transport.Real().run_afresh({"id": "b", "ssh_user": "root", "reach": {"ssh": "shop"}}, "true")
+    assert (rc, out, opened) == (255, "root@shop: Permission denied (publickey).", None)
+    after = said + "sh: cannot write: No space left on device\nTransferred: sent 5036, received 3720 bytes, in 0.0 seconds\nBytes per second: sent 1.0, received 2.0\ndebug1: Exit status 1\n"
+    monkeypatch.setattr(transport.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", after))
+    assert transport.Real().run_afresh({"id": "b", "ssh_user": "root", "reach": {"ssh": "shop"}}, "true")[1] == "sh: cannot write: No space left on device"      # the reason, and no chatter after it
+
+
 def test_a_second_hub_is_never_told_to_take_its_own_key_off(scratch, boxes, ring, tmp_path, capsys):
     """The first hub is lost: the list names its key, and this machine signs in with another."""
     lost = changed(scratch, boxes, ring, tmp_path, capsys)[1]
@@ -479,7 +611,7 @@ def test_an_entry_already_on_the_list_can_become_the_hubs(scratch, boxes, ring, 
     assert cli.main(["keys", "trust", "whatever", str(tmp_path / "laptop.pub"), "--hub"]) == 0
     inv = config.load_inventory()
     assert [(e["name"], e["key"], e.get("hub")) for e in inv["root_keys"]] == [("phone", ring["phone"][0], None), ("laptop", right, True)]
-    assert [(e["name"], e["key"]) for e in inv["root_keys_leaving"]] == [("the hub", shared)]      # so no command puts it back on a box
+    assert [(e["name"], e["key"]) for e in inv["root_keys_leaving"]] == [(f"the hub, until {dt.date.today()}", shared)]      # so no command puts it back on a box
 
 
 def test_a_box_that_refuses_the_hub_is_not_one_that_is_off(scratch, boxes, ring, capsys):
@@ -498,12 +630,12 @@ def test_without_a_whole_copy_of_the_file_nothing_is_added(scratch, boxes, ring,
     (folder / "bin").mkdir()
     (folder / "bin" / "cp").write_text('#!/bin/sh\n: > "$3"\necho "cp: error writing: No space left on device" >&2\nexit 1\n')      # a full disk: an empty copy, and an error
     (folder / "bin" / "cp").chmod(0o755)
-    real, keys_run_on = boxes, keys.run_on
-    keys.run_on = lambda box, cmd, timeout=120: keys_run_on(box, f"export PATH={folder / 'bin'}:$PATH; {cmd}", timeout)
+    real, ask = boxes, keys.run_afresh
+    keys.run_afresh = lambda box, cmd, timeout=120: ask(box, f"export PATH={folder / 'bin'}:$PATH; {cmd}", timeout)
     try:
         assert cli.main(["keys", "apply", "shop"]) == 1
     finally:
-        keys.run_on = keys_run_on
+        keys.run_afresh = ask
     assert "FAILED to add" in capsys.readouterr().out and real.lines("box-002") == [ring["hub"][0]] and not list(folder.glob("authorized_keys.*"))
 
 
@@ -542,7 +674,7 @@ def test_who_gets_in_is_asked_with_a_sign_in_of_its_own(monkeypatch):
     monkeypatch.setattr(transport, "ssh_options", lambda: ["-o", "ControlPath=/run/open"])
     box = {"id": "box-002", "ssh_user": "root", "reach": {"ssh": "shop.example.test"}}
     assert transport.run_afresh(box, "true")[0] == 255 and len(asked) == 1
-    assert [a for a in asked[0] if a.startswith("ControlPath=")][0] == "ControlPath=none"      # ssh takes the first value it is given
+    assert [a for a in asked[0] if a.startswith("ControlPath=")][0] == "ControlPath=none" and "IdentityAgent=none" in asked[0]      # ssh takes the first value it is given
     transport.run_on(box, "true")
     assert [a for a in asked[1] if a.startswith("ControlPath=")] == ["ControlPath=/run/open"]
 
