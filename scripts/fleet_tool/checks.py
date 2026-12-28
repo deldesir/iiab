@@ -71,7 +71,7 @@ def hub_backup_age_hours(host: str) -> float | None:
 
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
-              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys",
+              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys", "root_key_lines",
               "iiab_release", "content_root", "content_mount", "content_free_gb", "iiab_edition", "edition_line", "edition_until", "edition_commit",
               "edition_moving", "edition_hold", "iiab_commit", "python_version", "hardening",
               "reboot_for", "os_release", "php", "security_updates", "security_left", "security_list_h", "auto_update_h")
@@ -486,8 +486,9 @@ def copy_drift(repo: Path, installed_bin: Path, installed_lib: Path) -> list[str
     `install-fleet.sh` writes the copies; a pull that touched the tool without that script
     afterwards is what this finds."""
     pairs = [("fleet", repo / "fleet", installed_bin / "fleet")]
-    if (repo / "fleet-kuma-seed").exists():
-        pairs.append(("fleet-kuma-seed", repo / "fleet-kuma-seed", installed_bin / "fleet-kuma-seed"))
+    for extra in ("fleet-kuma-seed", "fleet-backup-give"):
+        if (repo / extra).exists():
+            pairs.append((extra, repo / extra, installed_bin / extra))
     names = {p.name for p in (repo / "fleet_tool").glob("*.py")} | {p.name for p in (installed_lib / "fleet_tool").glob("*.py")}
     for n in sorted(names):
         pairs.append((f"fleet_tool/{n}", repo / "fleet_tool" / n, installed_lib / "fleet_tool" / n))
