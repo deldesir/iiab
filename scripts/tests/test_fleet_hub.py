@@ -401,11 +401,11 @@ def test_what_the_role_starts(enabled, inventory, is_quiet, console, timers):
     known = {"fleet_hub_enabled": enabled, "fleet_hub_console": True, "fleet_hub_files": {"results": [{"stat": {"exists": inventory}}, {"stat": {"exists": is_quiet}}]}}
     jinja = NativeEnvironment()
     known |= {k: jinja.from_string(v).render(known) for t in tasks for k, v in t.get("ansible.builtin.set_fact", {}).items()}
-    units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "name" in t.get("ansible.builtin.systemd", {})}
+    units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "enabled" in t.get("ansible.builtin.systemd", {})}
     assert {n: (jinja.from_string(u["state"]).render(known), jinja.from_string(u["enabled"]).render(known)) for n, u in units.items()} == {
         "semaphore.service": (console, console == "started"), "{{ item }}": (timers, timers == "started")}
-    order = [t.get("ansible.builtin.systemd", {}).get("name") or ("command" if "ansible.builtin.command" in t else "") for t in tasks]
-    assert order.index("semaphore.service") < order.index("command")          # the command's script fills the console's forms
+    starts = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.systemd", {}) == units["semaphore.service"])
+    assert starts < next(i for i, t in enumerate(tasks) if "install-fleet.sh" in str(t.get("ansible.builtin.command")))          # the command's script fills the console's forms
 
 
 # ---- the scripts that look for the quiet file, each run in a tree of its own
