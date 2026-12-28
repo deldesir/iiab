@@ -65,8 +65,12 @@ accept id, alias or host; output shows "id alias".
   fleet hostname ID [--now]               set the box's OS (and tailnet) hostname to its id
   fleet keys [status [ID...]]             who can sign in as root on each box, against the list in
                                           the inventory (root_keys): named, NOT ON THE LIST, MISSING
-  fleet keys trust NAME FILE.pub [--box ID]   put a public key on the list, for every box or one
+  fleet keys trust NAME FILE.pub [--box ID] [--hub | --backup]
+                                          put a public key on the list, for every box or one; --hub: it is this hub's own;
+                                          --backup: it may only hand over the box's backup (with --box)
   fleet keys apply [ID...|--all]          add the listed keys that are missing; removes nothing
+  fleet keys left NAME [ID...|--all]      a key on its way out is off these boxes: looked at, then unknown there
+  fleet keys new-box                      the lines a new machine's authorized_keys gets by hand
 
   fleet hub [quiet|act]                   whether this machine acts as the hub; a hub restored from an
                                           export is quiet: it shows the fleet and acts on nothing
@@ -244,11 +248,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("hostname", help="set the box's OS and tailnet hostname to its id"); p.add_argument("id"); p.add_argument("--now", action="store_true")
     p = sub.add_parser("authorize-key", help="replaced by `fleet keys trust` and `fleet keys apply`")
     p.add_argument("rest", nargs=argparse.REMAINDER)
-    p = sub.add_parser("keys", help="who can sign in as root on each box, against the list in the inventory: status, trust, apply")
+    p = sub.add_parser("keys", help="who can sign in as root on each box, against the list in the inventory: status, trust, apply, left, new-box")
     ps = p.add_subparsers(dest="action", metavar="ACTION")
     c = ps.add_parser("status", help="every key on every box: named, NOT ON THE LIST, or MISSING"); c.add_argument("ids", nargs="*")
     c = ps.add_parser("trust", help="put one public key on the list"); c.add_argument("name"); c.add_argument("file"); c.add_argument("--box", help="for this box only")
+    g = c.add_mutually_exclusive_group()
+    g.add_argument("--hub", action="store_true", help="this hub's own key; the other keys in root's folder on it are on their way out from then on")
+    g.add_argument("--backup", action="store_true", help="the backup job's key: on this box it runs fleet-backup-give and nothing else")
     c = ps.add_parser("apply", help="add the listed keys that are missing on the boxes; removes nothing"); c.add_argument("ids", nargs="*"); c.add_argument("--all", action="store_true")
+    c = ps.add_parser("left", help="a key on its way out is off these boxes: each is looked at, and the check calls it unknown there from then on")
+    c.add_argument("name"); c.add_argument("ids", nargs="*"); c.add_argument("--all", action="store_true")
+    ps.add_parser("new-box", help="the lines a new machine's authorized_keys gets by hand, before the hub reaches it")
     return ap
 
 

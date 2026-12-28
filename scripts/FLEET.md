@@ -376,21 +376,67 @@ box keeps its own term and is renewed by hand, never ahead of time.
 ## Root keys
 
 `root_keys:` at the top of the inventory lists the ssh public keys expected in root's
-`authorized_keys` on every box, each with a name; a box may list more under its own entry. The
-hub's own key is always expected.
+`authorized_keys` on every box, each with a name; a box may list more under its own entry.
 
 ```
 fleet keys                                # every key on every box: its name, NOT ON THE LIST, or MISSING
 fleet keys trust "office laptop" key.pub  # put a public key on the list (--box ID: for one box only)
 fleet keys apply --all                    # add the listed keys that are missing; removes nothing
+fleet keys new-box                        # the lines a new machine's authorized_keys gets by hand
 ```
 
-The nightly check compares fingerprints (the probe's `root_keys` line): a key that is not on
-the list is CRIT, a listed key that is absent is WARN; with no list nothing is compared. The
-check records the names of the listed keys present on each box (`owner_keys`). `fleet keys
-apply` adds listed keys that are missing and removes none.
+The nightly check compares fingerprints and what each key may do (the probe's `root_keys` and
+`root_key_lines`): a key that is not on the list is CRIT, so is a key that may do more than listed,
+and a listed key that is absent is WARN; with no list nothing is compared. The check records the
+names of the owner's keys present on each box (`owner_keys`). `fleet keys apply` adds listed keys
+that are missing and removes none. It keeps the file as it found it beside it
+(`authorized_keys.before-DATE`), and reads it again to see that every key that was there still is.
+
+### The hub's own key
+
+The entry marked `hub: true` is this hub's own key. While no entry carries the mark, every `id_*.pub`
+in root's folder on the hub is taken for the hub's own, so a key the hub shares with another
+machine can't be told from it. To give the hub a key of its own:
+
+1. Make it outside root's folder, where ssh doesn't offer it yet: `ssh-keygen -t ed25519 -N '' -C 'the hub' -f /root/new-hub-key`.
+2. `fleet keys trust "the hub" /root/new-hub-key.pub --hub`. The other keys in root's folder on the
+   hub go on a second list, `root_keys_leaving`, with the boxes that may still hold them. They go on
+   opening what they opened, the check stays quiet about them on those boxes, and no command puts
+   them on a box any more.
+3. `fleet keys apply --all`, until every box has it. A practice box that is off is started for this:
+   a box left out shuts the hub out at step 4. Then a sign-in on each box with the new key alone:
+   `ssh -F /dev/null -i /root/new-hub-key -o IdentitiesOnly=yes -o ControlPath=none root@HOST true`.
+4. The old pair is set aside in another folder, and the new pair takes the name `id_ed25519` in root's
+   folder (`install -m 600` for the private half, which ssh ignores when others may read it).
+5. `fleet keys`. It signs in afresh on each box, while the other commands may use a connection that is
+   still open from a minute ago.
+
+The way back, until the old key is off a box: put the old pair back in root's folder. The mark
+`hub: true` and the `root_keys_leaving` list may stay, since both keys are known.
+
+### Taking the old key off a box
+
+One box at a time, with a sign-in open on that box from the owner's laptop until the end.
+
+1. `fleet keys left "the hub's former key (id_rsa)" ID` on the hub. While the box still holds the key,
+   it prints the one command that takes that line off.
+2. That command, on the box. It keeps the file as it was in `authorized_keys.before-leaving`.
+3. The same `fleet keys left` again. It signs in afresh, sees that every listed key is still there, and
+   only then says that the key is gone. From then on the check calls that key unknown there. Once it
+   is off every box, it is off the list too.
+
+The way back is on the box, from the sign-in that is still open:
+`cp -p /root/.ssh/authorized_keys.before-leaving /root/.ssh/authorized_keys`. The copies named
+`authorized_keys.before-DATE` are older, and the first of them doesn't have the hub's new key.
 
 ## Adding a box
+
+The machine's `/root/.ssh/authorized_keys` comes first, before the hub can reach it: `fleet keys
+new-box`, on the hub, prints the lines to add there, which are the hub's own key and the owner's. Add
+them to the file's end, and keep the line that opens it today. It prints no line while the hub doesn't
+sign in with a key of its own (see The hub's own key, above), because the only one it could give is
+then the one the hub shares with the observer. Copy no key from another box: a line that is on none of
+the lists is CRIT at the first check.
 
 0. On the new machine, the one-line installer (`curl …/iiab-factory/master/install.txt | bash`)
    key (b) prepares a customer box (it asks shop or hotel, the box id, the business name, the
@@ -429,7 +475,7 @@ reachable from the hub: the one-line installer of step 0 runs on it as on a mach
 them, and steps 1 to 4 are the same. What differs is in the terms and in the inventory: the
 machine's uptime, size and renewal are theirs (no Fleet Subscription row for a VPS; the check's
 disk and memory findings are theirs to act on), the hub's root key is on the list like on every
-box (`root_keys`), and the box's `connectivity` says how the hub reaches it (`public` for an
+box (`root_keys`, `fleet keys new-box`), and the box's `connectivity` says how the hub reaches it (`public` for an
 address on the internet, `tailnet` for a machine reachable through the VPN only, `offline` for
 one that reports when it can). A machine at the shop behind its router is the site box of the
 blueprint's pilot, not yet an offer; it joins the VPN at install and is managed through it.
@@ -985,8 +1031,10 @@ Then on the new machine:
 6. `fleet check --all --no-push`, then what still names the other hub: each box's agent (`fleet deploy-agent`), the
    observer's list for the backup mail (`BOXES`, `hub=`), the monitor (`fleet-kuma-seed`), and the console's keys to
    the task console (`console-link.py`).
-   The check now names the other hub's root key as not on the list, on every box, until that key is trusted (`fleet
-   keys trust`) or taken off.
+7. Root's keys. `fleet keys trust "the new hub" /root/.ssh/id_ed25519.pub --hub` says which key is this hub's own, whether
+   the list names it already or not. Until then the check reports it on every box, and it must stay there: it is what
+   lets this hub in. The other hub's key still opens every box. When that hub is lost, its entry goes from `root_keys`
+   by hand, and then its line from each box.
 
 The console's app comes as plain files. `fleet console update` works again once its repository is cloned in its
 place. A clone that was there keeps its history.

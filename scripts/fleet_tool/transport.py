@@ -37,18 +37,18 @@ class Real:
         if os.environ.get("FLEET_NO_NETWORK"):
             raise RuntimeError(f"fleet: {what} refused: FLEET_NO_NETWORK is set (a test without the fake transport)")
 
-    def run_on(self, box: dict, cmd: str, timeout: int = 120) -> tuple[int, str]:
+    def run_on(self, box: dict, cmd: str, timeout: int = 120, fresh: bool = False) -> tuple[int, str]:
         self._guard(f"ssh to {box.get('id') or box.get('reach', {}).get('ssh')}")
         if box.get("local"):
             argv = ["bash", "-c", cmd]
         else:
-            argv = ["ssh", *ssh_options(), f"{box['ssh_user']}@{box['reach']['ssh']}", cmd]
+            argv = ["ssh", *(["-o", "ControlPath=none"] if fresh else []), *ssh_options(), f"{box['ssh_user']}@{box['reach']['ssh']}", cmd]     # ssh takes the first value it is given
         for attempt in (1, 2):
             try:
-                p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+                p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)     # a comment in another alphabet stops nothing
             except subprocess.TimeoutExpired:
                 return 124, "timeout"
-            if p.returncode == 255 and not box.get("local") and attempt == 1:
+            if p.returncode == 255 and not box.get("local") and attempt == 1 and "Permission denied" not in p.stderr:     # refused is an answer, and sshd bars an address that insists
                 time.sleep(3)   # ssh itself failed (a blip, a key exchange, a busy sshd): one more try
                 continue
             break
@@ -121,6 +121,11 @@ backend = Real()
 
 def run_on(box: dict, cmd: str, timeout: int = 120) -> tuple[int, str]:
     return backend.run_on(box, cmd, timeout)
+
+
+def run_afresh(box: dict, cmd: str, timeout: int = 120) -> tuple[int, str]:
+    """As run_on, with a sign-in of its own: a connection still open from a minute ago hides a key that opens nothing any more."""
+    return backend.run_on(box, cmd, timeout, fresh=True)
 
 
 def scp_to(box: dict, src: Path, dest: str, mode: str = "0755") -> None:
