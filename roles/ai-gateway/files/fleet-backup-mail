@@ -210,7 +210,9 @@ backup_hub() {
   echo "== $label (hub export) -> $to"
   local bundle rc mtime age_h warn="" out=$DEST/$label/$STAMP
   if [ -n "$SSH_KEY" ]; then
-    take "$host" "$WORK/in-$label"; rc=$?
+    take "$host" "$WORK/in-$label"
+    # shellcheck disable=SC2319   # it takes what the function returns for a test's result
+    rc=$?
     if [ $rc -eq 2 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
     [ "$rc" -eq 0 ] || return 1
     bundle=$(ls -t "$WORK/in-$label"/control-plane-export-*.tar.gpg 2>/dev/null | head -1)
@@ -250,6 +252,7 @@ backup_plain_box() {
   echo "== $label (box without a bench) -> $to"
   local newest rc out=$DEST/$label/$STAMP
   if [ -n "$SSH_KEY" ]; then
+    # shellcheck disable=SC2319   # it takes what the function returns for a test's result
     take "$host" "$WORK/in-$label" || return $?   # 2: the box did not answer (not refreshed, not a failed run)
     mkdir -p "$out"; rsync -a "$WORK/in-$label/" "$out/" || return 1
     rm -rf "$WORK/in-$label"
