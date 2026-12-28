@@ -243,3 +243,36 @@ def test_the_nginx_tag_refreshes_the_nginx_files_alone(tmp_path):
     tagged = [task for task in tasks if "erpnext-nginx" in task.get("tags", [])]
     # the first one opens the whole sites folder to nginx, which an install needs once
     assert tagged == tasks[1:] and "chmod" in tasks[0]["ansible.builtin.shell"]
+
+
+@pytest.mark.parametrize("accounts, before, after", [
+    ([], 0, 1),
+    ([{"status": "Inactive", "disabled": 0}], 0, 1),
+    ([{"status": "Active", "disabled": 1}], 0, 1),
+    ([{"status": "Active", "disabled": 0}], 1, 0),       # an account was added since
+    ([{"status": "Active", "disabled": 0}], 0, 0),
+    ([], 1, 1),
+    ([], None, None),                                    # the site has no such job
+])
+def test_whatsapps_nightly_job_runs_only_with_an_active_account(monkeypatch, accounts, before, after):
+    commits, job = [], None if before is None else types.SimpleNamespace(name="sync", stopped=before)
+
+    def exists(doctype, want):
+        assert doctype == "WA Account"
+        return any(all(a[k] == v for k, v in want.items()) for a in accounts)
+
+    def set_value(doctype, name, field, value):
+        assert (doctype, name) == ("Scheduled Job Type", "sync")
+        setattr(job, field, value)
+
+    db = types.SimpleNamespace(get_value=lambda *args, **kwargs: job, exists=exists, set_value=set_value, commit=lambda: commits.append(1))
+    monkeypatch.setitem(sys.modules, "frappe", types.SimpleNamespace(db=db))
+    module = types.ModuleType("whatsapp_jobs")
+    exec((ROLE / "templates" / "whatsapp_jobs.py.j2").read_text(), module.__dict__)  # noqa: S102 (the role's own script)
+    module.run()
+    assert (job and job.stopped) == after
+    assert len(commits) == (1 if before != after else 0)
+
+
+def test_the_whatsapp_tag_runs_that_step_alone(tmp_path):
+    assert _files_a_run_includes(tmp_path, tags="whatsapp-jobs") == ["whatsapp-jobs.yml"]

@@ -50,6 +50,12 @@
         - erpnext_enabled | bool
       tags: [till-name]
 
+    - name: Run WhatsApp's nightly job only on a site with an account
+      ansible.builtin.include_tasks: whatsapp-jobs.yml
+      when:
+        - erpnext_enabled | bool
+      tags: [whatsapp-jobs]
+
     - name: Refresh nginx's page for ERPNext, only when its tag asks for it (an install writes that page itself)
       ansible.builtin.include_tasks: nginx.yml
       when:
