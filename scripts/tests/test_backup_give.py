@@ -408,7 +408,7 @@ def test_a_box_without_a_bench_hands_over_its_newest_dated_copy(lab):
     (lab.tmp / "box/2026-12-28/school.sql.gz.new").write_text("not finished")
     os.utime(lab.tmp / "box/2026-12-27", (time.time() - 90000,) * 2)
     lab.line("school.example.test", "box")
-    for key in (True, False):
+    for key in (True, True, False, False):                     # the second run of a day leaves the first one's bundle out
         rc, out = lab.job("box=school.example.test", key=key)
         assert rc == 0, out
         got = lab.bundle("school.example.test")

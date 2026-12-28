@@ -300,6 +300,7 @@ backup_plain_box() {
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
   local stage=$WORK/$label; mkdir -p "$stage"
   cp -a "$out"/. "$stage/" || return 1
+  rm -f "$stage/$label"-*.tar.gpg                             # the bundle of a run earlier the same day
   cat > "$stage/RESTORE.txt" <<EOF2
 Restore of a box without a bench ($label), copy taken ${age_h}h before mailing.
   1. Stop the services the box's catalog rows name (systemctl stop <unit> ...).
