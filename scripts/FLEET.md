@@ -475,10 +475,13 @@ halfway, within about five minutes of the machine's start. It takes every machin
 had gone out before the cut arrives twice. The afternoon run for the hub does the same.
 
 A systemd timer counts a day as done when its job starts. `fleet-backup-again` runs the job and notes in
-`/var/lib/fleet-backup-mail` when it came to its end. At boot, before the timers, it sets the stamp of a run
-that never ended back by two days, and the timer then starts the job as for a day it missed. A run that
-failed has ended, since its mail went out. After three runs cut short in a row the next one is refused, with
-the mail of a failed unit, in case the job is what brings the machine down. It runs again the next day.
+`/var/lib/fleet-backup-mail` when it came to its end. At boot, before the timers, it sets back the stamp of a
+run that never did, and the timer then starts the job as for a day it missed. A run that fails has come to
+its end. One that was stopped by hand, by its time limit or for lack of memory has not: it runs again after
+the next restart, unless another run has ended by then.
+
+After three runs cut short in a row the next one is refused, with the mail of a failed unit, in case the job is
+what brings the machine down. It runs again the next day.
 
 ### Taking the old key off a box
 

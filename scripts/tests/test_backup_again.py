@@ -56,7 +56,7 @@ class Machine:
         return self.stamp(job).stat().st_mtime < time.time() - 86400
 
 
-HALFWAY = "echo begun; sleep 30; echo ended"
+HALFWAY = "sleep 30 & echo begun; wait; echo ended"          # all its processes are there when the signal comes
 
 
 @pytest.fixture
@@ -78,6 +78,12 @@ def test_the_very_first_run_cut_short_is_due_again(machine):
     machine.timer(HALFWAY, signal.SIGTERM)
     machine.boot()
     assert machine.due()
+
+
+def test_a_stopped_job_clears_up_before_its_service_ends(machine):
+    """systemd ends what is left once the service's own process is gone, and the job deletes unpacked dumps as it stops."""
+    code, said = machine.timer("trap 'sleep 0.5; echo cleared' EXIT; " + HALFWAY, signal.SIGTERM)
+    assert code != 0 and "cleared" in said
 
 
 @pytest.mark.parametrize("end", [0, 1, 2])
@@ -128,6 +134,24 @@ def test_after_three_cuts_in_a_row_the_job_is_refused_once(machine):
     machine.timer(HALFWAY, signal.SIGKILL)                     # and a later cut counts from one again
     machine.boot()
     assert machine.timer("echo it ran") == (0, "it ran\n")
+
+
+def test_one_cut_counts_once_however_often_the_machine_restarts(machine):
+    """As when the power flickers: it starts again and again before the timer has started the job."""
+    machine.timer(HALFWAY, signal.SIGKILL)
+    for _ in range(4):
+        machine.boot()
+        assert machine.due()
+    assert machine.timer("echo it ran") == (0, "it ran\n")
+
+
+def test_the_count_holds_with_a_clock_that_starts_far_behind(machine):
+    machine.timer("true")
+    for _ in range(3):
+        machine.timer(HALFWAY, signal.SIGKILL)
+        machine.boot()
+        os.utime(machine.tmp / f"notes/{JOBS[0]}.cuts", (0, 0))
+    assert machine.timer("echo it ran")[0] == 1
 
 
 @pytest.mark.parametrize("job", JOBS)

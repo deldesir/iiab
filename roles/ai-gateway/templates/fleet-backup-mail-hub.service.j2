@@ -8,6 +8,8 @@ Wants=network-online.target
 Type=oneshot
 # a run that never ends would fail nobody and mail nobody
 TimeoutStartSec=8h
+# after a start of the machine the mail bridge takes a few seconds to answer, and a mail sent before that is lost
+ExecStartPre=-/usr/bin/curl -s -o /dev/null --retry 24 --retry-delay 5 --retry-connrefused http://127.0.0.1:8096/health
 ExecStart=/usr/local/sbin/fleet-backup-again run fleet-backup-mail-hub /usr/local/sbin/fleet-backup-mail run hub
 # the job's name in the journal, not that of what runs it
 SyslogIdentifier=fleet-backup-mail

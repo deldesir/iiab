@@ -5,10 +5,12 @@
 #   fleet-backup-again boot JOB...          before the timers start, look for a run that never did
 #
 # A timer counts a day as done the moment it starts its job, and keeps that moment in a stamp. A stamp newer
-# than the note is a run that never ended. The stamp is then set back, and the timer starts the job by itself
-# within minutes, once, as it does for a day when the machine was off. A run that failed has ended: its mail
-# went out. When LIMIT runs in a row were cut short, the next one is refused, since the job may be what
-# brings the machine down. The refusal fails the service, whose notice goes out by mail, and counts as an end.
+# than the note is a run that never came to its end. The stamp is then set back, and the timer starts the job
+# by itself within minutes, once, as it does for a day when the machine was off. A run that fails has come to
+# its end. One that a signal stopped has not, whether a restart sent it, a hand, the time limit or a lack of memory.
+#
+# When LIMIT runs in a row were cut short, the next one is refused, since the job may be what brings the
+# machine down. The refusal fails the service, whose notice goes out by mail, and counts as an end.
 set -uo pipefail
 
 STAMPS=${FLEET_AGAIN_STAMPS:-/var/lib/systemd/timers}      # where systemd keeps the stamps of its timers
@@ -16,6 +18,7 @@ NOTES=${FLEET_AGAIN_NOTES:-/var/lib/fleet-backup-mail}
 LIMIT=3
 
 usage() { echo "usage: $0 run JOB COMMAND... | boot JOB..." >&2; exit 2; }
+note() { touch "$ended"; rm -f "$cuts"; }                  # the last run came to its end, and the count starts over
 what=${1:-}
 [ $# -ge 2 ] || usage
 shift
@@ -23,17 +26,18 @@ mkdir -p "$NOTES"
 
 case $what in
   run)
-    ended=$NOTES/$1.ended cuts=$NOTES/$1.cuts
-    [ -e "$ended" ] || touch -d @0 "$ended"                # the first run of all
-    if [ "$cuts" -nt "$ended" ] && [ "$(wc -l < "$cuts")" -ge "$LIMIT" ]; then
-      echo "$1 was cut short $LIMIT times in a row by a restart, so it waits for its next day." >&2
-      echo "Some machines have no copy of today: the dated folders of each one, in /library/backups/fleet, tell which." >&2
-      touch "$ended"
+    job=$1 ended=$NOTES/$1.ended cuts=$NOTES/$1.cuts
+    shift
+    [ -e "$ended" ] || touch -d '1 week ago' "$ended"      # the first run of all
+    if [ -e "$cuts" ] && [ "$(wc -l < "$cuts")" -ge "$LIMIT" ]; then
+      echo "$job was cut short $LIMIT times in a row, so it waits for its next day." >&2
+      echo "A machine whose own mail of today did not arrive has no new copy." >&2
+      note
       exit 1
     fi
-    shift
+    trap : TERM                                            # a stop reaches the job too, and this waits while it clears up
     "$@"; rc=$?
-    [ $rc -ge 128 ] || touch "$ended"                      # 128 and more: a signal ended it, so it was cut short
+    [ $rc -ge 128 ] || note                                # 128 and more: a signal ended it, so it was cut short
     exit $rc ;;
   boot)
     for job in "$@"; do
@@ -41,9 +45,8 @@ case $what in
       [ -e "$ended" ] && [ "$stamp" -nt "$ended" ] || continue                               # no note: no run has begun yet
       [ "$(systemctl is-active "$job.service" 2> /dev/null)" != activating ] || continue      # it runs now: a timer started by hand
       echo "$job: the run of $(date -r "$stamp" '+%F %H:%M') never ended, its timer starts it again"
-      [ "$cuts" -nt "$ended" ] || : > "$cuts"              # the ones before the last end don't count
       date -Is >> "$cuts"
-      touch -d '2 days ago' "$stamp"
+      touch -r "$ended" -d '2 days ago' "$stamp"           # two days before the note, so another restart does not count this run twice
       sync "$cuts" "$stamp"
     done ;;
   *) usage ;;
