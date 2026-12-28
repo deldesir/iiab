@@ -1,5 +1,8 @@
 [Unit]
 Description=Daily emailed fleet backups (after the boxes' 06:00 bench backup)
+# at boot, before this timer looks at when it last started the job: a run that was cut short
+Wants=fleet-backup-again.service
+After=fleet-backup-again.service
 
 [Timer]
 OnCalendar=*-*-* 06:30:00 America/Port-au-Prince
