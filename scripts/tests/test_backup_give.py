@@ -3,11 +3,14 @@
 databases are stand-ins that come first in the path, every folder the two programs read or write is a
 setting pointed into the test's own tree, and the first test holds the job to that."""
 import gzip
+import http.server
 import io
 import os
 import re
+import shutil
 import subprocess
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -62,7 +65,8 @@ class Lab:
         path = f"{self.bin}:/usr/bin:/bin"
         self.env = {"PATH": path, "LAB": str(tmp), "HOME": str(tmp), "FLEET_GIVE_PATH": path, "FLEET_GIVE_BENCH": str(tmp / "bench"),
                     "FLEET_GIVE_BOX": str(tmp / "box"), "FLEET_GIVE_EXPORTS": str(tmp / "exports"), "FLEET_GIVE_DUMPS": str(tmp / "dumps"),
-                    "FLEET_GIVE_FLOW": str(tmp / "flow"), "FLEET_GIVE_LOCK": str(tmp / "lock")}
+                    "FLEET_GIVE_FLOW": str(tmp / "flow"), "FLEET_GIVE_LOCK": str(tmp / "lock"),
+                    "FLEET_GIVE_PASS": str(tmp / "pass"), "FLEET_GIVE_STATE": str(tmp / "state"), "FLEET_GIVE_QUIET": str(tmp / "quiet")}
 
     def shop(self, enc=False, hours=3):
         end = "-enc.sql.gz" if enc else ".sql.gz"
@@ -82,12 +86,12 @@ class Lab:
     def line(self, host, kind):
         (self.tmp / f"{host}.line").write_text(f"{GIVE} {kind}")
 
-    def job(self, boxes, key=True, more=""):
+    def job(self, boxes, key=True, more="", dry="1"):
         at = {"PASSFILE": "pass", "DEST": "dest-key" if key else "dest", "BOX_BACKUPS": "box", "EXPORTS": "exports", "DUMPS": "dumps", "FLOW": "flow", "BRIDGE_ENV": "bridge", "BENCH": "bench"}
         assert set(at) == set(SETTINGS)
         (self.tmp / "conf").write_text(f'RECIPIENT=me@example.test\nBOXES="{boxes}"\n' + "".join(f"{k}={self.tmp}/{v}\n" for k, v in at.items()) + (f"SSH_KEY={self.tmp}/key\n" if key else "") + more)
         p = subprocess.run(["bash", str(JOB)], env={**self.env, "FLEET_BACKUP_CONF": str(self.tmp / "conf"), "FLEET_BACKUP_PASSDIR": str(self.tmp / "none"),
-                           "TMPDIR": str(self.tmp), "DRY_RUN": "1", "KEEP_WORK": "1"}, capture_output=True, text=True)
+                           "TMPDIR": str(self.tmp), "DRY_RUN": dry, "KEEP_WORK": "1"}, capture_output=True, text=True)
         self.work = Path(re.search(r"workdir kept: (\S+)", p.stdout)[1])
         return p.returncode, p.stdout + p.stderr
 
@@ -210,10 +214,10 @@ def test_the_box_answers_nothing_but_the_one_word(lab):
 def test_who_signs_in_cannot_point_it_at_other_folders(lab):
     """The first lines alone, up to the settings: what they come to with and without a sign-in."""
     text = GIVE.read_text()
-    text = text[:text.index("\nstop() {")] + '\necho "$PATH $BENCH $BOX_BACKUPS $EXPORTS $DUMPS $FLOW $LOCK"\n'
+    text = text[:text.index("\nstop() {")] + '\necho "$PATH $BENCH $BOX_BACKUPS $EXPORTS $DUMPS $FLOW $LOCK $PASS $STATE $QUIET"\n'
     here = subprocess.run(["bash", "-c", text], env=lab.env, capture_output=True, text=True).stdout
     there = subprocess.run(["bash", "-c", text], env={**lab.env, "SSH_CONNECTION": "10.0.0.1 5 10.0.0.2 22"}, capture_output=True, text=True).stdout
-    assert here.count(str(lab.tmp)) == 7 and str(lab.tmp) not in there and "/home/frappe/frappe-bench /library/backups/box /library/backups /var/backups" in there
+    assert here.count(str(lab.tmp)) == 10 and str(lab.tmp) not in there and "/home/frappe/frappe-bench /library/backups/box /library/backups /var/backups" in there and there.endswith(" /etc/iiab/fleet-backup.passphrase /var/lib/fleet /etc/iiab/fleet-quiet\n")
 
 
 def test_a_box_that_cannot_give_a_whole_backup_fails_the_run(lab):
@@ -303,6 +307,98 @@ def test_a_machine_that_turns_the_job_away_is_a_fault_and_one_that_is_off_is_not
             assert says.splitlines()[-1] in out                                             # and ssh's own words are in the log
             rc, out = lab.job("box=hub.example.test", key=key)
             assert (rc, "UNREACHABLE" in out) == ((0, True) if off else (1, False)), (key, says, out)
+
+
+def export(lab, stamp, *parts, hours=2):
+    for part in parts:
+        f = lab.tmp / f"exports/control-plane-{part}-{stamp}.tar.gpg"
+        f.write_text(f"{part} of {stamp}")
+        os.utime(f, (time.time() - hours * 3600,) * 2)
+
+
+def copies(lab, key):
+    out = {p.name: p.read_text() for p in (lab.tmp / ("dest-key" if key else "dest") / "hub.example.test").rglob("*.gpg")}
+    shutil.rmtree(lab.tmp / ("dest-key" if key else "dest"), ignore_errors=True)
+    return out
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["its own key", "root's key"])
+def test_both_files_of_the_hubs_export_leave_the_hub(lab, key):
+    export(lab, "20261227-030401", "export", hours=26)
+    export(lab, "20261228-030425", "records", "rest")
+    (lab.tmp / "exports/control-plane-records-20261229-030000.tar.gpg.part").write_text("being written")
+    (lab.tmp / "exports/control-plane-notes-20261229-030000.tar.gpg").write_text("something else")
+    lab.line("hub.example.test", "hub")
+    rc, out = lab.job("hub=hub.example.test", key=key)
+    assert rc == 0, out
+    assert copies(lab, key) == {f"control-plane-{p}-20261228-030425.tar.gpg": f"{p} of 20261228-030425" for p in ("records", "rest")}
+    for part in ("records", "rest"):                                            # each in a mail of its own, which says what it is
+        assert f"control-plane-{part}-20261228-030425.tar.gpg" in out and (lab.work / f"control-plane-{part}-20261228-030425.tar.gpg").exists()
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["its own key", "root's key"])
+@pytest.mark.parametrize("half", ["records", "rest"])
+def test_half_an_export_fails_the_run_and_the_last_whole_one_goes(lab, key, half):
+    """The names say which one is newer, whatever the files' own dates say."""
+    lab.line("hub.example.test", "hub")
+    export(lab, "20261228-030425", half, hours=30)
+    rc, out = lab.job("hub=hub.example.test", key=key)
+    assert rc == 1 and "FAILED: hub.example.test" in out and copies(lab, key) == {}, out
+    export(lab, "20261227-030401", "records", "rest")
+    export(lab, "20261226-030401", "export", hours=1)
+    rc, out = lab.job("hub=hub.example.test", key=key)
+    assert rc == 1 and "a half of the newest export" in out and "FAILED: hub.example.test" in out, out
+    assert set(copies(lab, key)) == {f"control-plane-{p}-20261227-030401.tar.gpg" for p in ("records", "rest")}
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["its own key", "root's key"])
+def test_an_export_dated_ahead_does_not_hide_the_later_ones(lab, key):
+    """A clock that was wrong for one night: its export would stay the newest for years."""
+    export(lab, "20361228-030000", "records", "rest")
+    export(lab, "20261228-030425", "records", "rest")
+    lab.line("hub.example.test", "hub")
+    rc, out = lab.job("hub=hub.example.test", key=key)
+    assert rc == 0 and set(copies(lab, key)) == {f"control-plane-{p}-20261228-030425.tar.gpg" for p in ("records", "rest")}, out
+
+
+def test_a_mail_carries_its_text_to_the_end(lab):
+    """The real curl, and a mail bridge that keeps what it is sent."""
+    got = []
+
+    class Bridge(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.rfile.read(int(self.headers["Content-Length"])).decode(errors="replace"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Bridge)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    export(lab, "20261228-030425", "records", "rest")
+    lab.line("hub.example.test", "hub")
+    rc, out = lab.job("hub=hub.example.test", more=f"BRIDGE_URL=http://127.0.0.1:{server.server_port}/send-file\n", dry="0")
+    server.shutdown()
+    assert rc == 0 and len(got) == 2, out
+    for part, mail in zip(("records", "rest"), got):
+        assert f'filename="control-plane-{part}-20261228-030425.tar.gpg"' in mail and f"{part} of 20261228-030425" in mail and "me@example.test" in mail
+        assert f"gpg -d control-plane-{part}-20261228-030425.tar.gpg | tar x" in mail and "import-control-plane.sh control-plane-records-20261228-030425.tar.gpg" in mail
+        assert "Keep both in one folder" in mail and "days." in mail
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["its own key", "root's key"])
+def test_a_hub_without_an_export_fails_the_run(lab, key):
+    lab.line("hub.example.test", "hub")
+    rc, out = lab.job("hub=hub.example.test", key=key)
+    assert rc == 1 and "FAILED: hub.example.test" in out, out
+
+
+def test_the_backup_key_and_the_records_key_do_not_open_each_others_door(lab):
+    export(lab, "20261228-030425", "records", "rest")
+    for word in ("which-records", "give-records 20261228-030425", "have-records 20261228-030425 whole"):
+        assert lab.give("hub", word).returncode == 64
+    p = lab.give("records", "give-backup")
+    assert p.returncode == 64 and p.stdout == b""
 
 
 def test_a_box_without_a_bench_hands_over_its_newest_dated_copy(lab):

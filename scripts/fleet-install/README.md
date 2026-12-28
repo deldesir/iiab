@@ -25,12 +25,15 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
    Run it again for a fresh key; `--off` takes the key away.
 4. `restore-drill.sh <host>` — restores that box's newest hub copy onto a scratch site,
    proves ping and login, removes it, prints the timing. Run quarterly.
-5. `export-control-plane.sh`: the whole control plane as one encrypted bundle (inventory, releases,
-   local_vars copies, fleet site, fleet_ops source, Semaphore, the tailnet listener).
-   `fleet-export.timer` runs it nightly: that bundle is the hub's own backup, which the observer's
+5. `export-control-plane.sh`: the whole control plane as two encrypted files. The records hold the inventory,
+   releases, local_vars copies, fleet site, fleet_ops source, Semaphore and the tailnet listener. The rest holds
+   what a hub acts with (the lease signing key, day-code secrets, passphrases) and the machine's other sites.
+   `fleet-export.timer` runs it nightly: these files are the hub's own backup, which the observer's
    `fleet-backup-mail` mails (`BOXES` entry `hub=<address>`).
-6. `import-control-plane.sh`: restores that bundle on another machine and leaves the hub quiet
+6. `import-control-plane.sh`: restores the records on another machine and leaves the hub quiet
    (`scripts/FLEET.md`, "A hub restored from its export").
+7. `take-records.sh`: on a hub that stands by, fetches the other hub's newest records and restores them
+   (`fleet-records.timer`; `scripts/FLEET.md`, "A hub that stands by").
 
 Each script logs to /var/lib/fleet/<name>.log. The fleet command itself, the nightly units
 and the seeder live in scripts/ and scripts/fleet-units/.

@@ -10,7 +10,9 @@ Copies of the systemd units the hub runs; see `scripts/FLEET.md`.
 - `fleet-backup-pull.timer` / `.service`: daily mirror of the observer's backup
   copies onto the hub (`fleet backup-pull`).
 - `fleet-export.timer` / `.service`: nightly control-plane export, the hub's own
-  backup; the observer's `fleet-backup-mail` pulls and mails the newest bundle.
+  backup; the observer's `fleet-backup-mail` pulls and mails the two files of the newest one.
+- `fleet-records.timer` / `.service`: on a hub that stands by, the other hub's newest records, asked for
+  every hour. The fleet_hub role starts it where `fleet_hub_standby_for` names that hub.
 - `uptime-kuma.service`: Uptime Kuma 2.x bound to the tailnet address only
   (`<tailnet-ip>` placeholder), data under `/library/uptime-kuma`.
 

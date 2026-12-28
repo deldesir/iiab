@@ -1,5 +1,6 @@
 """A hub restored from its export stays quiet: the fleet command's gate, the units, the role, and the import
 itself, run in a tree of its own with the machine's programs replaced by ones that write down what they are asked."""
+import fcntl
 import json
 import os
 import re
@@ -299,6 +300,28 @@ def test_an_import_that_did_not_end_keeps_the_hub_quiet(machine, fake):
     assert "did not end" in refused(["--other-hub", "none"]) and not started(fake)
 
 
+def test_a_hub_does_not_act_while_an_import_is_at_work(machine, fake, monkeypatch):
+    quiet(machine)
+    held = os.open(machine, os.O_RDONLY)                  # the folder of the quiet file, as the import holds it
+    fcntl.flock(held, fcntl.LOCK_EX)
+    assert "an import is at work" in refused(["--other-hub", "none"]) and not started(fake)
+    os.close(held)
+    seen, asked = [], fake.run_local
+
+    def run_local(argv):                                  # and no import starts meanwhile, to the last unit
+        fd = os.open(machine, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append("free")
+        except BlockingIOError:
+            seen.append("held")
+        finally:
+            os.close(fd)
+        return asked(argv)
+    monkeypatch.setattr(fake, "run_local", run_local)
+    assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) and set(seen) == {"held"}
+
+
 def own_site(machine, name, **conf):
     p = machine / "sites" / name / "site_config.json"
     p.parent.mkdir(exist_ok=True)
@@ -374,7 +397,10 @@ def test_a_hub_without_a_task_console_acts(machine, fake):
 
 def test_every_unit_the_hub_starts_by_itself_looks_for_the_quiet_file():
     files = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())["fleet_hub_unit_files"]
-    for name in (f for f in files if f.endswith(".service")):
+    waits = "fleet-records.service"                      # the other way round: it runs on a hub that is quiet, or is none yet
+    head = (UNITS / waits).read_text().split("[Service]")[0].splitlines()
+    assert [ln for ln in head if ln.startswith("Condition")] == ["ConditionPathExists=|/etc/iiab/fleet-quiet", "ConditionPathExists=|!/etc/iiab/fleet.yml"]
+    for name in (f for f in files if f.endswith(".service") and f != waits):
         assert QUIET_LINE in (UNITS / name).read_text().split("[Service]")[0].splitlines(), name
     console = (SCRIPTS / "fleet-install" / "semaphore-install.sh").read_text()
     assert "QUIET=/etc/iiab/fleet-quiet" in console and "ConditionPathExists=!$QUIET" in console.split("<<UNIT")[1].split("[Service]")[0]
@@ -398,12 +424,12 @@ def test_the_task_console_installs_on_a_machine_that_never_had_one(tmp_path):
     (True, False, False, "started", "stopped")], ids=["acts", "quiet", "disabled", "new"])
 def test_what_the_role_starts(enabled, inventory, is_quiet, console, timers):
     tasks = yaml.safe_load((ROLE / "tasks" / "enable-or-disable.yml").read_text())
-    known = {"fleet_hub_enabled": enabled, "fleet_hub_console": True, "fleet_hub_files": {"results": [{"stat": {"exists": inventory}}, {"stat": {"exists": is_quiet}}]}}
+    known = {"fleet_hub_enabled": enabled, "fleet_hub_console": True, "fleet_hub_standby_for": "", "fleet_hub_files": {"results": [{"stat": {"exists": inventory}}, {"stat": {"exists": is_quiet}}]}}
     jinja = NativeEnvironment()
     known |= {k: jinja.from_string(v).render(known) for t in tasks for k, v in t.get("ansible.builtin.set_fact", {}).items()}
     units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "name" in t.get("ansible.builtin.systemd", {})}
     assert {n: (jinja.from_string(u["state"]).render(known), jinja.from_string(u["enabled"]).render(known)) for n, u in units.items()} == {
-        "semaphore.service": (console, console == "started"), "{{ item }}": (timers, timers == "started")}
+        "semaphore.service": (console, console == "started"), "{{ item }}": (timers, timers == "started"), "fleet-records.timer": ("stopped", False)}
     order = [t.get("ansible.builtin.systemd", {}).get("name") or ("command" if "ansible.builtin.command" in t else "") for t in tasks]
     assert order.index("semaphore.service") < order.index("command")          # the command's script fills the console's forms
 
@@ -607,7 +633,7 @@ def test_the_restored_site_is_paused_muted_and_knows_no_other_machine(lab):
 
 def test_the_lease_secrets_stay_in_the_bundle_until_they_are_asked_for(lab):
     _, out = lab.run()
-    assert "left in the bundle: the lease signing key and the day-code secrets" in out
+    assert "left in control-plane-export-20261226-030308.tar.gpg: the lease signing key, the day-code secrets" in out
     assert not (lab.etc / "fleet-lease.key").exists() and not (lab.etc / "fleet-lease-codes").exists() and (lab.etc / "fleet-lease.pub").exists()
     assert not list((lab.root / "var/tmp").iterdir())                         # nor in what the run unpacked
     rc, out = lab.run("--lease-secrets")
@@ -697,7 +723,7 @@ def test_an_export_whose_other_site_failed_restores_the_rest(lab):
     next((lab.src / "erp/shop.local").glob("*.sql.gz")).unlink()
     lab.pack()
     rc, out = lab.run("--own-sites")
-    assert rc == 1 and "shop.local: the bundle holds no backup of it" in out and "=== " in out and "what is here" in out
+    assert rc == 1 and "shop.local: the export holds no backup of it" in out and "=== " in out and "what is here" in out
 
 
 def test_a_run_that_stops_on_the_way_says_so_and_the_next_one_ends(lab):
