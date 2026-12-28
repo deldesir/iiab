@@ -53,9 +53,15 @@
   register: fleet_hub_console_gone
   when: not fleet_hub_console
 
-- name: Tell systemd and NGINX that they are gone
-  ansible.builtin.shell: systemctl daemon-reload && nginx -t && systemctl try-reload-or-restart nginx
-  changed_when: true
+- name: Tell systemd that its unit is gone
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: fleet_hub_console_gone.changed
+
+- name: Tell NGINX that its door is gone
+  ansible.builtin.systemd:
+    name: nginx
+    state: reloaded
   when: fleet_hub_console_gone.changed
 
 - name: Put them back when 'fleet_hub_console' is True again (log in /var/lib/fleet/semaphore-install.log)
