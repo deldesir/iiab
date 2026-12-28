@@ -65,6 +65,8 @@ DRY_RUN=${DRY_RUN:-0}              # DRY_RUN=1: build bundles, send nothing
 . "$CONF"
 [ -n "$RECIPIENT" ] && [ -n "$BOXES" ] || { echo "RECIPIENT/BOXES missing in $CONF" >&2; exit 2; }
 [ -s "$PASSFILE" ] || { echo "missing $PASSFILE" >&2; exit 2; }
+with=$SSH_KEY; [ -n "$with" ] || with="root's own key"
+echo "signing in with $with"
 [ -z "$SSH_KEY" ] || [ -s "$SSH_KEY" ] || { echo "SSH_KEY in $CONF names $SSH_KEY, which is not there: make the key, or empty the setting" >&2; exit 2; }
 
 label_of() { echo "${1#*=}"; }                # BOXES entry -> label ("local=<label>", "hub=<ssh-host>" or "<ssh-host>")
@@ -456,4 +458,4 @@ if [ ${#UNREACHABLE[@]} -gt 0 ]; then
     "These did not answer over ssh: ${UNREACHABLE[*]}. Their copy here was not refreshed this run (a hub's export, or a box's data). The hub-only retry runs in the afternoon; the fleet digest reports each copy's age." || true
   exit 0
 fi
-echo "all boxes backed up and mailed"
+echo "all boxes backed up and mailed, signed in with $with"

@@ -171,6 +171,15 @@ def test_both_ways_leave_the_same_copy_and_the_same_bundle(lab, enc):
         (lab.site / "public/files/logo of shop.png").unlink(missing_ok=True)                # the second time: a file taken off the shop leaves the copy too
 
 
+@pytest.mark.parametrize("key", [True, False])
+def test_the_job_says_which_key_it_signed_in_with(lab, key):
+    """A try whose configuration forgot the key would otherwise look like one that used it."""
+    lab.shop()
+    lab.line("shop.example.test", "shop")
+    rc, out = lab.job("shop.example.test", key=key)
+    assert rc == 0 and out.count(f"with {lab.tmp}/key\n" if key else "with root's own key\n") == 2, out
+
+
 def test_with_its_own_key_the_job_offers_no_other_and_asks_one_word(lab):
     lab.shop()
     lab.line("shop.example.test", "shop")
@@ -386,7 +395,7 @@ def test_what_cannot_be_unpacked_or_does_not_fit_fails_the_run(lab):
     assert rc == 1 and "could not be unpacked" in out and not (lab.tmp / "dest-key/shop.example.test").exists(), out
     huge = lab.tmp / "huge"
     with huge.open("wb") as fh:
-        fh.truncate(1 << 50)
+        fh.truncate(1 << 43)
     p = subprocess.run(["tar", "-C", str(lab.tmp), "-S", "--format=gnu", "-cf", "-", "./huge"], capture_output=True, check=True)
     (lab.tmp / "shop.example.test.stream").write_bytes(p.stdout[:-10240] + whole if p.stdout[-10240:].strip(b"\0") == b"" else p.stdout.rstrip(b"\0") + b"\0" * (-len(p.stdout.rstrip(b"\0")) % 512) + whole)
     rc, out = lab.job("shop.example.test")

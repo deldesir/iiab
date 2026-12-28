@@ -459,8 +459,8 @@ One box at a time, with a sign-in open on that box from the owner's laptop until
    that key unknown there. Once it is off every box, it is off the list too.
 
 The way back is on the box, from the sign-in that is still open: `cp -p COPY /root/.ssh/authorized_keys`
-with the copy that step 2 named, and the same with `authorized_keys2` when it named one too. The copies named `authorized_keys.before-DATE` are older, and
-the first of them doesn't have the hub's new key.
+with the copy that step 2 named, and the same with `authorized_keys2` when it named one too. The copies
+named `authorized_keys.before-DATE` are older, and the first of them doesn't have the hub's new key.
 
 ## Adding a box
 
