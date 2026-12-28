@@ -2,6 +2,7 @@
 (fleet-backup-give) run for real, on folders of the test and nowhere else. `ssh`, `sudo` and the
 databases are stand-ins that come first in the path, every folder the two programs read or write is a
 setting pointed into the test's own tree, and the first test holds the job to that."""
+import gzip
 import io
 import os
 import re
@@ -22,6 +23,7 @@ echo "$*" >> "$LAB/ssh.log"
 key=""; while [[ $1 == -* ]]; do case $1 in -i) key=$2; shift 2;; -o|-F|-l|-e) shift 2;; *) shift;; esac; done
 host=${1#root@}; shift
 [ ! -e "$LAB/$host.says" ] || { cat "$LAB/$host.says" >&2; exit 255; }
+[ ! -e "$LAB/$host.drops" ] || [[ "$*" != *"$(cat "$LAB/$host.drops")"* ]] || { echo "client_loop: send disconnect: Broken pipe" >&2; exit 255; }
 [ -n "$key" ] && [ -e "$LAB/$host.line" ] || exec bash -c "$*"
 [ ! -e "$LAB/$host.stream" ] || { cat "$LAB/$host.stream"; exit "$(cat "$LAB/$host.rc" 2>/dev/null || echo 0)"; }
 SSH_ORIGINAL_COMMAND="$*" exec bash -c "$(cat "$LAB/$host.line")"
@@ -38,6 +40,11 @@ esac
 """
 # The folders of a real machine that the job names as defaults; the test's configuration sets every one.
 SETTINGS = ("PASSFILE", "DEST", "BOX_BACKUPS", "EXPORTS", "DUMPS", "FLOW", "BRIDGE_ENV", "BENCH")
+
+
+def dump(text):
+    """What a file of a backup holds here: its own name, and packed when it is a dump."""
+    return gzip.compress(text.encode(), mtime=0) if text.endswith(".sql.gz") else text.encode()
 
 
 class Lab:
@@ -62,7 +69,7 @@ class Lab:
         for stamp, age in (("20261227_060008", hours + 24), ("20261228_060008", hours)):
             for name in (f"{stamp}-site_local-database{end}", f"{stamp}-site_local-site_config_backup{'-enc' * enc}.json"):
                 f = self.site / "private/backups" / name
-                f.write_text(name)
+                f.write_bytes(dump(name))
                 os.utime(f, (time.time() - age * 3600,) * 2)
         (self.site / "public/files/logo of shop.png").write_text("logo")
         (self.site / "public/files/logo of shop.png").chmod(0o644)
@@ -134,7 +141,7 @@ def test_the_jobs_own_key_brings_the_nights_whole_backup(lab, enc):
     note = mine.pop("RESTORE.txt").decode()
     db = "20261228_060008-site_local-database" + ("-enc.sql.gz" if enc else ".sql.gz")
     assert set(mine) == {db, f"20261228_060008-site_local-site_config_backup{'-enc' * enc}.json", "uploaded-files.tar.gz", "extenddb-nightly.dump", "extenddb_catalog-nightly.dump"}
-    assert mine[db].decode() == db and mine["extenddb-nightly.dump"] == b"dump of extenddb\n"      # last night's set, and not the one before
+    assert mine[db] == dump(db) and mine["extenddb-nightly.dump"] == b"dump of extenddb\n"      # last night's set, and not the one before
     assert ("--backup-encryption-key 'own-key'" in note) == enc and "never-this" not in note and "stand-in's databases" in note
     with tarfile.open(fileobj=io.BytesIO(mine["uploaded-files.tar.gz"])) as t:
         names = {m.name: m for m in t.getmembers()}
@@ -304,17 +311,36 @@ def test_a_box_without_a_bench_hands_over_its_newest_dated_copy(lab):
         assert 'tar -xzpf "$f" -C /' in got["RESTORE.txt"].decode()
 
 
+def test_root_s_own_key_says_too_when_the_flow_engines_database_is_not_there(lab):
+    """As with the job's key: the rest is mailed and the run fails, since nobody reads a night's journal when all is said to be well."""
+    lab.shop()
+    (lab.tmp / "flow").mkdir()
+    for how in ("databases", "psql-fails", "shop.example.test.drops"):                       # the last: the line drops as the box is asked whether it has one
+        (lab.tmp / how).write_text("test -d" if how.endswith("drops") else "")
+        rc, out = lab.job("shop.example.test", key=False)
+        assert rc == 1 and "mailed without the flow engine's database" in out and "FAILED: shop.example.test" in out
+        assert "20261228_060008-site_local-database.sql.gz" in lab.bundle("shop.example.test")
+    (lab.tmp / "shop.example.test.drops").unlink()
+    (lab.tmp / "flow").rmdir()
+    assert lab.job("shop.example.test", key=False)[0] == 0
+
+
 @pytest.mark.parametrize("key", [True, False])
 def test_a_dump_still_being_written_is_not_the_nights_backup(lab, key):
     lab.shop(hours=20)
     lab.line("shop.example.test", "shop")
     made = lab.site / "private/backups"
-    (made / "20261228_190000-site_local-database.sql.gz").write_text("the first half")      # no copy of the site's settings beside it yet
+    (made / "20261228_190000-site_local-database.sql.gz").write_bytes(dump("x.sql.gz")[:9])      # no copy of the site's settings beside it yet
     (made / "20261228_200000-site_local-partial-database.sql.gz").write_text("two tables")
     (made / "20261228_200000-site_local-site_config_backup.json").write_text("{}")
     rc, out = lab.job("shop.example.test", key=key)
     assert rc == 0 and "20261228_060008-site_local-database.sql.gz" in lab.bundle("shop.example.test") and "STALE 20h" in out, out
     (made / "20261228_190000-site_local-site_config_backup.json").write_text("{}")
+    for cut in (dump("x.sql.gz")[:9], b""):                                                  # its set looks finished, and the dump is cut short or empty
+        (made / "20261228_190000-site_local-database.sql.gz").write_bytes(cut)
+        rc, out = lab.job("shop.example.test", key=key)
+        assert rc == 1 and "20261228_190000-site_local-database.sql.gz is not whole" in out, out
+    (made / "20261228_190000-site_local-database.sql.gz").write_bytes(dump("x.sql.gz"))
     rc, out = lab.job("shop.example.test", key=key)
     assert rc == 0 and "20261228_190000-site_local-database.sql.gz" in lab.bundle("shop.example.test") and "STALE" not in out, out
 

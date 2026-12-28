@@ -305,7 +305,10 @@ shop_by_shell() {  # root's own key: the job runs its commands on the box
 
   # The flow engine's database, on a box that carries it (its contacts, messages and flows live
   # nowhere else): dumped on the box, root-only, and taken into the same bundle.
-  if on "$box" "test -d $FLOW && sudo -u postgres psql -Atc \"select 1 from pg_database where datname='temba'\" | grep -q 1"; then
+  local has=0; on "$box" "test -d $FLOW" || has=$?          # 1 says that there is none, anything else that nobody could look
+  if [ "$has" -eq 1 ]; then :
+  elif [ "$has" -ne 0 ] || ! on "$box" "sudo -u postgres psql -Atc \"select 1 from pg_database where datname='temba'\" | grep -q 1"; then MISSING="the flow engine's database"
+  else
     if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc temba > $DUMPS/temba-nightly.dump.new && mv -f $DUMPS/temba-nightly.dump.new $DUMPS/temba-nightly.dump"; then
       pull "$box" "$DUMPS/temba-nightly.dump" "$out/" && flow=$out/temba-nightly.dump
     fi
@@ -361,6 +364,8 @@ backup_box() {
   echo "== $label -> $to"
   local db="" prefix="" mtime="" age_h warn="" flow="" store="" native="" out=$DEST/$label/$STAMP
   if [ -n "$SSH_KEY" ] && [ "$box" != local ]; then shop_by_key || return 1; else shop_by_shell || return 1; fi
+  # A dump that is empty or cut short passes for a backup until the day it is needed. (One sealed with the site's own key can't be looked into here.)
+  case $db in *-enc.sql.gz) [ -s "$out/$(basename "$db")" ] ;; *) gzip -t "$out/$(basename "$db")" ;; esac || { echo "  the database backup $(basename "$db") is not whole" >&2; return 1; }
   age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
 
