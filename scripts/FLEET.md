@@ -135,8 +135,8 @@ alerts like an outage (the command itself exits 1 only with `--strict`).
 `fleet updates` shows whether a security update really reached each machine. It reads the lists apt keeps
 there and fetches nothing. A build behind the newest security one reads `BEHIND`, a php-fpm that still runs
 replaced files is named with the command that restarts it, and lists older than a week are said, since they
-may miss an update. The nightly check judges the same facts: it warns when an automatic update ran and left
-one waiting, never for one that came out since.
+may miss an update. The nightly check judges the same facts: it warns when an automatic update left one waiting
+or when none has ended well for a day, never for one that came out since.
 
 ## Releases and upgrades
 

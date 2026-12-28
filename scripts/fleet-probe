@@ -58,11 +58,13 @@ echo "hardening=$(if grep -qs '^hardening_installed:[[:space:]]*[Tt]rue' "${IIAB
 echo "python_version=$(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)"
 # PHP and the security updates that wait, from the lists apt already has: nothing is fetched or installed.
 # php= has one entry for each php-fpm (or the php command where there is no php-fpm), its fields divided by "|":
-# the package, its build, the newest security build when that one is newer, hold when apt is told to keep it, the
-# state of the service, whether it starts at boot, when it started, when the build came, and the files it runs that
-# an update has replaced since. security_left says whether the last automatic update left some of them behind.
-echo "os_release=$(. "${OS_RELEASE:-/etc/os-release}" 2>/dev/null; echo "${PRETTY_NAME:-}")"
-timeout 60 /usr/bin/python3 - "${ROOT:-}" 2>/dev/null <<'PY'
+# the package, its build, the newest security build when that one is newer, why it would stay (hold when apt is told
+# to keep it, left when the last automatic update passed it over, foreign when the distribution offers no such
+# build), the state of the service, whether it starts at boot, when it started, when the build came, and the files
+# it runs that an update has replaced since. security_left counts what the last automatic update left behind.
+# When apt cannot be read, os_release stands alone: the check takes that for a fault.
+echo "os_release=$(sed -n 's/^PRETTY_NAME=//p' "${OS_RELEASE:-/etc/os-release}" 2>/dev/null | tr -d '"')"
+timeout 45 /usr/bin/python3 - "${ROOT:-}" 2>/dev/null <<'PY'
 import glob, os, re, subprocess, sys, time
 import apt_pkg
 root = sys.argv[1]
@@ -98,21 +100,39 @@ def service(name):
         pass
     return [about.get("ActiveState", ""), about.get("UnitFileState", ""), about.get("ExecMainStartTimestamp", "").lstrip("@")], sorted(replaced)
 
+def from_distribution(package):
+    """Whether Ubuntu or Debian offers this build or a later one: a PHP from elsewhere gets no security build of theirs."""
+    return any(re.match("Ubuntu|Debian|Raspbian", f.origin or "") for v in package.version_list
+               if apt_pkg.version_compare(v.ver_str, package.current_ver.ver_str) >= 0 for f, _ in v.file_list)
+
+# the security lists apt fetched; Ubuntu's paid extra (esm) is not the one that every machine gets
+index = max((f for f in glob.glob(root + "/var/lib/apt/lists/*-security_*Release") if "/esm." not in f), key=when, default="")
+updated = when(root + "/var/lib/apt/periodic/upgrade-stamp")      # written when an automatic update ends well
+try:
+    with open(root + "/var/lib/unattended-upgrades/kept-back") as names:      # what that run passed over, absent when nothing
+        kept = {name.split(":")[0] for name in names.read().split()}
+except OSError:
+    kept = set()
 installed = [p for p in apt_pkg.Cache(None).packages if p.current_ver]
-waiting = sum(1 for p in installed if newer_security(p))
+waiting = {p.name for p in installed if newer_security(p)}
+left = waiting if updated > when(index, "st_ctime") else waiting & kept
+
+def stays(package):
+    if package.selected_state == apt_pkg.SELSTATE_HOLD:
+        return "hold"
+    return "left" if package.name in left else "" if not index or from_distribution(package) else "foreign"
+
 php = [p for p in installed if re.fullmatch(r"php\d+\.\d+-fpm", p.name)] or [p for p in installed if re.fullmatch(r"php\d+\.\d+-cli", p.name)]
 rows = []
 for p in sorted(php, key=lambda p: p.name):
     state, replaced = service(p.name) if p.name.endswith("-fpm") else (["", "", ""], [])
     came = max(map(when, glob.glob(root + "/var/lib/dpkg/info/" + p.name + "*.list")), default=0)
-    rows.append("|".join([p.name, p.current_ver.ver_str, newer_security(p), "hold" if p.selected_state == apt_pkg.SELSTATE_HOLD else "",
+    rows.append("|".join([p.name, p.current_ver.ver_str, newer_security(p), stays(p),
                           *state, str(came), ",".join(replaced)]))
-index = max(glob.glob(root + "/var/lib/apt/lists/*-security_*Release"), key=when, default="")
-updated = when(root + "/var/lib/apt/periodic/upgrade-stamp")      # written when an automatic update ends well
 now = time.time()
 print("php=" + (" ".join(rows) or "none"))
-print("security_updates=" + (str(waiting) if index else "no list"))
-print("security_left=%d" % (waiting > 0 and updated > when(index, "st_ctime")))
+print("security_updates=" + (str(len(waiting)) if index else "no list"))
+print("security_left=%d" % len(left))
 print("security_list_h=" + ("%d" % ((now - when(index)) / 3600) if index else ""))
 print("auto_update_h=" + ("%d" % ((now - updated) / 3600) if updated else "never"))
 PY

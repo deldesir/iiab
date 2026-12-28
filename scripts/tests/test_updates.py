@@ -13,7 +13,7 @@ OLD, NEW = "8.3.6-0ubuntu0.24.04.14", "8.3.6-0ubuntu0.24.04.15"
 NOON = int(dt.datetime(2026, 12, 22, 17, 0, tzinfo=dt.timezone.utc).timestamp())      # noon in Haiti
 UP_TO_DATE = {"os_release": "Ubuntu 24.04.5 LTS", "php": f"php8.3-fpm|{NEW}|||active|enabled|{NOON}|{NOON - 9}|", "security_updates": "0",
               "security_left": "0", "security_list_h": "20", "auto_update_h": "9"}
-HELD = {"php": f"php8.3-fpm|{OLD}|{NEW}|hold|active|enabled|{NOON}|{NOON - 9}|", "security_updates": "2", "security_left": "1"}
+HELD = {"php": f"php8.3-fpm|{OLD}|{NEW}|hold|active|enabled|{NOON}|{NOON - 9}|", "security_updates": "2", "security_left": "2"}
 
 needs_apt = pytest.mark.skipif(subprocess.run(["/usr/bin/python3", "-c", "import apt_pkg"], capture_output=True).returncode != 0,
                                reason="the system's Python has no apt module")
@@ -64,18 +64,53 @@ def probe(root) -> dict:
 def test_the_probe_finds_a_php_held_one_build_behind(machine):
     raw = probe(machine)
     php = updates.php_of(raw)
-    assert [(p["package"], p["build"], p["newer"], p["hold"], p["came"]) for p in php] == [("php8.3-fpm", OLD, NEW, "hold", str(NOON))]
+    assert [(p["package"], p["build"], p["newer"], p["stays"], p["came"]) for p in php] == [("php8.3-fpm", OLD, NEW, "hold", str(NOON))]
     assert raw["security_updates"] == "2"        # php and libexpat1, whose fix a later build outside security has overtaken; never nano
     assert raw["auto_update_h"] == "never" and raw["security_left"] == "0" and raw["security_list_h"] == "0"
 
 
+def install(machine, build, state="install"):
+    status = machine / "var/lib/dpkg/status"
+    status.write_text(package("php8.3-fpm", build, f"Status: {state} ok installed\n") + status.read_text().split("\n\n", 1)[1])
+
+
 @needs_apt
-def test_an_update_is_left_behind_only_when_the_automatic_run_came_after_the_list(machine):
-    stamp, now = machine / "var/lib/apt/periodic/upgrade-stamp", dt.datetime.now().timestamp()
+def test_an_update_is_left_behind_when_the_automatic_run_came_after_the_list_or_names_it(machine):
+    stamp, kept, now = machine / "var/lib/apt/periodic/upgrade-stamp", machine / "var/lib/unattended-upgrades/kept-back", dt.datetime.now().timestamp()
+    install(machine, OLD)
     stamp.write_text("")
-    for ran, left in ((now - 7200, "0"), (now + 60, "1")):
+    kept.parent.mkdir(parents=True)
+    # the list was fetched again since the run, which alone would read as "came out since"
+    for ran, names, left, stays in ((now - 7200, "", "0", ""), (now + 60, "", "2", "left"), (now - 7200, "nano php8.3-fpm", "1", "left"), (now - 7200, "libexpat1", "1", "")):
+        kept.write_text(names)
         os.utime(stamp, (ran, ran))
-        assert probe(machine)["security_left"] == left
+        raw = probe(machine)
+        assert (raw["security_left"], updates.php_of(raw)[0]["stays"]) == (left, stays)
+
+
+@needs_apt
+def test_a_php_that_the_distribution_does_not_offer_is_told_apart(machine):
+    for build, stays in (("8.3.30-1+ubuntu24.04.1+deb.sury.org+1", "foreign"), (NEW, "")):
+        install(machine, build)
+        (php,) = updates.php_of(probe(machine))
+        assert (php["newer"], php["stays"]) == ("", stays)
+
+
+@needs_apt
+def test_the_paid_list_does_not_make_an_old_one_look_fresh(machine):
+    lists = machine / "var/lib/apt/lists"
+    old = dt.datetime.now().timestamp() - 40 * 86400
+    os.utime(lists / "test.example_ubuntu_dists_noble-security_InRelease", (old, old))
+    (lists / "esm.ubuntu.com_apps_ubuntu_dists_noble-apps-security_InRelease").write_text("Origin: UbuntuESMApps\nSuite: noble-apps-security\n")
+    assert probe(machine)["security_list_h"] == "960"
+
+
+@needs_apt
+def test_an_apt_that_cannot_be_read_is_a_warning_and_not_silence(machine):
+    (machine / "etc/apt/sources.list").write_text("nonsense\n")
+    raw, said = probe(machine), []
+    updates.judge_updates({}, raw, lambda level, code, message: said.append((level, message)))
+    assert raw["security_updates"] == "" and [level for level, _ in said] == ["WARN"] and "could not be read" in said[0][1]
 
 
 @needs_apt
@@ -97,6 +132,7 @@ def test_an_older_probe_has_no_finding():
 
 def test_a_held_build_is_a_warning_with_its_way_out():
     (php, waiting) = findings(**HELD)
+    assert waiting[1].endswith("left 2, and /var/log/unattended-upgrades on the box says why")
     assert php[0] == "WARN" and OLD in php[1] and NEW in php[1] and "apt-mark unhold php8.3-fpm" in php[1]
     assert waiting[0] == "WARN" and waiting[1].startswith("2 security updates waiting") and "unattended-upgrades" in waiting[1]
 
@@ -107,10 +143,18 @@ def test_an_update_that_came_out_since_is_no_warning():
     assert said[1][1].startswith("1 security update waiting")
 
 
+@pytest.mark.parametrize("ran, words", [("31", "for 31 hours"), ("never", "yet")])
+def test_an_update_that_waits_while_no_automatic_run_ends_well_is_a_warning(ran, words):
+    said = findings(php=f"php8.3-fpm|{OLD}|{NEW}||active|enabled|{NOON}|{NOON}|", security_updates="1", auto_update_h=ran)
+    assert [level for level, _ in said][:2] == ["WARN", "WARN"] and all(f"no automatic update has ended well {words}" in m for _, m in said[:2])
+
+
 @pytest.mark.parametrize("more, words", [
     ({"php": f"php8.3-fpm|{NEW}|||active|enabled|{NOON - 99}|{NOON}|php-fpm8.3,opcache.so"}, "still runs files that an update replaced (php-fpm8.3, opcache.so)"),
     ({"php": f"php8.3-fpm|{NEW}|||failed|enabled|{NOON}|{NOON}|"}, "php8.3-fpm is failed"),
-    ({"security_updates": "no list", "security_list_h": ""}, "name no security updates"),
+    ({"security_updates": "no list", "security_list_h": ""}, "has no list of security updates"),
+    ({"php": f"php8.3-fpm|8.3.30-1+sury|||active|enabled|{NOON}|{NOON}|".replace("|||", "||foreign|")}, "comes from no source of the distribution"),
+    ({"php": "", "security_updates": "", "security_left": ""}, "apt could not be read"),
     ({"security_list_h": "200"}, "8 days old"),
     ({"auto_update_h": "97"}, "last ended well 4 days ago"),
     ({"auto_update_h": "never"}, "have never ended well")])
@@ -136,6 +180,27 @@ def test_the_command_prints_a_line_per_machine_and_names_the_one_behind(scratch,
     assert "no answer" in hotel
     assert out.splitlines()[-1] == "UPDATES-LOOK box-002 (not read: box-003)"
     assert not any("mv " in c[2] or "apt" in c[2].split("\n")[0] for c in fake.calls if c[0] == "run_on")
+
+
+def test_the_last_line_is_never_ok_when_a_machine_was_not_read(scratch, fake, capsys):
+    for host in ("hub", "shop"):
+        fake.hosts[f"{host}.example.test"]["run"]["targets="] = answer(kernel_newest="")
+    fake.hosts["hotel-tailnet.example.test"]["run"] = {}
+    cli.main(["updates"])
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "UPDATES-UNREAD box-003" and "needed" not in out      # and an unknown kernel asks for no restart
+    fake.hosts["hotel-tailnet.example.test"]["run"]["targets="] = answer(php="", security_updates="")
+    cli.main(["updates"])
+    assert capsys.readouterr().out.splitlines()[-1] == "UPDATES-LOOK box-003"
+
+
+def test_an_offline_machine_answers_only_while_its_report_is_fresh(scratch, monkeypatch):
+    box, raw = {"id": "box-003", "mode": "push"}, checks.parse_probe(answer()[1], [])
+    for hours, read in ((2, True), (60 * 24, False)):
+        when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
+        monkeypatch.setattr(checks, "latest_report", lambda _box, when=when: {"checked_at": when.isoformat(timespec="seconds"), "raw": raw})
+        got, why = updates.read(box)
+        assert (got is not None) == read and (read or "1440 hours old" in why)
 
 
 def test_two_records_of_one_machine_are_one_line(scratch, fake, capsys):

@@ -13,7 +13,8 @@ from .transport import run_on
 
 LIST_DAYS = 7      # the distribution writes its security list again most days: an older one was not fetched
 UPDATE_DAYS = 3    # the automatic updates run every night
-PHP = ("package", "build", "newer", "hold", "state", "at_boot", "started", "came", "replaced")
+NIGHT_H = 30       # a night and its margin: after that, "the next one brings it" is no longer a promise
+PHP = ("package", "build", "newer", "stays", "state", "at_boot", "started", "came", "replaced")
 
 
 def php_of(raw: dict) -> list[dict]:
@@ -28,27 +29,30 @@ def hours(value) -> int | None:
 def judge_updates(box: dict, raw: dict, f) -> None:
     """The findings of the check. An update that came out since the last automatic run is no fault: tonight's
     brings it. One that the last run left behind is. A practice machine that was off has nothing to answer for."""
-    if not raw.get("security_updates"):        # a probe from before these readings
-        return
     level = "INFO" if box.get("vm") else "WARN"
-    left = raw.get("security_left") == "1"
+    if not raw.get("security_updates"):
+        if raw.get("os_release"):              # a probe from before these readings sends neither
+            f(level, "updates", "apt could not be read on this box, so nothing says which security updates wait: apt-get check on the box says why")
+        return
+    age, ran, left = hours(raw.get("security_list_h")), hours(raw.get("auto_update_h")), hours(raw.get("security_left")) or 0
+    late = "" if ran is not None and ran <= NIGHT_H else "no automatic update has ended well " + ("yet" if ran is None else f"for {ran} hours")
     for php in php_of(raw):
         if php["newer"]:
-            why = (f"apt is told to keep it (on the box: apt-mark unhold {php['package']})" if php["hold"] else
-                   "the last automatic update left it" if left else "the next automatic update brings it")
-            f(level if left or php["hold"] else "INFO", "php", f"{php['package']} {php['build']} is behind the security build {php['newer']}: {why}")
+            why = {"hold": f"apt is told to keep it (on the box: apt-mark unhold {php['package']})", "left": "the last automatic update left it"}.get(php["stays"]) or late
+            f(level if why else "INFO", "php", f"{php['package']} {php['build']} is behind the security build {php['newer']}: {why or 'the next automatic update brings it'}")
+        elif php["stays"] == "foreign":
+            f(level, "php", f"{php['package']} {php['build']} comes from no source of the distribution, so its security updates do not reach it")
         if php["replaced"]:
             f(level, "php", f"{php['package']} still runs files that an update replaced ({php['replaced'].replace(',', ', ')}): on the box, systemctl restart {php['package']}")
         if php["at_boot"] == "enabled" and php["state"] != "active":
             f(level, "php", f"{php['package']} is {php['state'] or 'in no state systemd knows'}")
     if raw["security_updates"] == "no list":
-        f(level, "updates", "the package sources of this box name no security updates, so none ever come")
+        f(level, "updates", "apt on this box has no list of security updates, so none come: its sources name none, or the list was never fetched")
         return
     waiting = hours(raw["security_updates"])
     if waiting:
-        f(level if left else "INFO", "updates", f"{waiting} security update{'s' if waiting > 1 else ''} waiting: "
-          + ("the last automatic update left them, and /var/log/unattended-upgrades on the box says why" if left else "the next automatic update brings them"))
-    age, ran = hours(raw.get("security_list_h")), hours(raw.get("auto_update_h"))
+        f(level if left or late else "INFO", "updates", f"{waiting} security update{'s' if waiting > 1 else ''} waiting: "
+          + (f"the last automatic update left {left}, and /var/log/unattended-upgrades on the box says why" if left else late or "the next automatic update brings what is new"))
     if age is not None and age > LIST_DAYS * 24:
         f(level, "updates", f"the list of security updates on this box is {age // 24} days old, so a newer one may be missed: apt update on the box says why")
     if ran is None or ran > UPDATE_DAYS * 24:
@@ -77,7 +81,11 @@ def read(box: dict) -> tuple[dict | None, str]:
     if box["mode"] == "push":
         report = latest_report(box) or {}
         raw = report.get("raw") or {}
-        return (raw, "") if raw.get("security_updates") else (None, "its last report does not say (its agent is older, or it never reported)")
+        if not raw.get("os_release"):
+            return None, "its last report does not say (its agent is older, or it never reported)"
+        when = dt.datetime.fromisoformat(str(report.get("checked_at") or "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
+        old = (dt.datetime.now(dt.timezone.utc) - when.replace(tzinfo=when.tzinfo or dt.timezone.utc)).total_seconds() / 3600
+        return (raw, "") if old < float(box.get("heartbeat_sla_hours") or 30) else (None, f"its last report is {old:.0f} hours old")
     if box.get("vm"):
         from .vm import OFF_STATES, vm_state
         if vm_state(box) in OFF_STATES:
@@ -86,7 +94,7 @@ def read(box: dict) -> tuple[dict | None, str]:
     raw = parse_probe(out, [])
     if "uptime_s=" not in out:
         return None, "no answer: " + ((out.strip().splitlines() or [f"ssh exit {rc}"])[-1]).strip()[:120]
-    return (raw, "") if raw.get("security_updates") else (None, "apt could not be read there")
+    return raw, ""
 
 
 def cmd_updates(a, inv) -> int:
@@ -110,15 +118,16 @@ def cmd_updates(a, inv) -> int:
         if any(level == "WARN" for level, _ in findings) or any(p["newer"] for p in php):
             look.append(box["id"])
         why = (raw.get("reboot_for") or "").strip(",")
-        restart = f"needed{f' ({why})' if why else ''}" if raw.get("reboot_required") == "1" or raw.get("kernel_running") != raw.get("kernel_newest") else "no"
-        rows.append((name, raw.get("os_release") or "?", " + ".join(p["build"] + (" BEHIND" if p["newer"] else "") for p in php) or "none",
-                     " + ".join(fpm_words(p, tz) for p in php) or "-", raw["security_updates"], restart))
+        runs, newest = raw.get("kernel_running"), raw.get("kernel_newest")
+        restart = f"needed{f' ({why})' if why else ''}" if raw.get("reboot_required") == "1" or (runs and newest and runs != newest) else "no"
+        rows.append((name, raw.get("os_release") or "?", " + ".join(p["build"] + (" BEHIND" if p["newer"] else "") for p in php) or ("none" if raw.get("php") else "?"),
+                     " + ".join(fpm_words(p, tz) for p in php) or "-", raw.get("security_updates") or "not read", restart))
     head = ("box", "system", "PHP build", "php-fpm started", "security updates waiting", "restart")
     wide = [max(len(r[i]) for r in [head, *(r for r in rows if len(r) == len(head))]) for i in range(len(head))]
     wide[0] = max(len(r[0]) for r in [head, *rows])
     for row in (head, *rows):
         print("  ".join(cell.ljust(width) for cell, width in zip(row, wide, strict=False)).rstrip())
     print(*(["", *notes] if notes else []), sep="\n")
-    said = f"UPDATES-LOOK {','.join(look)}" if look else "UPDATES-OK" if len(unread) < len(boxes) else "UPDATES-UNREAD"
-    print(paint(said, "red" if look or said == "UPDATES-UNREAD" else "green") + (f" (not read: {','.join(unread)})" if unread else ""))
+    said = f"UPDATES-LOOK {','.join(look)}" if look else f"UPDATES-UNREAD {','.join(unread)}" if unread else "UPDATES-OK"
+    print(paint(said, "green" if said == "UPDATES-OK" else "red") + (f" (not read: {','.join(unread)})" if look and unread else ""))
     return 0
