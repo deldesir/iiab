@@ -49,9 +49,9 @@ NOT_TAKEN = {"var/lib/fleet/ssh/root@shop": "a connection", "var/lib/fleet/stand
 SUDO = r"""#!/bin/bash
 case "$*" in
   *"bench --site "*" backup"*) site=$(sed -E 's/.*--site ([^ ]+) backup.*/\1/' <<< "$*"); d=$HUB/home/frappe/frappe-bench/sites/$site/private/backups
-      [ ! -e "$d/../../../$site.none" ] || exit 0
+      mkdir -p "$d"; [ ! -e "$d/../../../$site.none" ] || exit 0
       e=""; [ ! -e "$d/../../../$site.enc" ] || e=-enc
-      mkdir -p "$d"; echo "dump of $site" | gzip > "$d/20261228_030000-x-database$e.sql.gz"; for x in files private-files; do tar -cf "$d/20261228_030000-x-$x$e.tar" -T /dev/null; done ;;
+      echo "dump of $site" | gzip > "$d/20261228_030000-x-database$e.sql.gz"; for x in files private-files; do tar -cf "$d/20261228_030000-x-$x$e.tar" -T /dev/null; done ;;
   *pg_dump*) echo "tasks" ;;
   *"rev-parse HEAD"*) echo 0123456789012345678901234567890123456789 ;;
   *"remote get-url"*) echo https://user:secret-token@example.test/app.git ;;
@@ -212,8 +212,9 @@ def test_a_site_that_encrypts_its_backups_goes_too_and_one_that_left_none_is_sai
     assert hub.export()[0] == 0                                                 # a plain dump of an earlier night stays on the bench
     for flag, warned, there in ((".enc", False, {"20261228_030000-x-database-enc.sql.gz", "20261228_030000-x-files-enc.tar", "20261228_030000-x-private-files-enc.tar", "site_config.json"}), (".none", True, set())):
         (sites / f"shop.local{flag}").touch()
-        for f in (sites / "shop.local/private/backups").iterdir():
+        for f in list((sites / "shop.local/private/backups").iterdir()):
             os.utime(f, (time.time() - 86400,) * 2)
+            f.rename(f.with_name(f.name.replace("20261228", "20261227")))
         for f in hub.exports():
             (hub.out / f).unlink()
         rc, out = hub.export()
