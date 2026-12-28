@@ -214,6 +214,11 @@ def test_the_agent_does_not_take_again_a_release_the_box_went_back_from(tmp_path
     shutil.rmtree(tmp_path / "upgrades")
     ran("20261204T010000", "2026.12-r2", "rolled-back", "migrate site.local")
     assert "went back from it (migrate site.local)" in says()
+    shutil.rmtree(tmp_path / "upgrades")
+    ran("20261205T010000", "2026.12-r2", "rolled-back")
+    with open(tmp_path / "upgrades" / "20261205T010000" / "record.env", "a") as record:
+        record.write("ROLLBACK_STARTED=20261205T090000\n")                    # someone took it back by hand
+    assert "went back from it (a person went back from it)" in says()
 
 
 def test_the_agent_reads_the_probe_as_the_hub_does(tmp_path):

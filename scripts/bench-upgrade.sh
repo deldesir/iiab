@@ -53,13 +53,14 @@ HOLD=${HOLD:-/var/backups/bench-upgrade}
 # The open upgrade (see above): one line, RUN=<the run's folder under $HOLD>. The services' condition
 # and the unit that goes back name the same path (roles/erpnext/tasks/upgrade-return.yml).
 OPEN=${OPEN:-/root/bench-upgrade.open}
+TRYING=${OPEN%.open}.trying   # its name from the moment the new release opens until its web service has answered: the services start, and a run cut off there is taken up again
 RETURN_UNIT=bench-upgrade-return.service
 KEEP=${KEEP:-$B.before}       # the running release, whole, on the bench's own disk: going back is a rename
 PIECES="apps env sites/assets"
 SELF=$(cat "$0")
 if [ "${RETURN:-0}" = 1 ]; then
   # shellcheck source=/dev/null
-  . "$OPEN" && . "$RUN/return.env" || { echo "UPGRADE-FAILED: $OPEN names no run that can be read, so nothing was put back"; exit 1; }
+  if [ -e "$OPEN" ]; then . "$OPEN"; else . "$TRYING"; fi && hold=$RUN && . "$RUN/return.env" || { echo "UPGRADE-FAILED: $OPEN names no run that can be read, so nothing was put back"; exit 1; }
 fi
 # Apps: every app the bench has installed (sites/apps.txt), so a box carrying extra apps is
 # covered and one without them is not blocked. APPS=... in the environment overrides.
@@ -99,9 +100,11 @@ val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
 step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
 STAGE=""; AHEAD=""            # the folders of the downloads and of the new code
+OFFLINE=0                     # 1 once this run keeps yarn to its cache
 KEPT=0                        # 1 once this run copies the release to $KEEP: it goes when this run ends, unless the way back still needs it
 OPENED=0                      # 1 once this run says in $OPEN that it is under way
 SWAPPED=0                     # 1 from the moment uv and bench are the new ones until the upgrade is open
+under_way() { [ -e "$OPEN" ] || [ -e "$TRYING" ]; }
 fail() {
   trap '' TERM INT HUP        # this puts things right: nothing cuts it short
   local why="$*"
@@ -112,7 +115,7 @@ fail() {
     printf '%s' "$why" > "$hold/why"
     # a migrate that is still at work would write into what is put back (and the lock is not free before it ends)
     for s in $SITES; do pkill -TERM -u "$U" -f "frappe.utils.bench_helper frappe --site $s migrate"; done
-    jobs -p | xargs -r kill 2>/dev/null; wait
+    jobs -p | xargs -r kill 2>/dev/null; end_try; wait
     exec 9>&-
     systemctl start "$RETURN_UNIT" || echo "$RETURN_UNIT did not end well; it tries again by itself, and at the next boot"
     exit 1
@@ -140,7 +143,7 @@ add_swap() {
   fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
 }
 drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
-trap 'trap "" TERM INT HUP; drop_swap; yarn_from_network; for d in "$STAGE" "$AHEAD"; do [ -z "$d" ] || rm -rf -- "$d"; done; [ "$KEPT" = 0 ] || [ -e "$OPEN" ] || rm -rf -- "$KEEP" "$KEEP.part"' EXIT
+trap 'trap "" TERM INT HUP; drop_swap; [ "$OFFLINE" = 0 ] || yarn_from_network; for d in "$STAGE" "$AHEAD"; do [ -z "$d" ] || rm -rf -- "$d"; done; [ "$KEPT" = 0 ] || under_way || rm -rf -- "$KEEP" "$KEEP.part"' EXIT
 # systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
 # run that is ended from outside fails like any other, and does not leave the services stopped.
 trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
@@ -172,7 +175,7 @@ tools_back() {   # record: the uv and bench its run held go back, and the record
 }
 
 # yarn asks the registry for what a lock file does not name, though it holds it: a line in the bench's folder, over all its apps, keeps it to its cache.
-yarn_from_cache() { [ -e "$B/.yarnrc" ] || asf "echo '--install.offline true' > .yarnrc"; }
+yarn_from_cache() { if [ ! -e "$B/.yarnrc" ]; then OFFLINE=1; asf "echo '--install.offline true' > .yarnrc"; fi; }
 yarn_from_network() { [ "$(cat "$B/.yarnrc" 2>/dev/null)" != "--install.offline true" ] || rm -f -- "$B/.yarnrc"; }
 
 # ---- one transaction: what it keeps, how it goes back, how it is tried
@@ -203,11 +206,24 @@ dump_site() {   # site: its database, taken with everything stopped, and the set
   done
   echo "$1: $(du -h "$to/database.sql.gz" | cut -f 1) held"
 }
+drop_db() {   # database. A power cut in the middle of a drop leaves files the server no longer knows: it removes no folder that holds one, and refuses a new table of that name
+  local t left
+  mysql -e "DROP DATABASE IF EXISTS \`$1\`" && return 0
+  systemctl restart mariadb     # its own repair at the start may still have to end
+  for t in $(mysql -N -e "select substring(name, length('$1') + 2) from information_schema.innodb_sys_tables where substring_index(name, '/', 1) = '$1'"); do
+    mysql -e "DROP TABLE IF EXISTS \`$1\`.\`#mysql50#$t\`"     # by the name its file has
+  done
+  left=$RUN/left-in-the-database/$(date +%s)
+  mkdir -p "$left" && mv -T "$(mysql -N -e "select @@datadir")/$1" "$left/$1" || return 1
+  echo "files that the server no longer knew are set aside in $left: $(find "$left/$1" -type f -printf '%f ')"
+  mysql -e "DROP DATABASE IF EXISTS \`$1\`"
+}
 restore_site() {   # site: its dump over what is there now
   local db kind from=$RUN/sites/$1
   cp -a "$from/site_config.json" "$B/sites/$1/" && db=$(dbname "$1" db_name) && [ -n "$db" ] || return 1
   # what its user may do outlives the database, so nothing is granted again
-  mysql -e "DROP DATABASE IF EXISTS \`$db\`; CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" || return 1
+  drop_db "$db" && mysql -e "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" || return 1
+  mysql -e "SET GLOBAL max_allowed_packet=1073741824"     # a row can be longer than what the server takes by default
   gzip -dc "$from/database.sql.gz" | mysql --max-allowed-packet=1G "$db" || return 1
   # the files a patch moved away come back; one that is there stays
   for kind in public private; do
@@ -241,7 +257,9 @@ room() {   # is there room for a second release beside this one, a dump of each 
 PATHS="/api/method/ping /login /app /pos /"
 code_of() { curl -s -o /dev/null -m 60 -w '%{http_code}' -H "Host: $2" "http://127.0.0.1:$1$3" || true; }
 pages() { local s p; for s in $SITES; do for p in $PATHS; do printf '%s%s=%s ' "$s" "$p" "$(code_of "$1" "$s" "$p")"; done; done; }   # port: what each page of each site answers
-TRY_PORT=${TRY_PORT:-8099}; TRIED=""
+TRY_PORT=${TRY_PORT:-8099}; TRIED=""; TRY_PID=$B/logs/bench-upgrade-try.pid
+# one that an ended run left, and only if the number is still a web service's
+end_try() { local p; p=$(cat "$TRY_PID" 2>/dev/null) && grep -qsa gunicorn "/proc/$p/cmdline" && kill "$p"; }
 worse() {   # page, what it answered before, what it answers now
   [ "$1" != "$SITE/api/method/ping" ] || { [ "$3" != 200 ]; return; }
   case "${2:-000}:$3" in
@@ -251,8 +269,8 @@ worse() {   # page, what it answered before, what it answers now
   return 1
 }
 try_pages() {   # the pages that answered before must answer now, asked of a web service of its own; TRIED says what didn't
-  local i pid page code was file=$B/logs/bench-upgrade-try.pid
-  asf "rm -f $file; cd sites && exec ../env/bin/gunicorn -b 127.0.0.1:$TRY_PORT -w 1 -t 300 --pid $file frappe.app:application" 9>&- >"$hold/try.log" 2>&1 &
+  local i pid page code was
+  asf "rm -f $TRY_PID; cd sites && exec ../env/bin/gunicorn -b 127.0.0.1:$TRY_PORT -w 1 -t 300 --pid $TRY_PID frappe.app:application" 9>&- >"$hold/try.log" 2>&1 &
   pid=$!
   for i in $(seq 1 130); do [ "$(code_of "$TRY_PORT" "$SITE" /api/method/ping)" = 200 ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 3; done     # as long as the web service gets, below
   for page in $(pages "$TRY_PORT"); do
@@ -265,7 +283,7 @@ try_pages() {   # the pages that answered before must answer now, asked of a web
     ! worse "$page" "$was" "$code" || TRIED="${TRIED:+$TRIED, }$page answers $code (it was ${was:-?})"
   done
   echo
-  asf "kill \$(cat $file)" 2>/dev/null; wait "$pid" 2>/dev/null
+  kill "$(cat "$TRY_PID" 2>/dev/null)" 2>/dev/null; wait "$pid" 2>/dev/null
   [ -n "$TRIED" ] || return 0
   TRIED="the new release does not answer as the old one did: $TRIED"; tail -n 20 "$hold/try.log"; return 1
 }
@@ -279,6 +297,12 @@ wait_for_web() {
   return 1
 }
 
+send_back() {   # the new release is open and does not answer: closed again, before the way back
+  mv -T "$TRYING" "$OPEN" && sync -f "$(dirname "$OPEN")" || return 1     # first: what ends this run now goes back too
+  systemctl stop frappe-bench-web.target frappe-bench-workers.target
+  for s in $SITES; do dump "$(dbname "$s" db_name)" > "$hold/sites/$s/entered-since.sql.gz" || true; done     # whatever another site of the bench was given meanwhile, for a person
+}
+
 # The way back. It decides from what is on the disk: a folder that is still in $KEEP has not been put
 # back, one that is not there has. So it can be cut short anywhere, and run again it goes on.
 if [ "${RETURN:-0}" = 1 ]; then
@@ -286,8 +310,19 @@ if [ "${RETURN:-0}" = 1 ]; then
   why=$(cat "$RUN/why" 2>/dev/null); [ -n "$why" ] || why="the upgrade was cut off"
   stays=""
   neither() { echo "UPGRADE-FAILED: $why. The way back did not end: $*. The services stay stopped, since code and data may not belong together. $RETURN_UNIT tries again by itself; what was kept is in $KEEP and $RUN"; exit 1; }
-  step "back to the release of before ($why)"
   yarn_from_network; SWAP_ADDED=1; drop_swap     # what a power cut left of the build
+  if [ ! -e "$OPEN" ]; then     # the new release passed its trial and was opened. It may have sold by now, so it stays if it answers
+    step "wait for web again (the run was cut off while it waited)"
+    systemctl start frappe-bench-redis.target frappe-bench-web.target
+    if wait_for_web; then
+      rm -f -- "$TRYING"; start_services
+      nice rm -rf -- "$KEEP"
+      echo "UPGRADE-OK"; exit 0
+    fi
+    why="web did not answer ping within 400s"; printf '%s' "$why" > "$RUN/why"
+    send_back || { echo "UPGRADE-FAILED: $why, and $TRYING could not be renamed to go back. $RETURN_UNIT tries again by itself"; exit 1; }
+  fi
+  step "back to the release of before ($why)"
   # is everything there that this needs? before anything moves
   for p in $PIECES; do [ -e "$KEEP/$p" ] || [ -e "$B/$p" ] || neither "$p is neither in $KEEP nor in $B"; done
   if [ -e "$RUN/migrating" ]; then
@@ -295,6 +330,7 @@ if [ "${RETURN:-0}" = 1 ]; then
   fi
   systemctl stop frappe-bench-web.target frappe-bench-workers.target
   systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
+  end_try
   mkdir -p "$KEEP.failed/sites"
   for p in $PIECES; do
     [ -e "$KEEP/$p" ] || continue
@@ -302,6 +338,8 @@ if [ "${RETURN:-0}" = 1 ]; then
     mv -T "$KEEP/$p" "$B/$p" || neither "$p could not be put back"
     echo "$p is back"
   done
+  # a full disk may be why it came to this: then neither a link nor the database server finds room
+  [ "$(free_mb)" -ge 4000 ] || { echo "little room on the disk: the release that did not work goes first"; rm -rf -- "$KEEP.failed"; }
   settings "$RUN/sites" "$B/sites" || neither "the settings of the bench could not be put back"
   if [ -n "$WAS_PYTHON" ] && [ "$(readlink "$PY_LINE")" != "$WAS_PYTHON" ]; then asf "ln -sfn $WAS_PYTHON $PY_LINE" || neither "Python could not be put back"; fi
   if grep -q '^TOOLS_IN=' "$REC" && ! tools_back "$REC"; then     # the web service uses neither: no reason to keep a shop closed
@@ -313,11 +351,9 @@ if [ "${RETURN:-0}" = 1 ]; then
     [ "$(val "git -C apps/${p%%=*} rev-parse HEAD")" = "${p#*=}" ] || neither "${p%%=*} is not on the commit it had before, ${p#*=}"
   done
   asf "env/bin/python -c 'import frappe'" || neither "the Python packages do not load"
-  # a full disk may be why it came to this, and the database server does not start on one
-  [ "$(free_mb)" -ge 4000 ] || { echo "little room on the disk: the release that did not work goes first"; rm -rf -- "$KEEP.failed"; }
   for i in $(seq 1 60); do mysql -N -e "select 1" >/dev/null 2>&1 && break; systemctl start mariadb; sleep 5; done
   if [ -e "$RUN/migrating" ]; then
-    packet=$(mysql -N -e "select @@global.max_allowed_packet"); mysql -e "SET GLOBAL max_allowed_packet=1073741824"     # a row can be longer than what the server takes by default
+    packet=$(mysql -N -e "select @@global.max_allowed_packet")
     for s in $SITES; do restore_site "$s" || neither "the dump of $s could not be put back"; echo "$s has its data of before the upgrade"; done
     [ -z "$packet" ] || mysql -e "SET GLOBAL max_allowed_packet=$packet"
   fi
@@ -339,7 +375,7 @@ SITES=$SITE
 for d in "$B"/sites/*/; do
   s=$(basename "$d"); [ -f "$d/site_config.json" ] && [ "$s" != "$SITE" ] && SITES="$SITES $s"
 done
-[ ! -e "$OPEN" ] || fail "an upgrade is open here ($OPEN) and its way back did not end. Run it first: systemctl start $RETURN_UNIT. Nothing was touched"
+! under_way || fail "an upgrade is open here ($OPEN) and its way back did not end. Run it first: systemctl start $RETURN_UNIT. Nothing was touched"
 systemctl is-enabled --quiet "$RETURN_UNIT" 2>/dev/null || fail "this box has no $RETURN_UNIT, which puts a bench back after a power cut. The erpnext role installs it: fleet runrole ID erpnext --tags upgrade-return. Nothing was touched"
 
 step "pre-state ($(hostname -f 2>/dev/null || hostname))"
@@ -426,6 +462,8 @@ room || fail "there is no room to keep the running release beside the new one. N
 UNDUMPED=$(dumpable) || fail "$UNDUMPED, so its data could not be put back. Nothing was touched"
 answers=$(code_of 8000 "$SITE" /api/method/ping)
 [ "$answers" = 200 ] || [ "${DOWN_OK:-0}" = 1 ] || fail "the site does not answer now (ping $answers), so nothing could tell whether the new release works. Put it right first, or run this by hand with DOWN_OK=1. Nothing was touched"
+! (exec 3<>"/dev/tcp/127.0.0.1/$TRY_PORT") 2>/dev/null || fail "something answers on port $TRY_PORT already, where the new release is tried before it opens (TRY_PORT names another). Nothing was touched"
+[ -n "$SELF" ] && bash -n <<<"$SELF" || fail "this script cannot be read whole from $0, and the way back needs a copy of it. Nothing was touched"
 
 # PREFLIGHT_ONLY=1: run every check that can refuse the upgrade, change nothing, exit.
 if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
@@ -742,8 +780,8 @@ fi
 # if the upgrade is still open, and else the services, which a run that ends well has started already.
 guard() {
   systemd-run --quiet --collect --unit="bench-upgrade-guard-$stamp" /bin/bash -c \
-    'flock "$1" true; if [ -e "$2" ]; then systemctl start "$3"; else systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target; fi' \
-    guard "$LOCK" "$OPEN" "$RETURN_UNIT" 9>&-
+    'flock "$1" true; if [ -e "$2" ] || [ -e "$4" ]; then systemctl start "$3"; else systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target; fi' \
+    guard "$LOCK" "$OPEN" "$RETURN_UNIT" "$TRYING" 9>&-
 }
 # The upgrade opens here. All that the way back needs is written down first, then said to be open in
 # one move, on the disk before anything stops.
@@ -759,6 +797,8 @@ systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.servic
 
 step "dump every site"
 for s in $SITES; do dump_site "$s" || fail "$s could not be dumped"; done
+# a return by hand later on takes this dump: the backup was made while the shop still sold
+[ ! -f "$REC" ] || sed -i --follow-symlinks "s#^DB_BACKUP=.*#DB_BACKUP=$hold/sites/$SITE/database.sql.gz#" "$REC" || echo "WARNING: $REC still names the backup made before the stop"
 
 # The newer Python goes in with nothing running on the old one, from the archive downloaded above.
 if [ "$NEW_PYTHON" = 1 ]; then
@@ -853,16 +893,12 @@ step "start services"
 trap '' TERM INT HUP
 sync -f "$B"     # the new code and its build are on the disk before the old ones stop being needed
 [ -f "$REC" ] && sed -i --follow-symlinks 's/^DONE=0$/DONE=1/' "$REC" && sync "$REC"
-rm -f -- "$OPEN"; systemctl start frappe-bench-redis.target frappe-bench-web.target     # the workers wait: a job they do could not be taken back
+mv -T "$OPEN" "$TRYING" || fail "the new release could not be opened"
+systemctl start frappe-bench-redis.target frappe-bench-web.target     # the workers wait: a job they do could not be taken back
 sync -f "$(dirname "$OPEN")"
 step "wait for web (gunicorn preload can take a few minutes)"
-if ! wait_for_web; then
-  printf 'RUN=%q\n' "$hold" > "$OPEN" && sync -f "$OPEN"     # first: what ends this run now goes back too
-  systemctl stop frappe-bench-web.target frappe-bench-workers.target
-  for s in $SITES; do dump "$(dbname "$s" db_name)" > "$hold/sites/$s/entered-since.sql.gz" || true; done     # whatever another site of the bench was given meanwhile, for a person
-  fail "web did not answer ping within 400s"
-fi
-start_services
+wait_for_web || { send_back; fail "web did not answer ping within 400s"; }
+rm -f -- "$TRYING"; start_services
 systemctl --no-legend list-units 'frappe-bench*' --state=failed | sed 's/^/FAILED UNIT: /'
 echo "UPGRADE-OK"
 exit 0

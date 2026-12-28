@@ -696,7 +696,7 @@ def went_back(rid: str) -> str:
         said = dict(line.partition("=")[::2] for line in record.read_text().splitlines())
         if said.get("RELEASE") == rid and said.get("DONE") == "rolled-back":
             why = record.with_name("why")
-            whys.append(why.read_text().strip() if why.exists() else "")
+            whys.append("a person went back from it" if "ROLLBACK_STARTED" in said else why.read_text().strip() if why.exists() else "")
     cut = all(not w or w.startswith("the run was ended from outside") for w in whys)
     return "" if not whys or (cut and len(whys) == 1) else whys[-1] or "it was cut off twice"
 

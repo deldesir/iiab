@@ -1,9 +1,11 @@
 # Puts the bench back on the release of before when scripts/bench-upgrade.sh did not finish: started
 # by that script when it fails, by systemd when its run is killed, and at the next boot after a
 # power cut. The file it waits for names the run, and the run's folder holds the script that opened it.
+# It has its second name while the new release is open and has not answered yet.
 [Unit]
 Description=Put the bench back when an upgrade did not finish
-ConditionPathExists=/root/bench-upgrade.open
+ConditionPathExists=|/root/bench-upgrade.open
+ConditionPathExists=|/root/bench-upgrade.trying
 After=mariadb.service network.target
 # it never gives up: whatever holds it (a full disk, a database server that is down), the shop is closed until it ends
 StartLimitIntervalSec=0
@@ -11,7 +13,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 Environment=HOME=/root RETURN=1
-ExecStart=/bin/bash -c '. /root/bench-upgrade.open && exec /bin/bash "$$RUN/bench-upgrade.sh"'
+ExecStart=/bin/bash -c 'f=/root/bench-upgrade.open; [ -e $$f ] || f=/root/bench-upgrade.trying; . $$f && exec /bin/bash "$$RUN/bench-upgrade.sh"'
+# it did its work only if nothing is open any more
+ExecStartPost=/bin/bash -c '[ ! -e /root/bench-upgrade.open ] && [ ! -e /root/bench-upgrade.trying ]'
 # ended between the last two steps, it leaves nothing open and nothing started
 ExecStopPost=/bin/bash -c '[ -e /root/bench-upgrade.open ] || systemctl --no-block start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target'
 TimeoutStartSec=3h

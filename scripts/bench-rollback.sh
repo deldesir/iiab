@@ -131,7 +131,8 @@ runs() {      # the runs on record, newest first: what a person chooses from whe
 }
 refuse() { echo "ROLLBACK-FAILED: $*. Nothing was touched"; echo "runs on record (this returns to the newest only; an earlier one is put back by a person, by hand):"; runs; exit 1; }
 
-[ ! -e "$OPEN" ] || refuse "an upgrade is open here ($OPEN): it is under way, or it did not finish and goes back by itself (systemctl start bench-upgrade-return)"
+under_way() { [ -e "$OPEN" ] || [ -e "${OPEN%.open}.trying" ]; }
+! under_way || refuse "an upgrade is open here ($OPEN): it is under way, or it did not finish and goes back by itself (systemctl start bench-upgrade-return)"
 APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="frappe erpnext"
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""
@@ -250,7 +251,7 @@ fi
 # One run at a time on a bench: an upgrade and a rollback together leave one's code over the other's database.
 exec 9>"$LOCK" || refuse "the lock $LOCK cannot be opened"
 flock -n 9 || refuse "another upgrade or rollback is running on this bench"
-[ ! -e "$OPEN" ] || refuse "an upgrade was opened here since this plan was read ($OPEN)"
+! under_way || refuse "an upgrade was opened here since this plan was read ($OPEN)"
 
 # An upgrade cut short while it changed uv and bench can leave a bench that does not run, and the
 # safety backup below needs one: then the ones it held go back first, while the site runs on.

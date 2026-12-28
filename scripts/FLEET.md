@@ -188,7 +188,8 @@ An upgrade that doesn't work goes back by itself:
   is dumped after the stop, so nothing sold until then is lost.
 - **Before it opens**, the new release answers on a port of its own. A page that worked before
   (`/login`, `/app`, `/pos`, the front page) and still gives an error the fourth time counts as a
-  failure. A site that doesn't answer at all is refused before the stop (`DOWN_OK=1`, by hand,
+  failure. Once it's open, its web service has 400 seconds to answer, or the run goes back too; a
+  run cut off in that wait is taken up again. A site that doesn't answer at all is refused before the stop (`DOWN_OK=1`, by hand,
   for a release that is meant to repair it).
 - **When it fails**, is killed or loses power, `bench-upgrade-return.service` puts back the kept
   release, its Python, uv and `bench`, and the data of every site if the migration had begun. It

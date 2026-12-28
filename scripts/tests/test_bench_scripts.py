@@ -11,6 +11,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -68,12 +69,18 @@ exit 0
 ''',
     "mysql": r'''#!/bin/bash
 # -N -e: how many tables (5 when the lab's database holds anything, 0 when not); -e: DROP and CREATE; otherwise an import from stdin
-if [ "$1" = -N ]; then { [ -e "$LAB/fail-server" ] && exit 1; }; if [ -s "$("$LAB/db-of" "$(sed -n "s/.*table_schema='\([^']*\)'.*/\1/p" <<<"$3")")" ]; then echo 5; else echo 0; fi; exit 0; fi
+# $LAB/datadir/NAME is what a power cut left of that database: no drop works while it is there, and no import, as MariaDB 11.8 does
+if [ "$1" = -N ]; then { [ -e "$LAB/fail-server" ] && exit 1; }; case "$3" in *@@datadir*) echo "$LAB/datadir/"; exit 0;; *innodb_sys_tables*) cat "$LAB/engine-lists" 2>/dev/null; exit 0;; esac; if [ -s "$("$LAB/db-of" "$(sed -n "s/.*table_schema='\([^']*\)'.*/\1/p" <<<"$3")")" ]; then echo 5; else echo 0; fi; exit 0; fi
 [[ "$1 $2" == "-e SET GLOBAL"* ]] && exit 0
 echo "mysql $*" >> "$LAB/calls"
 db=$1; [[ "$db" == --* ]] && db=$2
 . "$LAB/end-caller"
-if [ "$1" = -e ]; then { [ -e "$LAB/fail-drop" ] && exit 1; }; : > "$("$LAB/db-of" "$(sed 's/.*CREATE DATABASE `\([^`]*\)`.*/\1/' <<<"$2")")"; end_caller drop; exit 0; fi
+if [[ "$1 $2" == "-e DROP "* ]]; then
+  [ ! -e "$LAB/fail-drop" ] || exit 1
+  name=$(sed 's/^[^`]*`\([^`]*\)`.*/\1/' <<<"$2"); [ ! -e "$LAB/datadir/$name" ] || { echo "ERROR 1010 (HY000): Error dropping database (can't rmdir './$name', errno: 39)" >&2; exit 1; }
+  : > "$("$LAB/db-of" "$name")"; end_caller drop; exit 0
+fi
+if [ "$1" = -e ]; then : > "$("$LAB/db-of" "$(sed 's/.*CREATE DATABASE `\([^`]*\)`.*/\1/' <<<"$2")")"; end_caller drop; exit 0; fi
 db=$("$LAB/db-of" "$db")
 if [ -e "$LAB/fail-import" ]; then head -c 20 > "$db"; exit 1; fi      # an import that dies leaves a piece
 grep -v '^-- Dump completed' > "$db"; end_caller import; exit 0
@@ -95,7 +102,9 @@ exec /usr/bin/tar "$@"
     "curl": r'''#!/bin/bash
 # $LAB/fail-web: the bench's own port is silent. $LAB/answers-PORT: "page code" lines. $LAB/silent-at: the commit at which that port is silent.
 url=${*: -1}; port=${url#http://127.0.0.1:}; page=/${port#*/}; port=${port%%/*}
+[ "$port" != 8000 ] || [ ! -e "$OPEN.trying" ] || { . "$LAB/end-caller"; end_caller wait; }
 [ "$port" = 8000 ] && { [ -e "$LAB/fail-web" ] || [ "$(cat "$LAB/silent-at" 2>/dev/null)" = "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" ]; } && { printf 000; exit 0; }
+[ "$port" = 8000 ] || [ ! -s "$BENCH/logs/bench-upgrade-try.pid" ] || { . "$LAB/end-caller"; end_caller try; }
 [ "$port" = 8000 ] || [ -s "$BENCH/logs/bench-upgrade-try.pid" ] || { /usr/bin/sleep 0.2; printf 000; exit 0; }      # it takes a moment to start
 code=$(sed -n "s#^$page ##p" "$LAB/first-$port" 2>/dev/null); [ -z "$code" ] || { : > "$LAB/first-$port"; printf '%s' "$code"; exit 0; }     # the first time only
 code=$(sed -n "s#^$page ##p" "$LAB/answers-$port" 2>/dev/null); printf '%s' "${code:-200}"
@@ -112,10 +121,11 @@ STUBS["systemctl"] = r'''#!/bin/bash
 [ "$1" = is-enabled ] && { [ ! -e "$LAB/no-return-unit" ]; exit $?; }
 if [ "$*" = "start bench-upgrade-return.service" ]; then
   echo "systemctl $*" >> "$LAB/calls"
-  for i in 1 2 3; do
-    [ -e "$OPEN" ] || exit 0
+  for i in 1 2 3; do     # it ends well only when nothing is open any more
+    f=$OPEN; [ -e "$f" ] || f=$OPEN.trying
+    [ -e "$f" ] || exit 0
     [ ! -e "$LAB/no-return" ] || exit 1
-    . "$OPEN"; env -i PATH="$PATH" LAB="$LAB" HOME="$HOME" BENCH="$BENCH" OPEN="$OPEN" LOCK="$LOCK" MEMINFO="$MEMINFO" SWAPFILE="$SWAPFILE" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null RETURN=1 bash "$RUN/bench-upgrade.sh" >> "$LAB/log" 2>&1 && exit 0
+    . "$f"; env -i PATH="$PATH" LAB="$LAB" HOME="$HOME" BENCH="$BENCH" OPEN="$OPEN" LOCK="$LOCK" MEMINFO="$MEMINFO" SWAPFILE="$SWAPFILE" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null RETURN=1 bash "$RUN/bench-upgrade.sh" >> "$LAB/log" 2>&1 && [ ! -e "$OPEN" ] && [ ! -e "$OPEN.trying" ] && exit 0
   done
   exit 1
 fi
@@ -192,7 +202,7 @@ STUBS["yarn"] = '#!/bin/bash\necho "yarn $* in $(cat version)" >> "$LAB/calls"\n
 NOOPS = ("sleep", "sync", "chown", "pkill", "mkswap", "swapon", "swapoff")
 # the file that stands for a database: the shop's is $LAB/db, another site's has its name
 DB_OF = '#!/bin/bash\ncase "$1" in ""|lab_database_that_does_not_exist) echo "$LAB/db";; *) touch "$LAB/db.$1"; echo "$LAB/db.$1";; esac\n'
-GUNICORN = '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --pid ] && echo $$ > "$2"; shift; done\nexec /usr/bin/sleep 100\n'
+GUNICORN = '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --pid ] && echo $$ > "$2"; shift; done\nexec -a gunicorn /usr/bin/sleep 100\n'
 
 
 class Lab:
@@ -264,6 +274,10 @@ class Lab:
         log = self.root / "log"
         before = len(log.read_text().splitlines()) if log.exists() else 0
         p = subprocess.run(["bash", str(SCRIPTS / script)], env={**self.env, **extra}, capture_output=True, text=True, timeout=180)
+        clock = int((self.root / "clock").read_text())
+        for dump in self.hold.glob("*/sites/*/database.sql.gz"):              # what the script wrote itself has this machine's time: the lab's clock is behind it
+            if dump.stat().st_mtime > clock:
+                os.utime(dump, (clock, clock))
         return "\n".join((log.read_text().splitlines()[before:] if log.exists() else []) + p.stdout.splitlines())
 
     def upgrade(self, target: str, **env) -> str:
@@ -373,7 +387,7 @@ def test_an_upgrade_is_undone_code_and_data_together_and_only_once(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     rec = lab.record()
     assert rec["DONE"] == "1" and rec["PREV_HEADS"].strip() == f"frappe={lab.A}" and rec["MIGRATE_DONE"] == "1" and "STARTED_AFTER" not in rec
-    assert lab.rec.is_symlink() and lab.rec.resolve() == lab.runs()[0] and Path(rec["DB_BACKUP"]).parent == lab.runs()[0].parent   # the record lives beside its backup
+    assert lab.rec.is_symlink() and lab.rec.resolve() == lab.runs()[0] and lab.runs()[0].parent in Path(rec["DB_BACKUP"]).parents   # the record lives beside its backup
     assert lab.head() == lab.B and "schema of" in lab.db()
     lab.sell("a sale on the new release")
     lab.later(10)
@@ -756,7 +770,7 @@ def test_a_backup_that_cannot_be_read_stops_the_rollback_before_anything_moves(l
     private.rename(private.with_suffix(".gone"))
     assert refused(lab, lab.rollback(), before, "backup file missing")
     private.with_suffix(".gone").rename(private)
-    sealed = dump.with_name(dump.name.replace("-database.sql.gz", "-database-enc.sql.gz"))
+    sealed = dump.with_name(dump.name.replace("database.sql.gz", "database-enc.sql.gz"))
     sealed.write_bytes(whole_dump)
     text = lab.rec.read_text()
     lab.rec.write_text(text.replace(f"DB_BACKUP={dump}", f"DB_BACKUP={sealed}"))
@@ -776,7 +790,7 @@ def test_an_encrypted_backup_set_is_read_and_put_back_with_the_sites_key(lab):
     rec, text = lab.record(), lab.rec.read_text()
     for name in ("DB_BACKUP", "FILES_BACKUP", "PRIVATE_BACKUP"):             # the same set, as the framework writes it when the site encrypts its backups
         plain = Path(rec[name])
-        sealed = plain.with_name(plain.name.replace("-database.sql.gz", "-database-enc.sql.gz").replace("-files.tar", "-files-enc.tar"))
+        sealed = plain.with_name(plain.name.replace("database.sql.gz", "database-enc.sql.gz").replace("-files.tar", "-files-enc.tar"))
         subprocess.run(["gpg", "--batch", "--yes", "--quiet", "--symmetric", "--cipher-algo", "AES256", "--pinentry-mode", "loopback",
                         "--passphrase", "lab-key-123", "-o", str(sealed), str(plain)], env=lab.env, check=True, capture_output=True)
         text = text.replace(f"{name}={plain}", f"{name}={sealed}")
@@ -1667,9 +1681,93 @@ def test_a_new_release_whose_web_never_answers_once_open_goes_back(lab):
     assert "schema of" in lab.dump(next(lab.hold.glob("*/sites/site.local/entered-since.sql.gz")))       # and what a shop may have entered is held for a person
 
 
+@pytest.mark.parametrize("how", ["guard", "boot"])
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_run_cut_off_while_the_new_web_service_is_waited_for_is_taken_up_again(lab, how, answers):
+    before = the_release_of_before(lab)
+    trying = Path(str(lab.open) + ".trying")
+    (lab.root / "KILL-in-wait").touch()
+    if how == "guard":
+        (lab.root / "guard").touch()
+    if not answers:
+        (lab.root / "silent-at").write_text(lab.B + "\n")
+    lab.upgrade(lab.B)
+    if how == "boot":
+        assert trying.exists() and not verdict((lab.root / "log").read_text())
+        state = lab.snapshot()
+        assert refused(lab, lab.upgrade(lab.B), state, "an upgrade is open here") and refused(lab, lab.rollback(), state, "an upgrade is open here")
+        lab.boot()
+    until = time.time() + 60
+    while trying.exists() or lab.open.exists() or list(lab.root.glob("bench.before*")):
+        assert time.time() < until, (lab.root / "log").read_text()
+        time.sleep(0.2)
+    subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
+    out = (lab.root / "log").read_text()
+    if answers:                                                               # it may have sold by now, so it is not taken back
+        assert verdict(out) == "UPGRADE-OK" and lab.head() == lab.B and lab.record()["DONE"] == "1" and "workers" in lab.calls().splitlines()[-1]
+    else:
+        assert back(lab, out, before, "web did not answer ping")
+
+
+def test_a_full_disk_does_not_keep_python_from_coming_back(lab, tools):
+    """The bench's owner has no room for a link while the release that failed fills the disk."""
+    before = the_release_of_before(lab)
+    ln = lab.root / "stubs" / "ln"
+    ln.write_text(f'''#!/bin/bash
+[ "${{RETURN:-0}}" = 1 ] && [[ "$*" == "-sfn "*cpython-* ]] && [ -d "$BENCH.before.failed/apps" ] && {{ echo "No space left on device" >&2; exit 1; }}
+exec {shutil.which("ln")} "$@"
+''')
+    ln.chmod(0o755)
+    (lab.root / "free-mb").write_text("99999\n99999\n100\n")
+    lab.fail("migrate")
+    assert back(lab, lab.upgrade(lab.B), before, "migrate site.local")
+
+
+def test_the_port_of_the_trial_is_free_before_and_after(lab):
+    before = lab.snapshot()
+    with socket.create_server(("127.0.0.1", 0)) as other:                     # another program would answer in the new release's place
+        assert refused(lab, lab.upgrade(lab.B, TRY_PORT=str(other.getsockname()[1])), before, "something answers on port") and "systemctl stop" not in lab.calls()
+    (lab.root / "KILL-in-try").touch()
+    lab.upgrade(lab.B)
+    pid = int((lab.bench / "logs" / "bench-upgrade-try.pid").read_text())
+    assert Path(f"/proc/{pid}").exists()                                      # a run that is killed leaves its trial web service
+    assert verdict(lab.boot()).startswith("UPGRADE-BACK")
+    assert not Path(f"/proc/{pid}").exists() or "zombie" in Path(f"/proc/{pid}/status").read_text()
+
+
+def test_a_script_that_cannot_be_kept_whole_is_refused(lab):
+    before = lab.snapshot()
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\n")
+    with open(SCRIPTS / "bench-upgrade.sh") as script:                        # read from a pipe there is no file to copy
+        subprocess.run(["bash", "-s"], stdin=script, env={**lab.env, "MANIFEST": str(lab.root / "manifest")}, capture_output=True, timeout=100)
+    assert refused(lab, (lab.root / "log").read_text(), before, "this script cannot be read whole") and "systemctl stop" not in lab.calls()
+
+
+def test_a_return_by_hand_has_what_was_sold_while_the_packages_were_fetched(lab):
+    (lab.root / "last-sale").write_text("sold just before the stop\n")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\nsold just before the stop\n"
+
+
 def test_a_page_that_is_slow_the_first_time_is_asked_again(lab):
     (lab.root / "first-8099").write_text("/login 000\n")
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and (lab.root / "first-8099").read_text() == ""
+
+
+def test_what_a_power_cut_left_of_a_database_does_not_stop_the_way_back(lab):
+    """Seen on a real machine: the power went in the middle of the drop. One table's file stayed in the folder, unknown to the
+    server, which then removes no database and takes no table of that name."""
+    before = the_release_of_before(lab)
+    left = lab.root / "datadir" / "lab_database_that_does_not_exist"
+    left.mkdir(parents=True)
+    (left / "tabWebsite@0020Slideshow@0020Item.ibd").write_text("81920 bytes")
+    (lab.root / "engine-lists").write_text("tabWebsite@0020Slideshow@0020Item\n")
+    lab.fail("migrate")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and not left.exists()
+    assert "DROP TABLE IF EXISTS `lab_database_that_does_not_exist`.`#mysql50#tabWebsite@0020Slideshow@0020Item`" in lab.calls()
+    assert next(lab.hold.glob("*/left-in-the-database/*/*/*.ibd")).read_text() == "81920 bytes"          # set aside, not thrown away
 
 
 def test_a_newer_script_copied_over_the_one_that_runs_does_not_change_its_run(lab):
@@ -1808,7 +1906,9 @@ def test_the_role_and_the_script_name_the_same_file_and_unit():
     text = (role / "templates" / units[0]["src"]).read_text()
     assert f"ExecStopPost=/bin/bash -c '[ -e {path} ] || systemctl --no-block start " in text and "\nStartLimitIntervalSec=0\n" in text
     assert f'if -e "{path}"' in next(t for n, t in tasks.items() if n.startswith("Keep Ubuntu's own"))["ansible.builtin.copy"]["content"]
-    assert f"ConditionPathExists={path}\n" in text and f". {path} && exec" in text and "RETURN=1" in text
+    trying = path.removesuffix(".open") + ".trying"
+    assert f"ConditionPathExists=|{path}\nConditionPathExists=|{trying}\n" in text and "RETURN=1" in text
+    assert f"'f={path}; [ -e $$f ] || f={trying}; . $$f && exec " in text and f"'[ ! -e {path} ] && [ ! -e {trying} ]'" in text
     gate = next(t for n, t in tasks.items() if n.startswith("Keep those services stopped"))
     assert f"ConditionPathExists=!{path}\n" in gate["ansible.builtin.copy"]["content"]
     assert f"OPEN=${{OPEN:-{path}}}" in (SCRIPTS / "bench-rollback.sh").read_text()
