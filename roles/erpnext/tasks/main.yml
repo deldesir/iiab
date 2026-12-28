@@ -26,6 +26,12 @@
       when:
         - erpnext_enabled | bool
 
+    - name: Let an upgrade that is cut off go back by itself
+      ansible.builtin.include_tasks: upgrade-return.yml
+      when:
+        - erpnext_enabled | bool
+      tags: [upgrade-return]
+
     - name: Keep builder-cli current when this box names a storefront (storefront_repo in local_vars)
       ansible.builtin.include_tasks: builder-cli.yml
       when:

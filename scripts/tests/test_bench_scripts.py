@@ -11,6 +11,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -39,9 +40,10 @@ echo "$has $*" >> "$LAB/ran"
 [ -n "$has" ] && [ -e "$LAB/broken-bench-$has" ] && [ "$1" != --version ] && exit 1     # a release that says its version and does nothing else
 [ "$1" = --version ] && { echo "$has"; exit 0; }
 site=site.local; [ "$1" = --site ] && { site=$2; shift 2; }
+db=$("$LAB/db-of" "$(sed -n 's/.*"db_name": "\([^"]*\)".*/\1/p' "sites/$site/site_config.json" 2>/dev/null)")
 case "$1" in
   backup)
-    { [ -e "$LAB/fail-backup" ] || [ ! -s "$LAB/db" ]; } && exit 1     # a site with no tables cannot back itself up
+    { [ -e "$LAB/fail-backup" ] || [ ! -s "$db" ]; } && exit 1     # a site with no tables cannot back itself up
     n=$(( $(cat "$LAB/clock") + 1 )); echo "$n" > "$LAB/clock"      # a backup takes its second: no two sets share a name
     s=$(/usr/bin/date -d "@$n" +%Y%m%d_%H%M%S); d=$PWD/sites/$site/private/backups; mkdir -p "$d"
     gzip -c "$LAB/db" > "$d/$s-lab-database.sql.gz"
@@ -49,29 +51,46 @@ case "$1" in
     tar -cf "$d/$s-lab-private-files.tar" -C "$PWD/sites" "./$site/private/files"
     touch -d "@$n" "$d/$s-lab-"*; ls "$d/$s-lab-"*;;
   migrate)
-    if [ -e "$LAB/fail-migrate" ]; then echo "half a migration" >> "$LAB/db"; exit 1; fi    # a migrate that fails leaves its mark
-    echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$LAB/db";;
+    [ ! -e "$LAB/newer-script" ] || cat "$LAB/newer-script" > "$LAB/bench-upgrade.sh"     # someone copies another one over the script that runs
+    if [ -e "$LAB/fail-migrate" ] || [ -e "$LAB/fail-migrate-$site" ]; then echo "half a migration" >> "$db"; exit 1; fi    # a migrate that fails leaves its mark
+    [ ! -e "$LAB/KILL-in-migrate" ] || echo "half a migration" >> "$db"; end_caller migrate
+    echo "schema of $(git -C apps/frappe rev-parse --short HEAD)" >> "$db"
+    [ ! -e "$LAB/patch-moves-a-file" ] || rm "sites/$site/public/files/one.txt";;
   build)     # as frappe's does, it refuses the bundles that a newer release registered, and half a build leaves a piece
     a=$PWD/sites/assets; by=$(cat "$a/assets.json" 2>/dev/null)
     [ -z "$by" ] || git -C apps/frappe merge-base --is-ancestor "$by" HEAD || exit 1
     [ -e "$LAB/fail-build" ] && { echo piece > "$a/frappe/dist/desk.js"; exit 1; }
     mkdir -p "$a/frappe/dist"; git -C apps/frappe rev-parse HEAD | tee "$a/assets.json" > "$a/frappe/dist/desk.js";;
   mariadb) echo 0;;
-  setup) echo "$1 $2 CYPRESS_INSTALL_BINARY=${CYPRESS_INSTALL_BINARY-}" >> "$LAB/setups";;
+  setup) if [ -e .yarnrc ]; then how="offline$UV_OFFLINE"; else how=online; fi; echo "$how" >> "$LAB/asked"; [ ! -e "$LAB/fail-$how" ] || exit 1
+    echo "$1 $2 CYPRESS_INSTALL_BINARY=${CYPRESS_INSTALL_BINARY-}" >> "$LAB/setups"; echo "packages of $(git -C apps/frappe rev-parse HEAD)" > env/packages; [ ! -e "$LAB/fail-setup" ];  exit $?;;
 esac
 exit 0
 ''',
     "mysql": r'''#!/bin/bash
 # -N -e: how many tables (5 when the lab's database holds anything, 0 when not); -e: DROP and CREATE; otherwise an import from stdin
-if [ "$1" = -N ]; then { [ -e "$LAB/fail-server" ] && exit 1; }; if [ -s "$LAB/db" ]; then echo 5; else echo 0; fi; exit 0; fi
+# $LAB/datadir/NAME is what a power cut left of that database: no drop works while it is there, and no import, as MariaDB 11.8 does
+if [ "$1" = -N ]; then { [ -e "$LAB/fail-server" ] && exit 1; }; case "$3" in *@@datadir*) echo "$LAB/datadir/"; exit 0;; *innodb_sys_tables*) cat "$LAB/engine-lists" 2>/dev/null; exit 0;; esac; if [ -s "$("$LAB/db-of" "$(sed -n "s/.*table_schema='\([^']*\)'.*/\1/p" <<<"$3")")" ]; then echo 5; else echo 0; fi; exit 0; fi
+[[ "$1 $2" == "-e SET GLOBAL"* ]] && exit 0
 echo "mysql $*" >> "$LAB/calls"
-if [ "$1" = -e ]; then { [ -e "$LAB/fail-drop" ] && exit 1; }; : > "$LAB/db"; exit 0; fi
-if [ -e "$LAB/fail-import" ]; then head -c 20 > "$LAB/db"; exit 1; fi      # an import that dies leaves a piece
-cat > "$LAB/db"
+db=$1; [[ "$db" == --* ]] && db=$2
+. "$LAB/end-caller"
+if [[ "$1 $2" == "-e DROP "* ]]; then
+  [ ! -e "$LAB/fail-drop" ] || exit 1
+  name=$(sed 's/^[^`]*`\([^`]*\)`.*/\1/' <<<"$2"); [ ! -e "$LAB/datadir/$name" ] || { echo "ERROR 1010 (HY000): Error dropping database (can't rmdir './$name', errno: 39)" >&2; exit 1; }
+  : > "$("$LAB/db-of" "$name")"; end_caller drop; exit 0
+fi
+if [ "$1" = -e ]; then : > "$("$LAB/db-of" "$(sed 's/.*CREATE DATABASE `\([^`]*\)`.*/\1/' <<<"$2")")"; end_caller drop; exit 0; fi
+db=$("$LAB/db-of" "$db")
+if [ -e "$LAB/fail-import" ]; then head -c 20 > "$db"; exit 1; fi      # an import that dies leaves a piece
+grep -v '^-- Dump completed' > "$db"; end_caller import; exit 0
 ''',
     "mysqldump": r'''#!/bin/bash
+[[ "$*" == *--no-data* ]] && { [ ! -e "$LAB/fail-dumpable" ] || echo "a view of it is broken" >&2; [ ! -e "$LAB/fail-dumpable" ]; exit $?; }     # asked before the stop
 echo "mysqldump $*" >> "$LAB/calls"
-cat "$LAB/db"
+. "$LAB/end-caller"; end_caller dump
+cat "$("$LAB/db-of" "${*: -1}")"; [ -e "$LAB/fail-dump" ] && exit 0      # cut short without a word: its last line is missing
+echo "-- Dump completed on 2026-11-01  2:00:00"
 ''',
     "tar": r'''#!/bin/bash
 # the real tar, except that an extraction can be made to fail (a full disk)
@@ -81,7 +100,14 @@ case " $* " in *" -xf "*) [ -e "$LAB/fail-extract" ] && exit 2;; esac
 exec /usr/bin/tar "$@"
 ''',
     "curl": r'''#!/bin/bash
-if [ -e "$LAB/fail-web" ]; then printf 000; else printf 200; fi
+# $LAB/fail-web: the bench's own port is silent. $LAB/answers-PORT: "page code" lines. $LAB/silent-at: the commit at which that port is silent.
+url=${*: -1}; port=${url#http://127.0.0.1:}; page=/${port#*/}; port=${port%%/*}
+[ "$port" != 8000 ] || [ ! -e "$OPEN.trying" ] || { . "$LAB/end-caller"; end_caller wait; }
+[ "$port" = 8000 ] && { [ -e "$LAB/fail-web" ] || [ "$(cat "$LAB/silent-at" 2>/dev/null)" = "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" ]; } && { printf 000; exit 0; }
+[ "$port" = 8000 ] || [ ! -s "$BENCH/logs/bench-upgrade-try.pid" ] || { . "$LAB/end-caller"; end_caller try; }
+[ "$port" = 8000 ] || [ -s "$BENCH/logs/bench-upgrade-try.pid" ] || { /usr/bin/sleep 0.2; printf 000; exit 0; }      # it takes a moment to start
+code=$(sed -n "s#^$page ##p" "$LAB/first-$port" 2>/dev/null); [ -z "$code" ] || { : > "$LAB/first-$port"; printf '%s' "$code"; exit 0; }     # the first time only
+code=$(sed -n "s#^$page ##p" "$LAB/answers-$port" 2>/dev/null); printf '%s' "${code:-200}"
 ''',
     "date": r'''#!/bin/bash
 # The lab's clock, except where the caller names a date itself.
@@ -91,6 +117,20 @@ exec /usr/bin/date -d "@$(cat "$LAB/clock")" "$@"
     "fallocate": "#!/bin/bash\nexit 1\n",
 }
 STUBS["systemctl"] = r'''#!/bin/bash
+# The unit that goes back, as systemd runs it: only while the file is there, and again when it fails. No service starts while it is there.
+[ "$1" = is-enabled ] && { [ ! -e "$LAB/no-return-unit" ]; exit $?; }
+if [ "$*" = "start bench-upgrade-return.service" ]; then
+  echo "systemctl $*" >> "$LAB/calls"
+  for i in 1 2 3; do     # it ends well only when nothing is open any more
+    f=$OPEN; [ -e "$f" ] || f=$OPEN.trying
+    [ -e "$f" ] || exit 0
+    [ ! -e "$LAB/no-return" ] || exit 1
+    . "$f"; env -i PATH="$PATH" LAB="$LAB" HOME="$HOME" BENCH="$BENCH" OPEN="$OPEN" LOCK="$LOCK" MEMINFO="$MEMINFO" SWAPFILE="$SWAPFILE" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null RETURN=1 bash "$RUN/bench-upgrade.sh" >> "$LAB/log" 2>&1 && [ ! -e "$OPEN" ] && [ ! -e "$OPEN.trying" ] && exit 0
+  done
+  exit 1
+fi
+[ "$1" = start ] && [ -e "$OPEN" ] && [[ "$*" == *web* || "$*" == *worker* ]] && echo "OPENED ON SOMETHING IN BETWEEN" >> "$LAB/calls"
+[ "$1" = stop ] && [ -e "$LAB/last-sale" ] && { cat "$LAB/last-sale" >> "$LAB/db"; rm "$LAB/last-sale"; }     # entered while the packages were fetched
 # When systemd ends the unit it ends this too, unless it was started with the signal ignored; a stop already asked for goes on.
 [ "$1" = stop ] && echo "systemctl $*" >> "$LAB/calls"
 [ -e "$LAB/TERM-in-systemctl-$1" ] && { . "$LAB/end-caller"; (end_caller "systemctl-$1"); kill -TERM $$; }
@@ -110,6 +150,7 @@ case "$1 $2" in
     printf '#!/bin/bash\nexec "$LAB/lab-python" %s "$@"\n' "$v" > "$d/bin/python3.14"; chmod +x "$d/bin/python3.14"
     ln -sfn "$d" "$dir/cpython-3.14-linux-x86_64-gnu"
     [ "${UV_OFFLINE:-0}" = 1 ] && { . "$LAB/end-caller"; end_caller put-python; };;
+  "venv "*) [ ! -e "$LAB/fail-get-packages" ]; exit $?;;
 esac
 exit 0
 '''
@@ -138,12 +179,30 @@ END_CALLER = r'''end_caller() {
   for s in KILL TERM; do
     [ -e "$LAB/$s-in-$1" ] || continue
     while ! tr '\0' ' ' < "/proc/$p/cmdline" | grep -q '^bash [^ ]*/bench-[a-z]*\.sh'; do p=$(awk '{print $4}' "/proc/$p/stat"); done
+    # a part of the script running beside it (a migrate) has the same name: the run itself is above it
+    while tr '\0' ' ' < "/proc/$(awk '{print $4}' "/proc/$p/stat")/cmdline" | grep -q '^bash [^ ]*/bench-[a-z]*\.sh'; do p=$(awk '{print $4}' "/proc/$p/stat"); done
     rm "$LAB/$s-in-$1"; kill "-$s" "$p"; exit 1     # and itself: neither leaves the other running
   done
 }
 '''
+# It says what it was asked to run; with a file $LAB/guard it runs it too, beside the script, as systemd does.
+STUBS["systemd-run"] = r'''#!/bin/bash
+echo "systemd-run $1 $2 $3" >> "$LAB/calls"
+[ -e "$LAB/guard" ] || exit 0
+while [[ "$1" == --* ]]; do shift; done
+setsid "$@" </dev/null >/dev/null 2>&1 &
+'''
 STUBS["pipx"] = '#!/bin/bash\necho "pipx $*" >> "$LAB/calls"; exit 1\n'     # it changes more than it is asked to: the scripts leave it alone
-NOOPS = ("sleep", "chown", "pkill", "mkswap", "swapon", "swapoff")
+# With a file $LAB/free-mb, each question on the room there is takes its next line.
+STUBS["df"] = r'''#!/bin/bash
+[ "$1" = -Pm ] && [ -s "$LAB/free-mb" ] || exec /usr/bin/df "$@"
+n=$(head -n 1 "$LAB/free-mb"); sed -i 1d "$LAB/free-mb"; printf 'Filesystem 1M-blocks Used Available Use%% Mounted\nlab 1 1 %s 1%% /\n' "$n"
+'''
+STUBS["yarn"] = '#!/bin/bash\necho "yarn $* in $(cat version)" >> "$LAB/calls"\n'
+NOOPS = ("sleep", "sync", "chown", "pkill", "mkswap", "swapon", "swapoff")
+# the file that stands for a database: the shop's is $LAB/db, another site's has its name
+DB_OF = '#!/bin/bash\ncase "$1" in ""|lab_database_that_does_not_exist) echo "$LAB/db";; *) touch "$LAB/db.$1"; echo "$LAB/db.$1";; esac\n'
+GUNICORN = '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --pid ] && echo $$ > "$2"; shift; done\nexec -a gunicorn /usr/bin/sleep 100\n'
 
 
 class Lab:
@@ -153,6 +212,8 @@ class Lab:
         stubs.mkdir()
         (root / "stage").mkdir()
         (root / "end-caller").write_text(END_CALLER)
+        (root / "db-of").write_text(DB_OF)
+        (root / "db-of").chmod(0o755)
         (root / "meminfo").write_text("MemAvailable:    8000000 kB\nSwapTotal:             0 kB\n")
         for name, body in {**STUBS, **{n: "#!/bin/bash\nexit 0\n" for n in NOOPS}}.items():
             (stubs / name).write_text(body)
@@ -161,7 +222,9 @@ class Lab:
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                     "BENCH": str(self.bench), "BENCH_USER": pwd.getpwuid(os.geteuid()).pw_name,
                     "REC": str(self.rec), "LAST_ENV": str(self.rec), "HOLD": str(self.hold), "LOG": str(root / "log"),
-                    "SWAPFILE": str(root / "swap"), "MEMINFO": str(root / "meminfo"), "STAGE_IN": str(root / "stage"), "LOCK": str(root / "lock")}
+                    "SWAPFILE": str(root / "swap"), "MEMINFO": str(root / "meminfo"), "STAGE_IN": str(root / "stage"), "LOCK": str(root / "lock"),
+                    "OPEN": str(root / "open"), "ROOM_FOR_BUILD": "0"}
+        self.open, self.kept = root / "open", root / "bench.before"
         # the lab is a lab: another bench, and nothing on the PATH ahead of the stubs
         assert self.env["BENCH"] != "/home/frappe/frappe-bench"
         seen = subprocess.run(["bash", "-c", "command -v sudo bench mysql mysqldump systemctl curl pkill uv pipx"], env=self.env, capture_output=True, text=True).stdout.split()
@@ -195,6 +258,10 @@ class Lab:
         (self.bench / "env" / "bin").mkdir(parents=True)
         (self.bench / "env" / "bin" / "python").write_text("#!/bin/bash\nexit 0\n")
         (self.bench / "env" / "bin" / "python").chmod(0o755)
+        (self.bench / "env" / "bin" / "gunicorn").write_text(GUNICORN)
+        (self.bench / "env" / "bin" / "gunicorn").chmod(0o755)
+        (self.bench / "env" / "packages").write_text(f"packages of {self.A}\n")
+        (self.bench / "logs").mkdir()
         (root / "db").write_text("opening stock\n")
         (root / "clock").write_text("1793498400\n")          # 2026-11-01 02:00 UTC
         (root / "calls").write_text("")
@@ -207,6 +274,10 @@ class Lab:
         log = self.root / "log"
         before = len(log.read_text().splitlines()) if log.exists() else 0
         p = subprocess.run(["bash", str(SCRIPTS / script)], env={**self.env, **extra}, capture_output=True, text=True, timeout=180)
+        clock = int((self.root / "clock").read_text())
+        for dump in self.hold.glob("*/sites/*/database.sql.gz"):              # what the script wrote itself has this machine's time: the lab's clock is behind it
+            if dump.stat().st_mtime > clock:
+                os.utime(dump, (clock, clock))
         return "\n".join((log.read_text().splitlines()[before:] if log.exists() else []) + p.stdout.splitlines())
 
     def upgrade(self, target: str, **env) -> str:
@@ -221,6 +292,25 @@ class Lab:
             if record.exists():
                 env["CONFIRM"] = self.read(record).get("STAMP", "")
         return self._run("bench-rollback.sh", **env)
+
+    def boot(self) -> str:
+        """The machine starts again after a power cut: systemd runs the unit that goes back; what it wrote."""
+        log = self.root / "log"
+        before = len(log.read_text().splitlines())
+        subprocess.run(["systemctl", "start", "bench-upgrade-return.service"], env=self.env, capture_output=True, timeout=180)
+        return "\n".join(log.read_text().splitlines()[before:])
+
+    def left_mixed(self, target: str, step: str) -> str:
+        """An upgrade that fails at a step and stays there, new code over data of before: what the version without a way back left on a box."""
+        (self.root / "no-return").touch()
+        self.fail(step)
+        out = self.upgrade(target)
+        assert f"the upgrade stopped: {step}" in out and not verdict(out), out
+        self.mend(step)
+        (self.root / "no-return").unlink()
+        self.open.unlink()
+        shutil.rmtree(self.kept)
+        return out
 
     def snapshot(self) -> tuple:
         """Everything a refusal must leave as it was: the code, the database, the record, what is held, and the drops sent."""
@@ -266,7 +356,7 @@ class Lab:
 
     @staticmethod
     def dump(path) -> str:
-        return gzip.decompress(Path(path).read_bytes()).decode()
+        return re.sub(r"-- Dump completed.*\n", "", gzip.decompress(Path(path).read_bytes()).decode())
 
 
 @pytest.fixture
@@ -275,19 +365,20 @@ def lab(tmp_path):
         pytest.skip("git is not installed")
     lab = Lab(tmp_path)
     yield lab
+    assert "OPENED ON SOMETHING IN BETWEEN" not in lab.calls()      # whatever happened, no service started on a bench half moved
     if shutil.which("gpgconf"):                      # gpg starts an agent in the lab's home: it does not outlive the test
         subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=lab.env, capture_output=True)
 
 
 def verdict(out: str) -> str:
     """The run's verdict line, wherever it stands (a failure after the stop is followed by the restart's line), as the hub reads it."""
-    marks = ("UPGRADE-OK", "UPGRADE-FAILED", "PREFLIGHT-OK", "ROLLBACK-OK", "ROLLBACK-FAILED", "ROLLBACK-PLAN-OK")
+    marks = ("UPGRADE-OK", "UPGRADE-BACK", "UPGRADE-FAILED", "PREFLIGHT-OK", "ROLLBACK-OK", "ROLLBACK-FAILED", "ROLLBACK-PLAN-OK")
     return next((line for line in reversed(out.splitlines()) if line.startswith(marks)), "")
 
 
 def refused(lab, out: str, before: tuple, why: str) -> bool:
     """A refusal for the reason named: said in the verdict line, and the code, the database, the record, the held sets and the drops as they were."""
-    return verdict(out).startswith("ROLLBACK-FAILED") and why in verdict(out) and "Nothing was touched" in verdict(out) and lab.snapshot() == before
+    return verdict(out).startswith(("ROLLBACK-FAILED", "UPGRADE-FAILED")) and why in verdict(out) and "Nothing was touched" in verdict(out) and lab.snapshot() == before
 
 
 # ---- the plain case, and what a record is
@@ -296,7 +387,7 @@ def test_an_upgrade_is_undone_code_and_data_together_and_only_once(lab):
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     rec = lab.record()
     assert rec["DONE"] == "1" and rec["PREV_HEADS"].strip() == f"frappe={lab.A}" and rec["MIGRATE_DONE"] == "1" and "STARTED_AFTER" not in rec
-    assert lab.rec.is_symlink() and lab.rec.resolve() == lab.runs()[0] and Path(rec["DB_BACKUP"]).parent == lab.runs()[0].parent   # the record lives beside its backup
+    assert lab.rec.is_symlink() and lab.rec.resolve() == lab.runs()[0] and lab.runs()[0].parent in Path(rec["DB_BACKUP"]).parents   # the record lives beside its backup
     assert lab.head() == lab.B and "schema of" in lab.db()
     lab.sell("a sale on the new release")
     lab.later(10)
@@ -323,13 +414,11 @@ def test_every_run_keeps_its_own_record_and_history_goes_only_after_a_success(la
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     first = lab.runs()[0]
     lab.later(24)
-    lab.fail("migrate")
-    assert verdict(lab.upgrade(lab.C)).startswith("UPGRADE-FAILED: migrate")
+    lab.left_mixed(lab.C, "migrate")
     lab.later(24)
-    assert verdict(lab.upgrade(lab.C)).startswith("UPGRADE-FAILED: migrate")
+    lab.left_mixed(lab.C, "migrate")
     assert len(lab.runs()) == 3 and lab.runs()[0] == first and lab.read(first)["DONE"] == "1"      # nothing is pruned while upgrades fail
     assert lab.read(first)["PREV_HEADS"].strip() == f"frappe={lab.A}"                               # and no later run rewrote an earlier record
-    lab.mend("migrate")
     lab.later(24)
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
     assert len(lab.runs()) == 4 and "STARTED_AFTER" in lab.record()                                 # it ended well, but it started on what a failed night left
@@ -346,12 +435,10 @@ def test_every_run_keeps_its_own_record_and_history_goes_only_after_a_success(la
 # ---- an upgrade that did not finish, then another
 
 def test_a_retry_after_a_rollback_starts_clean_from_that_day(lab):
-    lab.fail("migrate")
-    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.left_mixed(lab.B, "migrate")
     assert lab.record()["DONE"] == "0" and lab.record()["CHANGED"] == "1" and "MIGRATE_DONE" not in lab.record()
     lab.later(1)
     assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.head() == lab.A and lab.db() == "opening stock\n"
-    lab.mend("migrate")
     lab.sell("a sale after the rollback")
     lab.later(1)                                                              # the same night, or a week later: it makes no difference any more
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
@@ -362,13 +449,9 @@ def test_a_retry_after_a_rollback_starts_clean_from_that_day(lab):
 
 
 def test_a_run_after_one_that_broke_off_is_no_place_to_return_to(lab):
-    lab.fail("build")
-    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: build")    # the code moved, the database did not
-    lab.mend("build")
-    lab.fail("migrate")
+    lab.left_mixed(lab.B, "build")                                            # the code moved, the database did not
     lab.later(1)
-    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
-    lab.mend("migrate")
+    lab.left_mixed(lab.B, "migrate")
     lab.later(1)
     out = lab.upgrade(lab.B)
     assert verdict(out) == "UPGRADE-OK" and "its record says so" in out
@@ -386,10 +469,10 @@ def test_a_run_after_one_that_broke_off_is_no_place_to_return_to(lab):
 
 
 def test_an_upgrade_that_only_failed_its_web_check_is_a_whole_state_to_start_from(lab):
-    lab.fail("web")
-    assert "UPGRADE-FAILED: web did not answer" in lab.upgrade(lab.B)         # migrated; only the web was slow. The shop trades on B
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    record = Path(os.path.realpath(lab.rec))                                  # the version that stayed on B when only its web was slow left this
+    record.write_text(record.read_text().replace("DONE=1\n", "DONE=0\n", 1))
     assert lab.record()["DONE"] == "0" and lab.record()["MIGRATE_DONE"] == "1" and lab.head() == lab.B
-    lab.mend("web")
     lab.later(24 * 30)
     lab.sell("a month of sales")
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
@@ -408,8 +491,7 @@ def test_a_night_that_changed_nothing_does_not_spoil_the_next_nights_record(lab)
     away.rename(lab.upstream)
     lab.later(24 * 7)
     lab.sell("a week of sales")
-    lab.fail("migrate")
-    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.left_mixed(lab.B, "migrate")
     second = lab.runs()[1]
     assert "STARTED_AFTER" not in lab.read(second) and "a week of sales" in lab.dump(lab.read(second)["DB_BACKUP"])   # this record starts whole: A and the week
     lab.later(1)
@@ -417,15 +499,13 @@ def test_a_night_that_changed_nothing_does_not_spoil_the_next_nights_record(lab)
 
 
 def test_a_flag_is_not_washed_off_by_a_night_that_changed_nothing(lab):
-    lab.fail("migrate")
-    assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-FAILED: migrate")
+    lab.left_mixed(lab.B, "migrate")
     lab.later(24)
     away = lab.upstream.with_name("frappe.away")
     lab.upstream.rename(away)                                                 # the next night starts on that mixed state and stops at the fetch
     assert verdict(lab.upgrade(lab.C)).startswith("UPGRADE-FAILED: frappe: fetch")
     assert "did not finish" in lab.record()["STARTED_AFTER"] and "CHANGED" not in lab.record()
     away.rename(lab.upstream)
-    lab.mend("migrate")
     lab.later(24)
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     assert "did not finish" in lab.record()["STARTED_AFTER"]                  # it changed nothing, so the box is as mixed as it was
@@ -477,7 +557,7 @@ def test_a_site_with_no_tables_is_recognised_from_the_database_not_from_a_note(l
     lab.later(24 * 10)
     out = lab.rollback()                                                      # ten days on: there is nothing in it to lose, so its age is not asked
     assert verdict(out).startswith("ROLLBACK-OK") and "holds no tables now" in out and lab.db() == "opening stock\n"
-    assert not lab.safety_sets() and "mysqldump" not in lab.calls()
+    assert not lab.safety_sets() and lab.calls().count("mysqldump") == 1      # the one of the upgrade that ended well
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
 
 
@@ -690,7 +770,7 @@ def test_a_backup_that_cannot_be_read_stops_the_rollback_before_anything_moves(l
     private.rename(private.with_suffix(".gone"))
     assert refused(lab, lab.rollback(), before, "backup file missing")
     private.with_suffix(".gone").rename(private)
-    sealed = dump.with_name(dump.name.replace("-database.sql.gz", "-database-enc.sql.gz"))
+    sealed = dump.with_name(dump.name.replace("database.sql.gz", "database-enc.sql.gz"))
     sealed.write_bytes(whole_dump)
     text = lab.rec.read_text()
     lab.rec.write_text(text.replace(f"DB_BACKUP={dump}", f"DB_BACKUP={sealed}"))
@@ -710,7 +790,7 @@ def test_an_encrypted_backup_set_is_read_and_put_back_with_the_sites_key(lab):
     rec, text = lab.record(), lab.rec.read_text()
     for name in ("DB_BACKUP", "FILES_BACKUP", "PRIVATE_BACKUP"):             # the same set, as the framework writes it when the site encrypts its backups
         plain = Path(rec[name])
-        sealed = plain.with_name(plain.name.replace("-database.sql.gz", "-database-enc.sql.gz").replace("-files.tar", "-files-enc.tar"))
+        sealed = plain.with_name(plain.name.replace("database.sql.gz", "database-enc.sql.gz").replace("-files.tar", "-files-enc.tar"))
         subprocess.run(["gpg", "--batch", "--yes", "--quiet", "--symmetric", "--cipher-algo", "AES256", "--pinentry-mode", "loopback",
                         "--passphrase", "lab-key-123", "-o", str(sealed), str(plain)], env=lab.env, check=True, capture_output=True)
         text = text.replace(f"{name}={plain}", f"{name}={sealed}")
@@ -1193,17 +1273,15 @@ def test_an_upgrade_ended_from_outside_puts_uv_and_bench_back_itself(lab, tools)
 def test_an_upgrade_ended_once_the_new_python_is_in_puts_all_three_back(lab, tools):
     (lab.root / "TERM-in-put-python").touch()
     out = lab.upgrade(lab.B)
-    assert verdict(out).startswith("UPGRADE-FAILED: the run was ended from outside") and tools.now() == Tools.OLD, out
-    assert f"The env runs Python {Tools.OLD['python']} as before" in verdict(out) and lab.calls().splitlines()[-1].startswith("systemctl start")
+    assert verdict(out).startswith("UPGRADE-BACK: the run was ended from outside") and tools.now() == Tools.OLD, out
+    assert lab.calls().splitlines()[-1].startswith("systemctl start")
 
 
 def test_what_an_upgrade_that_reached_the_apps_holds_is_left_to_the_rollback(lab, tools):
-    lab.fail("build")
-    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-FAILED: build"
+    lab.left_mixed(lab.B, "build")
     new = tools.now()
     assert new["bench"] == named()["bench"] and Path(lab.record()["TOOLS_HELD"]).exists()       # the apps moved, so the bench that goes with them stays
     first = lab.record()
-    lab.mend("build")
     lab.later(24)
     out = lab.upgrade(lab.B)
     assert verdict(out) == "UPGRADE-OK" and "cut short" not in out and tools.now() == new and Path(first["TOOLS_HELD"]).exists()
@@ -1213,21 +1291,27 @@ def test_what_an_upgrade_that_reached_the_apps_holds_is_left_to_the_rollback(lab
 def test_a_run_ended_during_the_stop_or_during_its_own_repair_still_starts_the_services(lab, when):
     if when == "systemctl-start":
         lab.fail("build")
-    for run, says in ((lambda: lab.upgrade(lab.B), "UPGRADE-FAILED"), (lab.rollback, "ROLLBACK-FAILED")):
+    for run, says in ((lambda: lab.upgrade(lab.B), "UPGRADE-BACK"), (lab.rollback, "ROLLBACK-FAILED")):
         (lab.root / f"TERM-in-{when}").touch()
         out = run()
-        assert lab.calls().splitlines()[-1].startswith("systemctl start") and out.count("-FAILED:") == 1 and verdict(out).startswith(says), out
-        assert not (lab.root / f"TERM-in-{when}").exists()
-        if when == "systemctl-stop":                                          # an upgrade that did move the apps, for the rollback to undo
-            lab.later(1)
-            assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+        assert lab.calls().splitlines()[-1].startswith("systemctl start") and len(re.findall("-(?:FAILED|BACK):", out)) == 1 and verdict(out).startswith(says), out
+        assert not (lab.root / f"TERM-in-{when}").exists() and not lab.open.exists()
+        if when == "systemctl-start":
+            lab.mend("build")
         lab.later(1)
+        if says == "UPGRADE-BACK":                                            # an upgrade that stays, for the rollback to undo
+            assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+            lab.later(1)
+            if when == "systemctl-start":
+                lab.fail("build")
 
 
 def test_a_run_ended_from_outside_does_not_leave_the_services_stopped(lab, tools):
     (lab.root / "TERM-in-build").touch()
     out = lab.upgrade(lab.B)
-    assert verdict(out).startswith("UPGRADE-FAILED: the run was ended from outside") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
+    assert verdict(out).startswith("UPGRADE-BACK: the run was ended from outside") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
     (lab.root / "TERM-in-build").touch()
     out = lab.rollback()
     assert verdict(out).startswith("ROLLBACK-FAILED: the run was ended from outside") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
@@ -1274,11 +1358,15 @@ def test_an_upgrade_and_a_rollback_add_swap_for_the_build_where_memory_is_short(
         calls = lab.calls()[done:]
         assert calls.index("swapon") < calls.index("bench build") < calls.index("swapoff") and not (lab.root / "swap").exists()
         lab.later(1)
-    lab.fail("build")
-    for run in (lambda: lab.upgrade(lab.C), lab.rollback):                    # and it goes when the build fails
+    for run, says in ((lambda: lab.upgrade(lab.C), "UPGRADE-BACK: build"), (lab.rollback, "ROLLBACK-FAILED: build")):      # and it goes when the build fails
+        lab.fail("build")
         done = len(lab.calls())
-        assert verdict(run()).endswith("-FAILED: build") and "swapoff" in lab.calls()[done:] and not (lab.root / "swap").exists()
+        assert verdict(run()).startswith(says) and "swapoff" in lab.calls()[done:] and not (lab.root / "swap").exists()
+        lab.mend("build")
         lab.later(1)
+        if says.startswith("UPGRADE"):
+            assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK"
+            lab.later(1)
     (lab.root / "swap").touch()                                               # another run's swap
     lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
     assert (lab.root / "swap").exists()
@@ -1309,10 +1397,9 @@ def test_a_python_that_cannot_load_an_app_is_not_put_in(lab, tools):
 def test_a_python_that_cannot_be_put_in_place_gives_way_to_the_old_one_and_the_services_start(lab, tools):
     lab.fail("put-python")
     out = lab.upgrade(lab.B)
-    assert verdict(out).startswith("UPGRADE-FAILED: Python") and f"no app was touched. The env runs Python {Tools.OLD['python']} as before" in verdict(out), out
-    assert out.splitlines()[-1] == "restarting services after failure" and lab.calls().splitlines()[-1].startswith("systemctl start")
+    assert verdict(out).startswith("UPGRADE-BACK: Python") and lab.calls().splitlines()[-1].startswith("systemctl start"), out
     assert tools.now()["python"] == Tools.OLD["python"] and lab.head() == lab.A and "schema of" not in lab.db()
-    assert tools.now() == Tools.OLD and "The uv and bench of before are back" in verdict(out)       # the three go together
+    assert tools.now() == Tools.OLD                                           # the three go together
     assert not list(lab.hold.rglob("tools.tgz"))
     lab.mend("put-python")
     lab.later(24)
@@ -1453,3 +1540,376 @@ def test_the_upgrade_and_a_new_install_name_the_same_releases():
     want = named()
     assert f"\nPYTHON_RELEASE={want['python']}\n" in script and f"\nUV_RELEASE={want['uv']}\n" in script
     assert f'\nBENCH_PACKAGES="frappe-bench=={want["bench"]} ' in script
+
+
+# ---- an upgrade that does not end well goes back by itself
+
+def the_release_of_before(lab, **also) -> dict:
+    """What a till runs on: code, packages, assets, data and files; also= names what this case adds to the data."""
+    return {"code": lab.head(), "packages": (lab.bench / "env" / "packages").read_text(), "data": lab.db(),
+            "assets": {str(p.relative_to(lab.assets)): p.read_text() for p in lab.assets.rglob("*") if p.is_file()},
+            "files": {str(p.relative_to(lab.site)): p.read_text() for p in lab.site.glob("*/files/*")}, **also}
+
+
+def back(lab, out: str, before: dict, why: str) -> bool:
+    """The release of before runs again, whole, nothing is left open, and the services were started last."""
+    assert verdict(out).startswith(f"UPGRADE-BACK: {why}"), out
+    assert the_release_of_before(lab) == before
+    assert not lab.open.exists() and not list(lab.root.glob("bench.before*")) and not (lab.bench / ".yarnrc").exists(), list(lab.root.iterdir())
+    assert re.match("systemctl start .*web.*workers", lab.calls().splitlines()[-1]) and lab.record()["DONE"] == "rolled-back"
+    return True
+
+
+STEPS = {"dump": "site.local could not be dumped", "setup": "setup requirements", "build": "build", "migrate": "migrate site.local"}
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_an_upgrade_that_fails_after_the_stop_is_back_on_the_release_of_before(lab, step):
+    before = the_release_of_before(lab)
+    lab.fail(step)
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, STEPS[step])
+    assert out.count("UPGRADE-") == 1                                         # one verdict, for whoever follows the log
+    state = lab.snapshot()
+    assert refused(lab, lab.rollback(), state, "")                            # there is nothing left for a rollback by hand to undo
+    lab.mend(step)
+    lab.sell("the morning after")
+    lab.later(24)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and "STARTED_AFTER" not in lab.record()       # and it is a whole state to start from
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\nthe morning after\n"
+
+
+@pytest.mark.parametrize("step", ["dump", "setup", "build", "migrate"])
+def test_a_power_cut_during_an_upgrade_is_put_right_at_the_next_boot(lab, step):
+    before = the_release_of_before(lab)
+    (lab.root / f"KILL-in-{step}").touch()
+    assert verdict(lab.upgrade(lab.B)) == "" and lab.open.exists()
+    assert back(lab, lab.boot(), before, "the upgrade was cut off")
+    assert lab.boot() == ""                                                   # a boot after that finds nothing to do
+
+
+@pytest.mark.parametrize("cut", [1, 2, 3, 4, 5, 6, "drop", "import"])
+def test_a_power_cut_in_the_way_back_goes_on_from_there(lab, cut):
+    """Cut after each of its six renames in turn, and inside the restore of the data, then started again."""
+    before = the_release_of_before(lab)
+    (lab.root / "stubs" / "mv").write_text("""#!/bin/bash
+/usr/bin/mv "$@" || exit 1
+[ "${RETURN:-0}" = 1 ] && [ -s "$LAB/cut-after" ] || exit 0
+n=$(( $(cat "$LAB/cut-after") - 1 )); echo $n > "$LAB/cut-after"
+[ $n != 0 ] || { touch "$LAB/KILL-in-mv"; . "$LAB/end-caller"; end_caller mv; }
+""")
+    (lab.root / "stubs" / "mv").chmod(0o755)
+    lab.fail("migrate")
+    if isinstance(cut, int):
+        (lab.root / "cut-after").write_text(f"{cut}\n")
+    else:
+        (lab.root / f"KILL-in-{cut}").touch()
+    out = lab.upgrade(lab.B)
+    assert out.count("back to the release of before (") == 2, out             # it was cut, and it went on
+    assert back(lab, out, before, "migrate site.local")
+
+
+def test_a_run_that_is_killed_outright_goes_back_without_a_restart_of_the_machine(lab):
+    before = the_release_of_before(lab)
+    (lab.root / "guard").touch()
+    (lab.root / "KILL-in-build").touch()
+    lab.upgrade(lab.B)
+    until = time.time() + 60
+    while "UPGRADE-" not in (lab.root / "log").read_text() or list(lab.root.glob("bench.before*")):
+        assert time.time() < until, (lab.root / "log").read_text()
+        time.sleep(0.2)
+    assert back(lab, (lab.root / "log").read_text(), before, "the upgrade was cut off")
+    subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"                        # and the guard of an upgrade that ends well does nothing
+    subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
+    assert lab.calls().count("start bench-upgrade-return") == 1 and lab.head() == lab.B
+
+
+def test_a_power_cut_in_the_upgrade_and_again_in_the_way_back(lab):
+    before = the_release_of_before(lab)
+    for name in ("KILL-in-migrate", "KILL-in-drop"):
+        (lab.root / name).touch()
+    assert verdict(lab.upgrade(lab.B)) == ""
+    assert back(lab, lab.boot(), before, "the upgrade was cut off")
+
+
+def test_all_the_sites_of_a_bench_go_back_together(lab):
+    other = lab.bench / "sites" / "second.local"
+    other.mkdir()
+    (other / "site_config.json").write_text('{"db_name": "second"}')
+    (lab.root / "db.second").write_text("the other shop's stock\n")
+    before = the_release_of_before(lab)
+    lab.fail("migrate-second.local")                                          # the first site is migrated by then
+    assert back(lab, lab.upgrade(lab.B), before, "migrate second.local")
+    assert (lab.root / "db.second").read_text() == "the other shop's stock\n"
+    lab.mend("migrate-second.local")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and all("schema of" in (lab.root / d).read_text() for d in ("db", "db.second"))
+
+
+def test_a_sale_entered_until_the_stop_and_a_file_a_patch_moved_are_there_after_the_way_back(lab):
+    (lab.root / "last-sale").write_text("a sale while the packages were fetched\n")
+    (lab.root / "patch-moves-a-file").touch()
+    (lab.root / "answers-8099").write_text("/pos 500\n")
+    before = the_release_of_before(lab, data=lab.db() + "a sale while the packages were fetched\n")
+    assert back(lab, lab.upgrade(lab.B), before, "the new release does not answer")
+
+
+@pytest.mark.parametrize("was, now, says", [("200", "500", True), ("200", "404", True), ("301", "404", True), ("200", "301", False),
+                                            ("500", "500", False), ("404", "404", False)])
+def test_the_new_release_opens_only_when_the_pages_answer_as_before(lab, was, now, says):
+    before = the_release_of_before(lab)
+    (lab.root / "answers-8000").write_text(f"/pos {was}\n")
+    (lab.root / "answers-8099").write_text(f"/pos {now}\n")
+    out = lab.upgrade(lab.B)
+    if says:
+        assert back(lab, out, before, f"the new release does not answer as the old one did: site.local/pos answers {now} (it was {was})")
+    else:
+        assert verdict(out) == "UPGRADE-OK" and lab.head() == lab.B and not lab.open.exists() and not lab.kept.exists()
+
+
+def test_a_new_release_whose_web_never_answers_once_open_goes_back(lab):
+    before = the_release_of_before(lab)
+    (lab.root / "silent-at").write_text(lab.B + "\n")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "web did not answer ping")
+    calls = lab.calls()
+    opened = calls.index("systemctl start frappe-bench-redis.target frappe-bench-web.target\n")
+    assert "worker" not in calls[opened:calls.index("systemctl stop", opened)]          # no job was done that going back could not undo
+    assert "schema of" in lab.dump(next(lab.hold.glob("*/sites/site.local/entered-since.sql.gz")))       # and what a shop may have entered is held for a person
+
+
+@pytest.mark.parametrize("how", ["guard", "boot"])
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_run_cut_off_while_the_new_web_service_is_waited_for_is_taken_up_again(lab, how, answers):
+    before = the_release_of_before(lab)
+    trying = Path(str(lab.open) + ".trying")
+    (lab.root / "KILL-in-wait").touch()
+    if how == "guard":
+        (lab.root / "guard").touch()
+    if not answers:
+        (lab.root / "silent-at").write_text(lab.B + "\n")
+    lab.upgrade(lab.B)
+    if how == "boot":
+        assert trying.exists() and not verdict((lab.root / "log").read_text())
+        state = lab.snapshot()
+        assert refused(lab, lab.upgrade(lab.B), state, "an upgrade is open here") and refused(lab, lab.rollback(), state, "an upgrade is open here")
+        lab.boot()
+    until = time.time() + 60
+    while trying.exists() or lab.open.exists() or list(lab.root.glob("bench.before*")):
+        assert time.time() < until, (lab.root / "log").read_text()
+        time.sleep(0.2)
+    subprocess.run(["flock", lab.env["LOCK"], "true"], check=True, timeout=60)
+    out = (lab.root / "log").read_text()
+    if answers:                                                               # it may have sold by now, so it is not taken back
+        assert verdict(out) == "UPGRADE-OK" and lab.head() == lab.B and lab.record()["DONE"] == "1" and "workers" in lab.calls().splitlines()[-1]
+    else:
+        assert back(lab, out, before, "web did not answer ping")
+
+
+def test_a_full_disk_does_not_keep_python_from_coming_back(lab, tools):
+    """The bench's owner has no room for a link while the release that failed fills the disk."""
+    before = the_release_of_before(lab)
+    ln = lab.root / "stubs" / "ln"
+    ln.write_text(f'''#!/bin/bash
+[ "${{RETURN:-0}}" = 1 ] && [[ "$*" == "-sfn "*cpython-* ]] && [ -d "$BENCH.before.failed/apps" ] && {{ echo "No space left on device" >&2; exit 1; }}
+exec {shutil.which("ln")} "$@"
+''')
+    ln.chmod(0o755)
+    (lab.root / "free-mb").write_text("99999\n99999\n100\n")
+    lab.fail("migrate")
+    assert back(lab, lab.upgrade(lab.B), before, "migrate site.local")
+
+
+def test_the_port_of_the_trial_is_free_before_and_after(lab):
+    before = lab.snapshot()
+    with socket.create_server(("127.0.0.1", 0)) as other:                     # another program would answer in the new release's place
+        assert refused(lab, lab.upgrade(lab.B, TRY_PORT=str(other.getsockname()[1])), before, "something answers on port") and "systemctl stop" not in lab.calls()
+    (lab.root / "KILL-in-try").touch()
+    lab.upgrade(lab.B)
+    pid = int((lab.bench / "logs" / "bench-upgrade-try.pid").read_text())
+    assert Path(f"/proc/{pid}").exists()                                      # a run that is killed leaves its trial web service
+    assert verdict(lab.boot()).startswith("UPGRADE-BACK")
+    assert not Path(f"/proc/{pid}").exists() or "zombie" in Path(f"/proc/{pid}/status").read_text()
+
+
+def test_a_script_that_cannot_be_kept_whole_is_refused(lab):
+    before = lab.snapshot()
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\n")
+    with open(SCRIPTS / "bench-upgrade.sh") as script:                        # read from a pipe there is no file to copy
+        subprocess.run(["bash", "-s"], stdin=script, env={**lab.env, "MANIFEST": str(lab.root / "manifest")}, capture_output=True, timeout=100)
+    assert refused(lab, (lab.root / "log").read_text(), before, "this script cannot be read whole") and "systemctl stop" not in lab.calls()
+
+
+def test_a_return_by_hand_has_what_was_sold_while_the_packages_were_fetched(lab):
+    (lab.root / "last-sale").write_text("sold just before the stop\n")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and lab.db() == "opening stock\nsold just before the stop\n"
+
+
+def test_a_page_that_is_slow_the_first_time_is_asked_again(lab):
+    (lab.root / "first-8099").write_text("/login 000\n")
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and (lab.root / "first-8099").read_text() == ""
+
+
+def test_what_a_power_cut_left_of_a_database_does_not_stop_the_way_back(lab):
+    """Seen on a real machine: the power went in the middle of the drop. One table's file stayed in the folder, unknown to the
+    server, which then removes no database and takes no table of that name."""
+    before = the_release_of_before(lab)
+    left = lab.root / "datadir" / "lab_database_that_does_not_exist"
+    left.mkdir(parents=True)
+    (left / "tabWebsite@0020Slideshow@0020Item.ibd").write_text("81920 bytes")
+    (lab.root / "engine-lists").write_text("tabWebsite@0020Slideshow@0020Item\n")
+    lab.fail("migrate")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and not left.exists()
+    assert "DROP TABLE IF EXISTS `lab_database_that_does_not_exist`.`#mysql50#tabWebsite@0020Slideshow@0020Item`" in lab.calls()
+    assert next(lab.hold.glob("*/left-in-the-database/*/*/*.ibd")).read_text() == "81920 bytes"          # set aside, not thrown away
+
+
+def test_a_newer_script_copied_over_the_one_that_runs_does_not_change_its_run(lab):
+    script = lab.root / "bench-upgrade.sh"
+    shutil.copy(SCRIPTS / "bench-upgrade.sh", script)
+    (lab.root / "newer-script").write_text("echo WRONG\n" * 9000)
+    (lab.root / "manifest").write_text(f"release=lab\nfrappe={lab.B}\n")
+    p = subprocess.run(["bash", str(script)], env={**lab.env, "MANIFEST": str(lab.root / "manifest")}, capture_output=True, text=True, timeout=180)
+    out = (lab.root / "log").read_text()
+    assert script.read_text().startswith("echo WRONG") and verdict(out) == "UPGRADE-OK" and "WRONG" not in out + p.stdout
+    assert next(lab.hold.glob("*/bench-upgrade.sh")).read_text().strip() == (SCRIPTS / "bench-upgrade.sh").read_text().strip()     # the way back is the one that began
+
+
+def test_a_full_disk_is_seen_again_before_the_copy_and_cleared_first_on_the_way_back(lab):
+    (lab.root / "free-mb").write_text("99999\n1\n")
+    out = lab.upgrade(lab.B)
+    assert verdict(out).startswith("UPGRADE-FAILED: there is no room any more") and "systemctl stop" not in lab.calls(), out
+    assert not list(lab.root.glob("bench.before*")) and not lab.open.exists()
+    lab.later(1)
+    before = the_release_of_before(lab)
+    (lab.root / "free-mb").write_text("99999\n99999\n100\n")
+    lab.fail("migrate")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and out.index("little room on the disk") < out.index("has its data of before")
+
+
+def test_a_site_that_could_not_be_put_back_or_tried_is_refused_before_the_stop(lab):
+    before = lab.snapshot()
+    def refuses(says):
+        return all(refused(lab, lab.upgrade(lab.B, **how), before, says) for how in ({"PREFLIGHT_ONLY": "1"}, {})) and "systemctl stop" not in lab.calls()
+    lab.fail("dumpable")
+    assert refuses("the database of site.local cannot be dumped (a view of it is broken)")
+    lab.mend("dumpable")
+    (lab.root / "answers-8000").write_text("/api/method/ping 503\n")
+    assert refuses("the site does not answer now (ping 503)")
+    (lab.root / "answers-8000").unlink()
+    (lab.bench / "sites" / "half.local").mkdir()
+    (lab.bench / "sites" / "half.local" / "site_config.json").write_text("{}")
+    assert refuses("half.local names no database")
+
+
+def test_uv_and_bench_that_cannot_come_back_do_not_keep_the_shop_closed(lab, tools):
+    before = the_release_of_before(lab)
+    lab.fail("migrate")
+    lab.fail("unpack")
+    out = lab.upgrade(lab.B)
+    assert back(lab, out, before, "migrate site.local") and verdict(out).endswith("The newer uv and bench stay, as the copy held could not be put back")
+    assert tools.now()["bench"] == named()["bench"]
+
+
+@pytest.mark.parametrize("broken", ["the dump", "the kept code", "the commit"])
+def test_a_state_the_way_back_cannot_vouch_for_is_never_opened(lab, broken):
+    before = the_release_of_before(lab)
+    (lab.root / "KILL-in-migrate").touch()
+    lab.upgrade(lab.B)
+    run = Path(lab.open.read_text().split("=")[1].strip())
+    dump, aside = run / "sites" / "site.local" / "database.sql.gz", lab.root / "aside"
+    whole = dump.read_bytes()
+    if broken == "the dump":
+        dump.write_bytes(whole[:-9])
+    elif broken == "the kept code":
+        (lab.kept / "apps").rename(aside)                                     # what is in the bench is the new release: not to be taken for the old one
+    else:
+        lab.git("checkout", "-q", "--detach", lab.C, cwd=lab.kept / "apps" / "frappe")
+    seen = len(lab.calls())
+    out = lab.boot()
+    assert verdict(out).startswith("UPGRADE-FAILED: the upgrade was cut off. The way back did not end: ") and "UPGRADE-BACK" not in out, out
+    assert lab.open.exists() and not re.search("systemctl start .*web", lab.calls()[seen:]) and "mysql -e" not in lab.calls()
+    state = lab.snapshot()
+    for again in (lab.upgrade(lab.C), lab.upgrade(lab.C, PREFLIGHT_ONLY="1"), lab.rollback()):     # nothing else is tried on it
+        assert refused(lab, again, state, "an upgrade is open here"), again
+    if broken == "the dump":                                                  # a person puts right what the line names, and it goes on
+        dump.write_bytes(whole)
+    elif broken == "the kept code":
+        aside.rename(lab.kept / "apps")
+    else:
+        lab.git("checkout", "-q", "develop", cwd=lab.app)
+    assert back(lab, lab.boot(), before, "the upgrade was cut off")
+
+
+@pytest.mark.parametrize("what", ["no unit", "no room"])
+def test_an_upgrade_that_could_not_go_back_does_not_start(lab, what):
+    before = lab.snapshot()
+    if what == "no unit":
+        (lab.root / "no-return-unit").touch()
+    env, says = ({}, "fleet runrole ID erpnext --tags upgrade-return") if what == "no unit" else ({"ROOM_FOR_BUILD": "999999999"}, "no room to keep the running release")
+    for how in ({"PREFLIGHT_ONLY": "1"}, {}):
+        assert refused(lab, lab.upgrade(lab.B, **env, **how), before, says)
+    assert "systemctl stop" not in lab.calls() and not lab.open.exists()
+
+
+def test_packages_that_cannot_be_fetched_stop_the_upgrade_with_the_till_up(lab):
+    lab.fail("get-packages")
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-FAILED: the packages of the new release could not be fetched. Nothing was stopped", out
+    assert "systemctl stop" not in lab.calls() and lab.head() == lab.A and not lab.kept.exists() and not list((lab.root / "stage").iterdir())
+
+
+def test_the_packages_come_from_what_was_fetched_and_from_the_network_only_when_something_lacks(lab):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and (lab.root / "asked").read_text().split() == ["offline1"]
+    lab.fail("offline1")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and (lab.root / "asked").read_text().split() == ["offline1", "offline1", "online"]
+    assert not (lab.bench / ".yarnrc").exists()
+    (lab.bench / ".yarnrc").write_text("registry x\n")                       # a bench with settings of its own keeps them
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and (lab.bench / ".yarnrc").read_text() == "registry x\n"
+
+
+def test_only_the_lock_files_that_change_are_followed_before_the_stop(lab):
+    (lab.upstream / "ui").mkdir()
+    for lock in ("yarn.lock", "ui/yarn.lock"):
+        (lab.upstream / lock).write_text("packages\n")
+        (lab.upstream / lock).with_name("version").write_text("D")
+    lab.git("add", "-A", cwd=lab.upstream)
+    lab.git("-c", "user.name=lab", "-c", "user.email=lab@example.test", "commit", "-q", "-m", "D", cwd=lab.upstream)
+    new = lab.git("rev-parse", "HEAD", cwd=lab.upstream)
+    assert verdict(lab.upgrade(new)) == "UPGRADE-OK"
+    calls = lab.calls()
+    assert calls.count("yarn install --silent --ignore-scripts") == 2 and calls.rindex("yarn install") < calls.index("systemctl stop")
+    assert not list((lab.root / "stage").iterdir())
+    lab.later(1)
+    (lab.upstream / "version").write_text("E")
+    lab.git("-c", "user.name=lab", "-c", "user.email=lab@example.test", "commit", "-qa", "-m", "E", cwd=lab.upstream)
+    assert verdict(lab.upgrade(lab.git("rev-parse", "HEAD", cwd=lab.upstream))) == "UPGRADE-OK" and lab.calls().count("yarn install") == 2
+
+
+def test_the_role_and_the_script_name_the_same_file_and_unit():
+    role = SCRIPTS.parent / "roles" / "erpnext"
+    script = (SCRIPTS / "bench-upgrade.sh").read_text()
+    path = re.search(r"^OPEN=\$\{OPEN:-(.*)\}$", script, re.M).group(1)
+    unit = re.search(r"^RETURN_UNIT=(\S+)$", script, re.M).group(1)
+    tasks = {t["name"]: t for t in yaml.safe_load((role / "tasks" / "upgrade-return.yml").read_text())}
+    units = [t["ansible.builtin.template"] for t in tasks.values() if "ansible.builtin.template" in t]
+    assert [u["dest"] for u in units] == [f"/etc/systemd/system/{unit}"]
+    text = (role / "templates" / units[0]["src"]).read_text()
+    assert f"ExecStopPost=/bin/bash -c '[ -e {path} ] || systemctl --no-block start " in text and "\nStartLimitIntervalSec=0\n" in text
+    assert f'if -e "{path}"' in next(t for n, t in tasks.items() if n.startswith("Keep Ubuntu's own"))["ansible.builtin.copy"]["content"]
+    trying = path.removesuffix(".open") + ".trying"
+    assert f"ConditionPathExists=|{path}\nConditionPathExists=|{trying}\n" in text and "RETURN=1" in text
+    assert f"'f={path}; [ -e $$f ] || f={trying}; . $$f && exec " in text and f"'[ ! -e {path} ] && [ ! -e {trying} ]'" in text
+    gate = next(t for n, t in tasks.items() if n.startswith("Keep those services stopped"))
+    assert f"ConditionPathExists=!{path}\n" in gate["ansible.builtin.copy"]["content"]
+    assert f"OPEN=${{OPEN:-{path}}}" in (SCRIPTS / "bench-rollback.sh").read_text()
+    assert all(t.get("tags") == ["upgrade-return"] for t in tasks.values())
