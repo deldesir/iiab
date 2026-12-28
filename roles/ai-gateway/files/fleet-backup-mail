@@ -27,12 +27,22 @@
 #   fleet-backup-mail unset-recipient <box>           back to the default
 #   fleet-backup-mail new-passphrase <box>            per-box passphrase, so a
 #       box's own recipient never needs the passphrase that opens every box
+#
+# How it signs in: SSH_KEY in the configuration names the private half of a key of its own. Each box
+# lets that key run one command, fleet-backup-give, which hands over the night's backup and nothing
+# else (`fleet keys trust "backup job" KEY.pub --box ID --backup`, on the hub). While SSH_KEY is empty
+# the job signs in with root's own key and runs its commands on the box: to go back, empty the setting.
+# Either way a machine that answers and turns the key away fails the run, and one that is off does not. One box can be tried first, with a configuration of its own:
+#   FLEET_BACKUP_CONF=/root/try.conf DRY_RUN=1 fleet-backup-mail     # SSH_KEY, one entry in BOXES, another DEST
 set -uo pipefail
 
 CONF=${FLEET_BACKUP_CONF:-/etc/iiab/fleet-backup.conf}
 PASSFILE=/etc/iiab/fleet-backup.passphrase
 DEST=/library/backups/fleet
 BOX_BACKUPS=/library/backups/box          # where fleet-agent backup keeps a box's dated copies, on a box without a bench
+EXPORTS=/library/backups                  # where the hub writes its exports
+DUMPS=/var/backups                        # where a box's database dumps are written, on that box
+FLOW=/opt/iiab/rapidpro                   # the flow engine, on a box that carries it
 KEEP_DAYS=14
 RCLONE_REMOTE=""                  # optional object-storage copy of every bundle, e.g. "contabo:my-bucket/fleet"
 RCLONE_KEEP_DAYS=30               # bundles older than this are deleted there (rclone --min-age)
@@ -44,6 +54,8 @@ BRIDGE_ENV=/opt/iiab/email-bridge/.env
 BENCH=/home/frappe/frappe-bench
 SITE=site.local
 PASSDIR=${FLEET_BACKUP_PASSDIR:-/etc/iiab/fleet-backup.passphrase.d}   # optional per-box passphrases: $PASSDIR/<label>
+SSH_KEY=""                         # the job's own key (its private half); empty: root's own, and commands run on the box
+TAKE_LIMIT=2h                      # with SSH_KEY: how long one box may take to hand over its backup, so one that never ends does not keep the others waiting
 RECIPIENT=""
 RECIPIENT_OVERRIDES=""
 BOXES=""
@@ -53,6 +65,7 @@ DRY_RUN=${DRY_RUN:-0}              # DRY_RUN=1: build bundles, send nothing
 . "$CONF"
 [ -n "$RECIPIENT" ] && [ -n "$BOXES" ] || { echo "RECIPIENT/BOXES missing in $CONF" >&2; exit 2; }
 [ -s "$PASSFILE" ] || { echo "missing $PASSFILE" >&2; exit 2; }
+[ -z "$SSH_KEY" ] || [ -s "$SSH_KEY" ] || { echo "SSH_KEY in $CONF names $SSH_KEY, which is not there: make the key, or empty the setting" >&2; exit 2; }
 
 label_of() { echo "${1#*=}"; }                # BOXES entry -> label ("local=<label>", "hub=<ssh-host>" or "<ssh-host>")
 recipient_for() {                             # per-box override, else the default
@@ -104,10 +117,11 @@ esac
 SEND_AUTH=$(grep -E '^EMAIL_SEND_AUTH=' "$BRIDGE_ENV" | cut -d= -f2- | tr -d '"'"'")
 
 STAMP=$(date +%F)
-WORK=$(mktemp -d /tmp/fleet-backup.XXXXXX)
-[ "${KEEP_WORK:-0}" = 1 ] && echo "workdir kept: $WORK" || trap 'rm -rf "$WORK"' EXIT
 umask 077
 mkdir -p "$DEST"
+find "$(dirname "$DEST")" -mindepth 1 -maxdepth 1 -type d -name "$(basename "$DEST")-work.*" -mtime +1 -exec rm -rf {} +      # left by a run that was killed
+WORK=$(mktemp -d "$DEST-work.XXXXXX") || exit 1       # beside the copies: /tmp is memory on some machines
+[ "${KEEP_WORK:-0}" = 1 ] && echo "workdir kept: $WORK" || trap 'rm -rf "$WORK"' EXIT
 FAILED=(); UNREACHABLE=()
 
 # on <box> <cmd…> — run on the box ("local" = this machine), as root.
@@ -123,6 +137,40 @@ pull() {
   fi
 }
 human() { numfmt --to=iec --suffix=B "$1"; }
+
+# away <file>: whether ssh's own words say that the machine did not answer, or went away meanwhile. Every
+# other 255 is a fault to repair, and never "it was off": a key it refuses, a host key that changed, or a
+# sign-in it drops ("Connection closed by ADDRESS port 22"), as sshd does for a while to an address it refused.
+away() { grep -qE '^ssh: |timed out|No route to host|not responding|Broken pipe|closed by remote host' "$1" && ! grep -qE 'ermission denied|ost key verification' "$1"; }
+
+# take <host> <dir>: what the box hands over to the job's own key, unpacked into a folder of its own and
+# looked at before anything of it is used. Nothing but this key is offered, so a box where it is not
+# limited to its one command answers "command not found" and the run fails. 2: the box did not answer.
+MISSING=""                                    # what the box says it could not put in
+take() {
+  local host=$1 in=$2 rc odd; mkdir -p "$in"; MISSING=""
+  timeout "$TAKE_LIMIT" ssh -F /dev/null -i "$SSH_KEY" -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o BatchMode=yes \
+      -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 "root@$host" give-backup 2> "$WORK/ssh.err" < /dev/null \
+    | { words=$(tar -C "$in" -xpf - 2>&1 > /dev/null); r=$?; [ -z "$words" ] || head -c 2000 <<< "$words" | sed 's/^/  /' >&2; exit $r; }     # in memory: the disk may be what is full
+  rc=("${PIPESTATUS[@]}")
+  sed 's/^/  /' "$WORK/ssh.err" >&2
+  if [ "${rc[0]}" -eq 255 ] && away "$WORK/ssh.err"; then return 2; fi
+  [ "${rc[0]}" -ne 124 ] || { echo "  the box did not end within $TAKE_LIMIT" >&2; return 1; }
+  [ "${rc[0]}" -eq 0 ] || { echo "  the box did not hand over its backup (ssh ended with ${rc[0]})" >&2; return 1; }
+  [ "${rc[1]}" -eq 0 ] || { echo "  what the box handed over could not be unpacked" >&2; return 1; }
+  [ -s "$in/given" ] || { echo "  what the box handed over is not whole" >&2; return 1; }
+  # A link is taken among the uploaded files only, where it is copied as a link: anywhere else it could stand
+  # for a file of this machine, which would then travel in the box's mail.
+  odd=$(find "$in" ! -type f ! -type d ! \( -type l \( -path "$in/public/files/*" -o -path "$in/private/files/*" \) \) -print -quit)
+  [ -z "$odd" ] || { echo "  the box handed over something that is no plain file: ${odd#"$in/"}" >&2; return 1; }
+  # A few bytes can unpack to a file that says it is huge: here it takes no room, and every copy of it would.
+  [ "$(du -sb "$in" | cut -f1)" -lt "$(df -B1 --output=avail "$DEST" | tail -1)" ] || { echo "  what the box handed over is larger than the room left in $DEST" >&2; return 1; }
+  MISSING=$(sed -n 's/^missing=//p' "$in/given" | head -c 200 | tr -cd "a-z_', ")
+  rm -f "$in/given"
+}
+
+# finished: reads names, the newest first, and prints those of whole database backups that carry a name Frappe gives
+finished() { grep -E '^[0-9]{8}_[0-9]{6}-[A-Za-z0-9_.-]+-database[a-z-]*\.sql\.gz$' | grep -v -e '-partial-database'; }
 
 send_mail() {  # send_mail <to> <subject> <body> [file]
   [ "$DRY_RUN" = 1 ] && { echo "  DRY_RUN: would send to $1: '$2' ${4:+(+ $(basename "$4"))}"; return 0; }
@@ -158,15 +206,26 @@ backup_hub() {
   local host=$1 label=$1 to
   to=$(recipient_for "$label")
   echo "== $label (hub export) -> $to"
-  local bundle rc
-  bundle=$(on "$host" "ls -t /library/backups/control-plane-export-*.tar.gpg 2>/dev/null | head -1"); rc=$?
-  if [ $rc -eq 255 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
-  [ $rc -eq 0 ] || return 1
-  [ -n "$bundle" ] || { echo "  no control-plane export found (fleet-export.timer on the hub)" >&2; return 1; }
-  local out=$DEST/$label/$STAMP; mkdir -p "$out"
-  pull "$host" "$bundle" "$out/" || return 1
-  local mtime age_h warn=""
-  mtime=$(on "$host" "stat -c %Y '$bundle'") || return 1
+  local bundle rc mtime age_h warn="" out=$DEST/$label/$STAMP
+  if [ -n "$SSH_KEY" ]; then
+    take "$host" "$WORK/in-$label"; rc=$?
+    if [ $rc -eq 2 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
+    [ "$rc" -eq 0 ] || return 1
+    bundle=$(ls -t "$WORK/in-$label"/control-plane-export-*.tar.gpg 2>/dev/null | head -1)
+    [ -n "$bundle" ] || { echo "  the hub handed over no export" >&2; return 1; }
+    mkdir -p "$out"; cp -a "$bundle" "$out/" || return 1
+    mtime=$(stat -c %Y "$bundle"); rm -rf "$WORK/in-$label"
+  else
+    bundle=$(on "$host" "ls -t $EXPORTS/control-plane-export-*.tar.gpg 2>/dev/null | head -1" 2> "$WORK/ssh.err"); rc=$?
+    sed 's/^/  /' "$WORK/ssh.err" >&2
+    if [ $rc -eq 255 ] && ! away "$WORK/ssh.err"; then echo "  the hub answered and did not let this machine in" >&2; return 1; fi
+    if [ $rc -eq 255 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
+    [ $rc -eq 0 ] || return 1
+    [ -n "$bundle" ] || { echo "  no control-plane export found (fleet-export.timer on the hub)" >&2; return 1; }
+    mkdir -p "$out"
+    pull "$host" "$bundle" "$out/" || return 1
+    mtime=$(on "$host" "stat -c %Y '$bundle'") || return 1
+  fi
   age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
   local copy; copy=$WORK/$(basename "$bundle"); cp -a "$out/$(basename "$bundle")" "$copy"
@@ -187,23 +246,31 @@ backup_plain_box() {
   local host=$1 label=$1 to passfile
   to=$(recipient_for "$label"); passfile=$(passfile_for "$label")
   echo "== $label (box without a bench) -> $to"
-  local newest rc; newest=$(on "$host" "ls -td $BOX_BACKUPS/20*/ 2>/dev/null | head -1"); rc=$?
-  [ "$rc" -eq 255 ] && return 2                 # ssh itself failed: the box did not answer (not refreshed, not a failed run)
-  [ "$rc" -eq 0 ] || return 1
-  [ -n "$newest" ] || { echo "  no data copy found under $BOX_BACKUPS (fleet-agent backup has not run there)" >&2; return 1; }
-  local out=$DEST/$label/$STAMP; mkdir -p "$out"
-  pull "$host" "$newest" "$out/" || return 1
+  local newest rc out=$DEST/$label/$STAMP
+  if [ -n "$SSH_KEY" ]; then
+    take "$host" "$WORK/in-$label" || return $?   # 2: the box did not answer (not refreshed, not a failed run)
+    mkdir -p "$out"; rsync -a "$WORK/in-$label/" "$out/" || return 1
+    rm -rf "$WORK/in-$label"
+  else
+    newest=$(on "$host" "ls -td $BOX_BACKUPS/20*/ 2>/dev/null | head -1" 2> "$WORK/ssh.err"); rc=$?
+    sed 's/^/  /' "$WORK/ssh.err" >&2
+    if [ "$rc" -eq 255 ]; then away "$WORK/ssh.err" && return 2; return 1; fi         # no answer: not refreshed, not a failed run; turned away is a fault
+    [ "$rc" -eq 0 ] || return 1
+    [ -n "$newest" ] || { echo "  no data copy found under $BOX_BACKUPS (fleet-agent backup has not run there)" >&2; return 1; }
+    mkdir -p "$out"
+    pull "$host" "$newest" "$out/" || return 1
+  fi
   local newest_file; newest_file=$(ls -t "$out"/box-data-*.tar.gz "$out"/*.sql.gz 2>/dev/null | head -1)
   [ -n "$newest_file" ] || { echo "  the copy holds neither a box-data tarball nor a database dump" >&2; return 1; }
   find "${out:?}" -maxdepth 1 -name '*.new' -type f -delete   # a copy the agent did not finish is not handed on
   local age_h warn=""; age_h=$(( ( $(date +%s) - $(stat -c %Y "$newest_file") ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
   local stage=$WORK/$label; mkdir -p "$stage"
-  cp -a "$out"/. "$stage/"
+  cp -a "$out"/. "$stage/" || return 1
   cat > "$stage/RESTORE.txt" <<EOF2
 Restore of a box without a bench ($label), copy taken ${age_h}h before mailing.
   1. Stop the services the box's catalog rows name (systemctl stop <unit> ...).
-  2. for f in box-data-*.tar.gz; do tar -xzpf "$f" -C /; done   # oldest first, newest last: the data paths go back where they were
+  2. for f in box-data-*.tar.gz; do tar -xzpf "\$f" -C /; done   # oldest first, newest last: the data paths go back where they were
   3. for each <db>.sql.gz:  zcat <db>.sql.gz | mysql <db>
   4. Start the services again; fleet check <id> from the hub reads the box.
 What this copy holds is what the box's people made (settings, accounts, work); the content the
@@ -213,7 +280,7 @@ EOF2
   tar -C "$stage" -cf - . | gpg --batch --yes --symmetric --cipher-algo AES256 --passphrase-file "$passfile" -o "$bundle" || return 1
   cp -a "$bundle" "$out/"
   echo "  $(basename "$bundle") ($(human "$(stat -c %s "$bundle")"), ${age_h}h old)"
-  local body="Encrypted copy of $label's data (its data paths and database dumps), taken ${age_h}h before mailing.
+  local body; body="Encrypted copy of $label's data (its data paths and database dumps), taken ${age_h}h before mailing.
 
 Decrypt with the passphrase for $label (kept on the observer: $passfile):
   gpg -d $(basename "$bundle") | tar x
@@ -222,62 +289,88 @@ then follow RESTORE.txt inside. An off-box copy is also kept here under $DEST/$l
   find "$DEST/$label" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 }
 
-backup_box() {
-  local entry=$1 box label
-  box=${entry%%=*}; label=${entry#*=}          # "local=<label>", "hub=<ssh-host>", "box=<ssh-host>" or "<ssh-host>"
-  if [ "$box" = hub ]; then backup_hub "$label"; return $?; fi
-  if [ "$box" = box ]; then backup_plain_box "$label"; return $?; fi
-  local to passfile
-  to=$(recipient_for "$label"); passfile=$(passfile_for "$label")
-  echo "== $label -> $to"
+# The two ways a shop's backup of the night reaches $out. Both set what backup_box goes on with, in its
+# own variables: db, prefix, mtime, flow, store and native (the site's own backup key, when it has one).
+shop_by_shell() {  # root's own key: the job runs its commands on the box
   local bdir=$BENCH/sites/$SITE/private/backups
-  local db; db=$(on "$box" "ls -t $bdir/*-database*.sql.gz 2>/dev/null | head -1") || return 1
-  [ -n "$db" ] || { echo "  no database backup found" >&2; return 1; }
-  local prefix; prefix=$(basename "$db" | cut -d- -f1)          # 20260917_060008
-  local out=$DEST/$label/$STAMP; mkdir -p "$out" "$DEST/$label/files/public" "$DEST/$label/files/private"
+  local f sets; sets=$(on "$box" "ls -t $bdir 2>/dev/null") || return 1
+  # The newest whose set is written to its end: Frappe adds the copy of the site's settings once the dump is done.
+  while IFS= read -r f; do grep -qE "^${f%%-*}-.*-site_config_backup.*\.json$" <<< "$sets" && { db=$bdir/$f; break; }; done < <(finished <<< "$sets")
+  [ -n "$db" ] || { echo "  no finished database backup found" >&2; return 1; }
+  prefix=$(basename "$db" | cut -d- -f1)          # 20260917_060008
+  mkdir -p "$out" "$DEST/$label/files/public" "$DEST/$label/files/private"
   pull "$box" "$bdir/${prefix}-*" "$out/" || return 1
   pull "$box" "$BENCH/sites/$SITE/public/files/" "$DEST/$label/files/public/" --delete || return 1
   pull "$box" "$BENCH/sites/$SITE/private/files/" "$DEST/$label/files/private/" --delete || return 1
 
   # The flow engine's database, on a box that carries it (its contacts, messages and flows live
   # nowhere else): dumped on the box, root-only, and taken into the same bundle.
-  local flow=""
-  if on "$box" "test -d /opt/iiab/rapidpro && sudo -u postgres psql -Atc \"select 1 from pg_database where datname='temba'\" | grep -q 1"; then
-    if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc temba > /var/backups/temba-nightly.dump.new && mv -f /var/backups/temba-nightly.dump.new /var/backups/temba-nightly.dump"; then
-      pull "$box" /var/backups/temba-nightly.dump "$out/" && flow=$out/temba-nightly.dump
+  if on "$box" "test -d $FLOW && sudo -u postgres psql -Atc \"select 1 from pg_database where datname='temba'\" | grep -q 1"; then
+    if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc temba > $DUMPS/temba-nightly.dump.new && mv -f $DUMPS/temba-nightly.dump.new $DUMPS/temba-nightly.dump"; then
+      pull "$box" "$DUMPS/temba-nightly.dump" "$out/" && flow=$out/temba-nightly.dump
     fi
     [ -n "$flow" ] || { echo "  the flow engine's database could not be dumped" >&2; return 1; }
   fi
 
   # The stand-in's two databases (the flow engine's history and logs), where its role ran: dumped the
   # same way and taken into the same bundle.
-  local store=""
+  local sdb
   for sdb in extenddb_catalog extenddb; do
     if on "$box" "sudo -u postgres psql -Atc \"select 1 from pg_database where datname='$sdb'\" | grep -q 1"; then
-      if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc $sdb > /var/backups/$sdb-nightly.dump.new && mv -f /var/backups/$sdb-nightly.dump.new /var/backups/$sdb-nightly.dump"; then
-        pull "$box" "/var/backups/$sdb-nightly.dump" "$out/" && store="$store $out/$sdb-nightly.dump"
+      if on "$box" "umask 077 && sudo -u postgres pg_dump -Fc $sdb > $DUMPS/$sdb-nightly.dump.new && mv -f $DUMPS/$sdb-nightly.dump.new $DUMPS/$sdb-nightly.dump"; then
+        pull "$box" "$DUMPS/$sdb-nightly.dump" "$out/" && store="$store $out/$sdb-nightly.dump"
       else
         echo "  the stand-in's database $sdb could not be dumped" >&2; return 1
       fi
     fi
   done
 
-  local mtime age_h warn=""
   mtime=$(on "$box" "stat -c %Y '$db'") || return 1
+  if [[ "$(basename "$db")" == *-enc.* ]]; then
+    native=$(on "$box" "python3 -c \"import json;print(json.load(open('$BENCH/sites/$SITE/site_config.json')).get('backup_encryption_key',''))\"")
+  fi
+}
+shop_by_key() {    # the job's own key: the box hands it over (fleet-backup-give)
+  local in=$WORK/in-$label part sdb
+  take "$box" "$in" || return 1
+  db=$(ls -t "$in" | finished | head -1)
+  [ -n "$db" ] || { echo "  no database backup in what the box handed over" >&2; return 1; }
+  db=$in/$db
+  [ -d "$in/public/files" ] && [ -d "$in/private/files" ] || { echo "  no uploaded files in what the box handed over" >&2; return 1; }
+  prefix=$(basename "$db" | cut -d- -f1); mtime=$(stat -c %Y "$db")
+  mkdir -p "$out" "$DEST/$label/files/public" "$DEST/$label/files/private"
+  rsync -a "$in/$prefix"-* "$out/" || return 1
+  for part in public private; do rsync -a --delete "$in/$part/files/" "$DEST/$label/files/$part/" || return 1; done
+  if [ -f "$in/temba-nightly.dump" ]; then cp -a "$in/temba-nightly.dump" "$out/" || return 1; flow=$out/temba-nightly.dump; fi
+  for sdb in extenddb_catalog extenddb; do
+    [ -f "$in/$sdb-nightly.dump" ] || continue
+    cp -a "$in/$sdb-nightly.dump" "$out/" || return 1; store="$store $out/$sdb-nightly.dump"
+  done
+  [ ! -f "$in/backup-key" ] || native=$(cat "$in/backup-key")
+  rm -rf "$in"
+}
+
+backup_box() {
+  local entry=$1 box label
+  MISSING=""
+  box=${entry%%=*}; label=${entry#*=}          # "local=<label>", "hub=<ssh-host>", "box=<ssh-host>" or "<ssh-host>"
+  if [ "$box" = hub ]; then backup_hub "$label"; return $?; fi
+  if [ "$box" = box ]; then backup_plain_box "$label"; return $?; fi
+  local to passfile
+  to=$(recipient_for "$label"); passfile=$(passfile_for "$label")
+  echo "== $label -> $to"
+  local db="" prefix="" mtime="" age_h warn="" flow="" store="" native="" out=$DEST/$label/$STAMP
+  if [ -n "$SSH_KEY" ] && [ "$box" != local ]; then shop_by_key || return 1; else shop_by_shell || return 1; fi
   age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
 
   # Bundle: backup set + uploaded files + restore notes (incl. Frappe's own
   # backup key when the box encrypts natively — safe, the bundle is encrypted).
   local stage=$WORK/$label; mkdir -p "$stage"
-  cp -a "$out"/${prefix}-* "$stage/"
-  [ -n "$flow" ] && cp -a "$flow" "$stage/"
-  for f in $store; do cp -a "$f" "$stage/"; done
-  tar -czf "$stage/uploaded-files.tar.gz" -C "$DEST/$label" files
-  local native=""
-  if [[ "$(basename "$db")" == *-enc.* ]]; then
-    native=$(on "$box" "python3 -c \"import json;print(json.load(open('$BENCH/sites/$SITE/site_config.json')).get('backup_encryption_key',''))\"")
-  fi
+  cp -a "$out/$prefix"-* "$stage/" || return 1
+  [ -z "$flow" ] || cp -a "$flow" "$stage/" || return 1
+  for f in $store; do cp -a "$f" "$stage/" || return 1; done
+  tar -czf "$stage/uploaded-files.tar.gz" -C "$DEST/$label" files || return 1
   {
     echo "Backup of $label ($SITE), taken $(date -d "@$mtime" '+%F %H:%M %Z'), bundled $STAMP."
     echo
@@ -335,6 +428,7 @@ Decrypt with the backup passphrase (kept on the hub: $passfile):
 then follow RESTORE.txt inside. An off-box copy is also kept on the hub under $DEST/$label/ for $KEEP_DAYS days.$offsite"
   mail_bundle "$to" "$label" "$warn" "$bundle" "$body" || return 1
   find "$DEST/$label" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+  [ -z "$MISSING" ] || { echo "  mailed without $MISSING: look at the box" >&2; return 1; }
 }
 
 for entry in $BOXES; do

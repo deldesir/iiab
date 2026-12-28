@@ -1,0 +1,92 @@
+#!/bin/bash
+# fleet-backup-give: hand this machine's newest backup to the backup job, and do nothing else.
+#
+# The backup job (fleet-backup-mail, on the observer) signs in as root with a key of its own, and on
+# each machine that key's line in root's authorized_keys names this program as the one command it
+# may run (`fleet keys trust NAME FILE.pub --box ID --backup`):
+#   restrict,command="/usr/local/sbin/fleet-backup-give shop" ssh-ed25519 AAAA...
+# So what the job asks for never reaches a shell: it is compared with one word, and refused otherwise.
+#
+# What it hands over, as one tar on its standard output:
+#   shop  the newest database backup with the files of the same set, the uploaded files (public/files,
+#         private/files), a dump of the flow engine's databases where they are, and `backup-key`
+#         when the site encrypts its own backups
+#   box   the newest dated copy `fleet-agent backup` made, on a machine without a bench
+#   hub   the newest export of the fleet hub (already encrypted)
+# and last a small file, `given`, that says it is whole: the job takes nothing without it. What should
+# be there and could not be read is named in it (`missing=`): the rest goes, and the job's run fails.
+#
+# By hand, to look at what it would give:
+#   SSH_ORIGINAL_COMMAND=give-backup fleet-backup-give shop | tar -t
+set -uo pipefail
+[ -z "${SSH_CONNECTION-}" ] || unset ${!FLEET_GIVE_@}      # the paths below are the tests' to change, and nobody's who signs in
+export PATH=${FLEET_GIVE_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin} LC_ALL=C
+umask 077
+BENCH=${FLEET_GIVE_BENCH:-/home/frappe/frappe-bench}; SITE=${FLEET_GIVE_SITE:-site.local}
+BOX_BACKUPS=${FLEET_GIVE_BOX:-/library/backups/box}
+EXPORTS=${FLEET_GIVE_EXPORTS:-/library/backups}
+DUMPS=${FLEET_GIVE_DUMPS:-/var/backups}
+FLOW=${FLEET_GIVE_FLOW:-/opt/iiab/rapidpro}
+LOCK=${FLEET_GIVE_LOCK:-/run/lock/fleet-backup-give.lock}
+
+stop() { echo "fleet-backup-give: $*" >&2; exit 1; }
+
+[ "${SSH_ORIGINAL_COMMAND-}" = give-backup ] || { echo "fleet-backup-give: this key hands over the backup and does nothing else" >&2; exit 64; }
+KIND=${1-}
+exec 9> "$LOCK" || stop "the lock $LOCK cannot be opened"
+flock -n 9 || stop "a backup is being handed over at this moment"
+
+NOTE=$(mktemp -d) || stop "no room for a note"
+trap 'rm -rf "$NOTE"' EXIT
+
+# A file that changes or goes while it is read (an upload, at that moment) is tar's exit 1: the rest is whole.
+give() { tar --warning=no-file-changed --warning=no-file-removed -cf - "$@" -C "$NOTE" given; local rc=$?; [ "$rc" -le 1 ] || stop "tar ended with $rc"; }
+MISSING=""
+said() { printf 'kind=%s\ntaken=%s\nmissing=%s\n' "$KIND" "$(date +%s)" "$MISSING" > "$NOTE/given"; }
+miss() { echo "fleet-backup-give: not in this backup: $1" >&2; MISSING="${MISSING:+$MISSING, }$1"; }
+
+# finished DIR: the newest database backup whose set is written to its end. Frappe writes a set's copy of the site's
+# settings once the dump is done, so a dump still being written has none beside it. A backup of a few tables is not one.
+finished() {
+  local f
+  # shellcheck disable=SC2010   # the names are held to a pattern, and what it lets through has no blank
+  while IFS= read -r f; do
+    ! compgen -G "$1/${f%%-*}-*-site_config_backup*.json" > /dev/null || { echo "$f"; return; }
+  done < <(ls -t "$1" 2>/dev/null | grep -E '^[0-9]{8}_[0-9]{6}-[A-Za-z0-9_.-]+-database[a-z-]*\.sql\.gz$' | grep -v -e '-partial-database')
+}
+dump() {  # dump DATABASE FILE: beside its final name first, so a dump cut short never passes for one
+  # shellcheck disable=SC2024   # the dump is root's file, on purpose
+  sudo -n -u postgres pg_dump -Fc "$1" > "$DUMPS/$2.new" && mv -f "$DUMPS/$2.new" "$DUMPS/$2" || stop "the database $1 could not be dumped"
+}
+
+case $KIND in
+  shop)
+    site=$BENCH/sites/$SITE; bdir=$site/private/backups
+    db=$(finished "$bdir")
+    [ -n "$db" ] || stop "no finished database backup in $bdir"
+    prefix=${db%%-*}
+    parts=(-C "$bdir"); for f in "$bdir/$prefix"-*; do parts+=("./$(basename "$f")"); done
+    parts+=(-C "$site" ./public/files ./private/files)
+    dumps=()
+    there=$(sudo -n -u postgres psql -Atc "select datname from pg_database" 2>/dev/null); answered=$?
+    for d in temba extenddb_catalog extenddb; do
+      if grep -qx "$d" <<< "$there"; then dump "$d" "$d-nightly.dump"; dumps+=("./$d-nightly.dump")
+      elif [ "$d" = temba ]; then [ ! -d "$FLOW" ] || miss "the flow engine's database"
+      elif [ $answered -ne 0 ] && [ -e "$DUMPS/$d-nightly.dump" ]; then miss "the database $d"; fi      # it was there another night, and now nothing answers
+    done
+    [ ${#dumps[@]} -eq 0 ] || parts+=(-C "$DUMPS" "${dumps[@]}")
+    if [[ $db == *-enc.* ]]; then
+      python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("backup_encryption_key", ""))' "$site/site_config.json" > "$NOTE/backup-key" || stop "the site's backup key could not be read"
+      parts+=(-C "$NOTE" ./backup-key)
+    fi
+    said; give "${parts[@]}" ;;
+  box)
+    newest=$(ls -td "$BOX_BACKUPS"/20*/ 2>/dev/null | head -1)
+    [ -n "$newest" ] || stop "no data copy in $BOX_BACKUPS (fleet-agent backup has not run)"
+    said; give --exclude='*.new' -C "$newest" . ;;
+  hub)
+    bundle=$(ls -t "$EXPORTS"/control-plane-export-*.tar.gpg 2>/dev/null | head -1)
+    [ -n "$bundle" ] || stop "no export in $EXPORTS (fleet-export.timer)"
+    said; give -C "$EXPORTS" "./$(basename "$bundle")" ;;
+  *) stop "its line in authorized_keys names no kind of machine (shop, box or hub)" ;;
+esac

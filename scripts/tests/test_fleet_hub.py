@@ -457,6 +457,7 @@ def test_a_quiet_hub_makes_no_export_and_no_drill(tree, script):
 def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, filled):
     (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
     (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "scripts/fleet-backup-give").write_text("")
     (tree.root / "etc/semaphore/config.json").write_text("{}")
     (tree.root / "etc/nginx/sites-enabled/semaphore-tailnet.conf").write_text("")
     (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://10.8.0.5:8931\nSEMAPHORE_URL=http://127.0.0.1:3002\nKUMA_URL=http://10.8.0.5:3001\n")
@@ -472,6 +473,7 @@ def test_the_consoles_forms_are_filled_only_where_it_runs(tree, is_quiet, runs, 
 def test_the_consoles_address_waits_for_its_door(tree):
     (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
     (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "scripts/fleet-backup-give").write_text("")
     (tree.root / "etc/iiab/fleet.conf").write_text("SEMAPHORE_URL=http://127.0.0.1:3002\n")
     assert tree.run("install-fleet.sh")[0] == 0 and (tree.root / "etc/iiab/fleet.conf").read_text() == "SEMAPHORE_URL=http://127.0.0.1:3002\n"
 
@@ -479,6 +481,7 @@ def test_the_consoles_address_waits_for_its_door(tree):
 def test_an_address_somebody_chose_stays(tree):
     (tree.root / "scripts/fleet").write_text("#!/bin/bash\necho fleet\n")
     (tree.root / "scripts/fleet-kuma-seed").write_text("")
+    (tree.root / "scripts/fleet-backup-give").write_text("")
     (tree.root / "etc/iiab/fleet.conf").write_text("FLEET_PUBLIC_URL=http://hub.example.test:8931\n")
     assert tree.run("install-fleet.sh")[0] == 0 and (tree.root / "etc/iiab/fleet.conf").read_text() == "FLEET_PUBLIC_URL=http://hub.example.test:8931\n"
 
