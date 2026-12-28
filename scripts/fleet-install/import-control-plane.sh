@@ -49,14 +49,16 @@ asf() { sudo -u frappe -H bash -lc "cd $B && $*"; }
 open_bundle() { case $1 in *.gpg) gpg --batch --quiet --passphrase-file "$PASS" -d "$1" 8<&- ;; *) cat "$1" ;; esac; }     # not the lock (8): gpg may leave its agent running
 refuse_when_acting() { [ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || refuse "this machine acts as a hub (it has an inventory and is not quiet). Its records would be replaced: run 'fleet hub quiet' first if that is what is wanted"; }
 
-# The night of what is here, as an export's stamp: the export it was restored from, or, on a hub that was put quiet by
-# hand, that moment, since it acted until then. A stamp that is still to come (a clock was wrong) says nothing.
+# When the records here were made, in seconds, whatever zone each machine lives in: the export they came from says it
+# (made=). A hub that was put quiet by hand acted until its newest check or its last command, whichever came later.
 here() {
-  local s
   [ -e "$QUIET" ] && [ -e "$ETC/fleet.yml" ] || return 0
-  s=$(sed -nE '1s/^restored from control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\..*/\1/p' "$QUIET")
-  if [ -z "$s" ]; then s=$(sed -n 's/^since=//p' "$QUIET" | tail -1); s=$(date -d "${s:-@$(stat -c %Y "$QUIET")}" +%Y%m%d-%H%M%S) || s=""; fi
-  [[ $s > $(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d-%H%M%S) ]] || echo "$s"
+  local made last; made=$(sed -n 's/^made=//p' "$QUIET" | tail -1)
+  if [ -z "$made" ]; then
+    last=$(grep -v '\] hub quiet' "$STATE/actions.log" 2>/dev/null | tail -1 | cut -d' ' -f1 || true)
+    made=$({ find "$STATE/checks" -type f -name '*.json' -printf '%T@\n' 2>/dev/null; [ -z "$last" ] || date -d "$last" +%s; } | cut -d. -f1 | sort -n | tail -1 || true)
+  fi
+  echo "$made"
 }
 
 [ "$(id -u)" = 0 ] || refuse "run it as root"
@@ -91,9 +93,6 @@ if [ "$MODE" = --lease-secrets ]; then
   exit 0
 fi
 
-HERE=$(here); STAMP=$(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\..*/\1/p' <<< "$NAME")
-[ "$OLDER" = 1 ] || [ -z "$HERE" ] || [ -z "$STAMP" ] || [[ ! $STAMP < $HERE ]] \
-  || refuse "$NAME is older than the records here, which are of $HERE and would be lost. --lease-secrets takes what a hub needs to act from it and leaves these records alone. --older restores it all the same"
 [ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
 T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX") || refuse "no room in $ROOT/var/tmp"
 step "the export"
@@ -104,8 +103,15 @@ if [ "$MODE" = --own-sites ]; then      # of the rest, the sites alone
   open_bundle "$REST" | tar -C "$T" -xf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
 fi
 sed -n 1,2p "$T/MANIFEST.txt" 2>/dev/null || true
-for need in etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "$NAME holds no $need"; done
+for need in MANIFEST.txt etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "$NAME holds no $need"; done
 ls "$T"/site/*-database.sql.gz >/dev/null 2>&1 || refuse "$NAME holds no database of the fleet site"
+MADE=$(stat -c %Y "$T/MANIFEST.txt"); HERE=$(here)
+if [ "$OLDER" = 0 ] && [ -n "$HERE" ] && [ "$MADE" -lt "$HERE" ]; then
+  day() { date -d "@$1" '+%d %b %Y %H:%M'; }
+  ! grep -q '^unfinished=' "$QUIET" || refuse "the last import here did not end, and it was of a newer export (made $(day "$HERE")) than this one ($(day "$MADE")). Run that one again, or this one with --older"
+  grep -q '^made=' "$QUIET" || refuse "this machine acted as a hub after this export was made ($(day "$MADE")): its newest check or command is of $(day "$HERE"). If it did no work of its own since the export, and only started again, add --older"
+  refuse "this export was made $(day "$MADE"), before the records here ($(day "$HERE")), and what happened in between would be lost. --lease-secrets takes what a hub needs to act from it and leaves these records alone. --older restores it all the same"
+fi
 # Whether a site's database is in use: a company in it, or anything this cannot read. A database that is not there is not.
 in_use() {
   local n
@@ -123,7 +129,7 @@ step "quiet, before anything is restored"
 refuse_when_acting     # again: reading the export took its time, and somebody may have let this hub act meanwhile
 OTHER=$(conf FLEET_PUBLIC_URL "$T/etc/iiab/fleet.conf")
 UNFINISHED=1
-( umask 077; printf 'restored from %s\nsince=%s\nother=%s\nunfinished=yes\n' "$(basename "$BUNDLE")" "$(date -u +%FT%TZ)" "$OTHER" > "$QUIET.new" ); mv -f "$QUIET.new" "$QUIET"
+( umask 077; printf 'restored from %s\nmade=%s\nsince=%s\nother=%s\nunfinished=yes\n' "$NAME" "$MADE" "$(date -u +%FT%TZ)" "$OTHER" > "$QUIET.new" ); mv -f "$QUIET.new" "$QUIET"
 "$FLEET" hub quiet || { echo "something of the hub still runs here (above)"; exit 3; }
 
 step "$ETC and $STATE"
@@ -131,12 +137,15 @@ step "$ETC and $STATE"
 # import wrote itself is known by its sum, and follows the export.
 SUMS=$ETC/fleet-import.sums
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
+: > "$T/sums"
 for f in fleet-backup.conf second-brain-offsite.conf; do
-  [ -e "$T/etc/iiab/$f" ] || continue
-  if [ ! -e "$ETC/$f" ] || grep -qxF "$f $(sum "$ETC/$f")" "$SUMS" 2>/dev/null; then echo "$f $(sum "$T/etc/iiab/$f")" >> "$T/sums"
-  elif ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the export's: this machine's was kept"; fi
+  known=$(grep "^$f " "$SUMS" 2>/dev/null || true)
+  if [ ! -e "$T/etc/iiab/$f" ]; then :                    # none in this export: what is known of it stays
+  elif [ ! -e "$ETC/$f" ] || [ "$known" = "$f $(sum "$ETC/$f")" ]; then known="$f $(sum "$T/etc/iiab/$f")"
+  elif ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the export's: this machine's was kept (without it here, the next import brings the hub's)"; fi
+  [ -z "$known" ] || echo "$known" >> "$T/sums"
 done
-[ ! -e "$T/sums" ] || cp "$T/sums" "$SUMS"
+cp "$T/sums" "$SUMS"
 cp -a "$T/etc/iiab/." "$ETC/"
 # Not the state of the agent, which is about the machine it runs on (scripts/fleet-agent).
 # Nor the assistants' keys, which --lease-secrets brings and no newer export takes away again.

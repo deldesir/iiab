@@ -352,10 +352,16 @@ def test_nothing_older_is_restored(pair):
         assert rc == 1 and "nothing older is restored" in out and pair.asked() == ["which-records"]
 
 
-def test_records_dated_ahead_give_way_once_the_clock_is_right(pair):
-    (pair.etc / "fleet-quiet").write_text("restored from control-plane-records-20361228-030000.tar\n")
-    rc, out = pair.take()
-    assert rc == 0 and "a clock was wrong" in out and "import" in pair.asked()
+def test_records_dated_ahead_give_way_when_it_is_told(standby):
+    """The hub's clock was wrong for one night, and is right again."""
+    (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
+    (standby.etc / "fleet-quiet").write_text("restored from control-plane-records-20361228-030000.tar\nmade=2114136000\n")
+    for args in ((), ("--now",)):
+        rc, out = standby.take(*args, real=True)
+        assert rc == 1 and "If a clock was wrong" in out and "take-records.sh --older" in out
+    rc, out = standby.take("--older", real=True)
+    assert rc == 0 and "box-009" not in (standby.etc / "fleet.yml").read_text(), out
+    assert standby.take(real=True)[1].startswith("up to date")
 
 
 def test_a_hub_that_acted_keeps_its_records_until_it_is_told(pair):
@@ -462,10 +468,10 @@ def standby(pair):
     return pair
 
 
-def bring(pair, *args, name=None):
+def bring(pair, *args, name=None, **more):
     """The import by hand, on the machine that stands by."""
     f = pair.out / (name or f"control-plane-records-{pair.stamp}.tar.gpg")
-    env = {**os.environ, "PATH": f"{pair.by_bin}:{os.environ['PATH']}", "FLEET_IMPORT_ROOT": str(pair.by), "GNUPGHOME": str(pair.tmp / "gnupg")}
+    env = {**os.environ, "PATH": f"{pair.by_bin}:{os.environ['PATH']}", "FLEET_IMPORT_ROOT": str(pair.by), "GNUPGHOME": str(pair.tmp / "gnupg"), **more}
     r = subprocess.run(["bash", str(INSTALL / "import-control-plane.sh"), str(f), *args], capture_output=True, text=True, env=env, timeout=90)
     return r.returncode, r.stdout + r.stderr
 
@@ -548,51 +554,92 @@ def rename(p, stamp):
     p.stamp = stamp
 
 
-@pytest.mark.parametrize("quiet", ["restored from control-plane-records-{}.tar\nsince=2026-12-01T03:00:00+00:00\n", "put quiet by hand\nsince={}\n", ""],
-                         ids=["restored", "by hand", "an empty file"])
-def test_an_import_never_puts_older_records_over_newer_ones(standby, quiet):
-    """The last whole export anyone has may be of the night before the one this machine already follows."""
+def acted(p, how, hours):
+    """A quiet machine with an inventory of its own, whose records are of so many hours from now (the export is of now)."""
+    at = time.time() + hours * 3600
+    said = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat(timespec="seconds")
+    (p.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
+    state = p.by / "var/lib/fleet"
+    (state / "checks/box-009").mkdir(parents=True, exist_ok=True)
+    check = state / "checks/box-009/one.json"
+    check.write_text("{}")
+    os.utime(check, (at if how in ("check", "empty") else at - 90 * 86400,) * 2)
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    (state / "actions.log").write_text(f"{'2026-01-01T00:00:00+00:00' if how != 'command' else said} [root] runrole box-009 nginx\n{now} [root] hub quiet reason='put quiet by hand'\n")
+    (p.etc / "fleet-quiet").write_text({"restored": f"restored from control-plane-records-20261201-030000.tar\nmade={int(at)}\nsince={now}\n", "empty": "",
+                                        "broken off": f"restored from control-plane-records-20261201-030000.tar\nmade={int(at)}\nunfinished=yes\n"}.get(how, f"put quiet by hand\nsince={now}\n"))
+
+
+HOWS = {"restored": "before the records here", "check": "acted as a hub after this export", "command": "acted as a hub after this export", "empty": "acted as a hub after this export", "broken off": "did not end"}
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Honolulu"])
+@pytest.mark.parametrize("how", HOWS)
+def test_an_import_never_puts_older_records_over_newer_ones(standby, how, zone):
+    """The last whole export anyone has may be of the night before the one this machine already follows. The machine lives in another zone than the hub."""
     (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
     shutil.copy(standby.key.with_suffix(".pub"), standby.etc / "fleet-lease.pub")
-    (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
-    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") if quiet.startswith("put") else old(3)
-    (standby.etc / "fleet-quiet").write_text(quiet.format(now))
-    rename(standby, old(24))
+    acted(standby, how, 0.5)
     before = everything(standby.by)
     for args in ((), ("--own-sites",)):
-        rc, out = bring(standby, *args)
-        assert rc == 2 and "is older than the records here" in out and everything(standby.by) == before, out
-    rc, out = bring(standby, "--lease-secrets")                                 # what the older one is still good for
-    assert rc == 0 and (standby.etc / "fleet-lease.key").exists() and (standby.etc / "fleet.yml").read_text() == "boxes: [{id: box-009}]\n", out
-    assert bring(standby, "--own-sites", "--older")[0] in (0, 1) and "box-009" not in (standby.etc / "fleet.yml").read_text()
+        rc, out = bring(standby, *args, TZ=zone)
+        assert rc == 2 and HOWS[how] in out and "--older" in out and everything(standby.by) == before, out
+    rc, out = bring(standby, "--lease-secrets", TZ=zone)                        # what the older one is still good for
+    assert rc == 0 and (standby.etc / "fleet-lease.key").exists() and "box-009" in (standby.etc / "fleet.yml").read_text(), out
+    assert bring(standby, "--own-sites", "--older", TZ=zone)[0] in (0, 1) and "box-009" not in (standby.etc / "fleet.yml").read_text()
 
 
-def test_following_again_needs_an_export_made_after_this_machine_went_quiet(standby):
-    (standby.etc / "fleet.yml").write_text("boxes: [{id: box-009}]\n")
-    (standby.etc / "fleet-quiet").write_text("put quiet by hand\nsince=" + (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat(timespec="seconds") + "\n")
-    made = standby.stamp
-    rename(standby, old(30))
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Honolulu"])
+@pytest.mark.parametrize("how", HOWS)
+def test_a_newer_export_is_never_taken_for_an_older_one(standby, how, zone):
+    """A hub that was off for months is put quiet today, on the day the other one is lost."""
+    (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
+    acted(standby, how, -0.5)
+    rc, out = bring(standby, TZ=zone)
+    assert rc in (0, 1) and "box-009" not in (standby.etc / "fleet.yml").read_text(), out
+    made = re.search(r"^made=(\d+)$", (standby.etc / "fleet-quiet").read_text(), re.M)[1]
+    assert abs(int(made) - time.time()) < 120
+
+
+def test_following_again_needs_an_export_made_after_this_machine_acted(standby):
+    acted(standby, "command", 0.5)
     rc, out = standby.take("--now", real=True)
-    assert rc == 1 and "is older than the records here" in out and "box-009" in (standby.etc / "fleet.yml").read_text()
-    rename(standby, made)
+    assert rc == 1 and "acted as a hub after this export" in out and "box-009" in (standby.etc / "fleet.yml").read_text()
+    acted(standby, "command", -0.5)
     rc, out = standby.take("--now", real=True)
     assert rc == 0 and "box-009" not in (standby.etc / "fleet.yml").read_text(), out
+
+
+@pytest.mark.parametrize("args", [("--now", "--older"), ("--force",), ("", "")])
+def test_words_it_does_not_know_are_refused(pair, args):
+    rc, out = pair.take(*args)
+    assert rc == 1 and "usage" in out and not pair.asked()
+
+
+def test_it_says_when_nothing_will_fetch_the_next_ones(pair):
+    program(pair.by_bin, "systemctl", "exit 1")
+    assert "the timer is off" in pair.take("--now")[1]
+    rename(pair, old(-0.1))
+    program(pair.by_bin, "systemctl", "")
+    assert "the timer is off" not in pair.take("--now")[1]
 
 
 def test_the_hubs_mail_settings_follow_and_this_machines_own_stay(standby):
     own, hubs = standby.etc / "second-brain-offsite.conf", standby.etc / "fleet-backup.conf"
     own.write_text("this machine's\n")
-    for night, text in enumerate(("one", "two", "two", "three")):
+    for night, text in enumerate(("one", "two", "two", None, "three")):      # one night without it: what is known of it stays
         for f in ("fleet-backup.conf", "second-brain-offsite.conf"):
-            (standby.root / "etc/iiab" / f).write_text(text + "\n")
+            (standby.root / "etc/iiab" / f).unlink(missing_ok=True)
+            if text:
+                (standby.root / "etc/iiab" / f).write_text(text + "\n")
         for f in standby.exports():
             (standby.out / f).unlink()
         assert standby.export()[0] == 0
         standby.stamp = standby.exports()[0][len("control-plane-records-"):][:15]
         rename(standby, old(10 - night))
         rc, out = standby.take(real=True)
-        assert rc == 0 and hubs.read_text() == text + "\n" and own.read_text() == "this machine's\n", out
-        assert "second-brain-offsite.conf was here already" in out and "fleet-backup.conf was here already" not in out
+        assert rc == 0 and hubs.read_text() == (text or "two") + "\n" and own.read_text() == "this machine's\n", out
+        assert ("second-brain-offsite.conf was here already" in out) == bool(text) and "fleet-backup.conf was here already" not in out
 
 
 def test_an_import_holds_its_lock_to_the_end_and_gpg_does_not_get_it(standby):

@@ -1033,7 +1033,7 @@ consoles can act through that hub. Its consoles answer the addresses in `tailsca
 with an address of its own stays out of that list. A machine that stands by gets the records without the passphrase (below).
 
 The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub, and
-refuses an export older than the records that are there, unless `--older` is given.
+refuses an export made before the records that are there, unless `--older` is given.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
 one for good. They then exist twice: here they wait, paused, until `fleet hub act --own-sites`, and on the other
 machine they go on until `fleet hub quiet --own-sites` pauses them there. A site already in use on this machine is
@@ -1111,7 +1111,8 @@ Then on the new machine:
    `--own-sites` when this machine takes those over), then `import-control-plane.sh RECORDS.tar.gpg --lease-secrets`.
    A machine that stood by may hold newer records than the last export anyone has in full. Then the second command alone
    is enough, with that older export: it brings the keys and leaves the records as they are. The other sites come with
-   `--own-sites --older`, which takes the records back to that night too.
+   `--own-sites --older`, which takes the records back to that night too. When its last import did not end, `fleet hub
+   act` refuses, and an older export then needs `--older`.
 4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
    which has its address as `host`. The other record takes `role: customer`. A record of the other machine's own ERP
    site loses `local: true` too, or keeps it and gets this machine's address when the site moves here. `fleet hub
@@ -1142,7 +1143,8 @@ version while it still acts.
 To make it the acting hub again, the same steps run the other way round, with a last export of the hub that acted
 meanwhile. Its key is on the list of keys on their way out by then, and a box added meanwhile doesn't have it. So the first of
 those steps is `fleet keys trust "the hub" KEY.pub --hub` with its key, then `fleet keys apply --all`, on the hub that acts. Its bench is brought up to date first: a database does not go back to an older version of its apps. The
-other sites of the bench do not come back by the import, which leaves the first hub's own copies as they are. When
+other sites of the bench do not come back by the import, which leaves the first hub's own copies as they are. The import
+asks for `--older` when the first hub's timers made a check as it started, since it then looks like the hub that acted last. When
 people worked in them on the other machine, a backup of each is restored here by hand before `--own-sites`.
 
 ## Manifest format
