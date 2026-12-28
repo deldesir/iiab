@@ -43,7 +43,9 @@ def judge_updates(box: dict, raw: dict, f) -> None:
         elif php["stays"] == "foreign":
             f(level, "php", f"{php['package']} {php['build']} comes from no source of the distribution, so its security updates do not reach it")
         if php["replaced"]:
-            f(level, "php", f"{php['package']} still runs files that an update replaced ({php['replaced'].replace(',', ', ')}): on the box, systemctl restart {php['package']}")
+            files = sorted(php["replaced"].split(","), key=lambda name: not name.startswith("php-fpm"))      # the program itself first
+            some = ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+            f(level, "php", f"{php['package']} still runs files that an update replaced ({some}): on the box, systemctl restart {php['package']}")
         if php["at_boot"] == "enabled" and php["state"] != "active":
             f(level, "php", f"{php['package']} is {php['state'] or 'in no state systemd knows'}")
     if raw["security_updates"] == "no list":

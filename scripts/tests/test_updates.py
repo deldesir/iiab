@@ -164,6 +164,11 @@ def test_each_fault_is_one_warning_and_only_said_on_a_practice_machine(more, wor
         assert len(said) == 1 and said[0][0] == level and words in said[0][1], said
 
 
+def test_a_whole_php_replaced_names_the_program_and_a_few_files():
+    ((_, said),) = findings(php=f"php8.3-fpm|{NEW}|||active|enabled|{NOON - 99}|{NOON}|calendar.so,ctype.so,exif.so,ffi.so,php-fpm8.3")
+    assert "(php-fpm8.3, calendar.so, ctype.so and 2 more)" in said
+
+
 def test_a_php_fpm_that_is_switched_off_is_no_fault():
     assert findings(php=f"php8.3-fpm|{NEW}|||inactive|disabled||{NOON}|") == []
 
