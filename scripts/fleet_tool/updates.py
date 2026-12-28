@@ -55,7 +55,8 @@ def judge_updates(box: dict, raw: dict, f) -> None:
     if waiting:
         f(level if left or late else "INFO", "updates", f"{waiting} security update{'s' if waiting > 1 else ''} waiting: "
           + (f"the last automatic update left {left}, and /var/log/unattended-upgrades on the box says why" if left else late or "the next automatic update brings what is new"))
-    if age is not None and age > LIST_DAYS * 24:
+    unreleased = "development branch" in (raw.get("os_release") or "")       # its security list is not written until it is out
+    if age is not None and age > LIST_DAYS * 24 and not unreleased:
         f(level, "updates", f"the list of security updates on this box is {age // 24} days old, so a newer one may be missed: apt update on the box says why")
     if ran is None or ran > UPDATE_DAYS * 24:
         f(level, "updates", "the automatic updates " + ("have never ended well" if ran is None else f"last ended well {ran // 24} days ago")
@@ -83,6 +84,8 @@ def read(box: dict) -> tuple[dict | None, str]:
     if box["mode"] == "push":
         report = latest_report(box) or {}
         raw = report.get("raw") or {}
+        if report.get("error"):
+            return None, f"the fleet site did not answer: {str(report['error'])[:80]}"
         if not raw.get("os_release"):
             return None, "its last report does not say (its agent is older, or it never reported)"
         when = dt.datetime.fromisoformat(str(report.get("checked_at") or "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
@@ -117,11 +120,13 @@ def cmd_updates(a, inv) -> int:
         judge_updates(box, raw, lambda level, _code, message, to=findings: to.append((level, message)))
         notes += [f"  {paint(f'{level:<5}', 'yellow' if level == 'WARN' else 'dim')} {name}: {message}" for level, message in findings]
         php, tz = php_of(raw), ZoneInfo(box.get("timezone") or "UTC")
-        if any(level == "WARN" for level, _ in findings) or any(p["newer"] for p in php):
-            look.append(box["id"])
         why = (raw.get("reboot_for") or "").strip(",")
         runs, newest = raw.get("kernel_running"), raw.get("kernel_newest")
         restart = f"needed{f' ({why})' if why else ''}" if raw.get("reboot_required") == "1" or (runs and newest and runs != newest) else "no"
+        if restart != "no" or any(level == "WARN" for level, _ in findings) or any(p["newer"] for p in php):
+            look.append(box["id"])
+        elif not raw.get("security_updates"):       # a practice machine: said, and no warning
+            unread.append(box["id"])
         rows.append((name, raw.get("os_release") or "?", " + ".join(p["build"] + (" BEHIND" if p["newer"] else "") for p in php) or ("none" if raw.get("php") else "?"),
                      " + ".join(fpm_words(p, tz) for p in php) or "-", raw.get("security_updates") or "not read", restart))
     head = ("box", "system", "PHP build", "php-fpm started", "security updates waiting", "restart")

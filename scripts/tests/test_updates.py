@@ -187,7 +187,7 @@ def test_the_command_prints_a_line_per_machine_and_names_the_one_behind(scratch,
     assert not any("mv " in c[2] or "apt" in c[2].split("\n")[0] for c in fake.calls if c[0] == "run_on")
 
 
-def test_the_last_line_is_never_ok_when_a_machine_was_not_read(scratch, fake, capsys):
+def test_the_last_line_is_never_ok_when_a_machine_was_not_read(scratch, fake, capsys, monkeypatch):
     for host in ("hub", "shop"):
         fake.hosts[f"{host}.example.test"]["run"]["targets="] = answer(kernel_newest="")
     fake.hosts["hotel-tailnet.example.test"]["run"] = {}
@@ -197,6 +197,22 @@ def test_the_last_line_is_never_ok_when_a_machine_was_not_read(scratch, fake, ca
     fake.hosts["hotel-tailnet.example.test"]["run"]["targets="] = answer(php="", security_updates="")
     cli.main(["updates"])
     assert capsys.readouterr().out.splitlines()[-1] == "UPDATES-LOOK box-003"
+    monkeypatch.setattr(updates, "judge_updates", lambda box, raw, f: f("INFO", "updates", "as on a practice machine"))
+    cli.main(["updates"])
+    assert capsys.readouterr().out.splitlines()[-1] == "UPDATES-UNREAD box-003"
+
+
+@pytest.mark.parametrize("more", [{"reboot_required": "1"}, {"kernel_running": "6.8.0-1", "kernel_newest": "6.8.0-2"}])
+def test_a_machine_that_only_needs_a_restart_is_named_in_the_last_line(scratch, fake, capsys, more):
+    for host in ("hub.example.test", "shop.example.test", "hotel-tailnet.example.test"):
+        fake.hosts[host]["run"]["targets="] = answer(**(more if "shop" in host else {}))
+    cli.main(["updates"])
+    assert capsys.readouterr().out.splitlines()[-1] == "UPDATES-LOOK box-002"
+
+
+def test_an_ubuntu_not_yet_released_is_not_blamed_for_its_old_list():
+    assert findings(security_list_h="1750", os_release="Ubuntu Test Release (development branch)") == []
+    assert len(findings(security_list_h="1750")) == 1
 
 
 def test_an_offline_machine_answers_only_while_its_report_is_fresh(scratch, monkeypatch):
@@ -206,6 +222,8 @@ def test_an_offline_machine_answers_only_while_its_report_is_fresh(scratch, monk
         monkeypatch.setattr(checks, "latest_report", lambda _box, when=when: {"checked_at": when.isoformat(timespec="seconds"), "raw": raw})
         got, why = updates.read(box)
         assert (got is not None) == read and (read or "1440 hours old" in why)
+    monkeypatch.setattr(checks, "latest_report", lambda _box: {"error": "connection refused"})
+    assert updates.read(box) == (None, "the fleet site did not answer: connection refused")
 
 
 def test_two_records_of_one_machine_are_one_line(scratch, fake, capsys):
