@@ -14,8 +14,8 @@
 # Config: /etc/iiab/fleet-backup.conf   Passphrase: /etc/iiab/fleet-backup.passphrase
 #
 # BOXES entries: "<ssh-host>" (a Frappe box: newest site backup + uploaded files),
-# "local=<label>" (this machine), "hub=<ssh-host>" (the fleet hub: its newest
-# control-plane export bundle, which export-control-plane.sh writes there nightly),
+# "local=<label>" (this machine), "hub=<ssh-host>" (the fleet hub: its newest export,
+# the two files export-control-plane.sh writes there nightly, each mailed by itself),
 # "box=<ssh-host>" (a box without a bench: the newest dated copy of its data paths and
 # databases that `fleet-agent backup` writes under /library/backups/box nightly).
 #
@@ -201,46 +201,73 @@ This backup is split: save all ${#parts[@]} parts, then  cat $(basename "$bundle
   fi
 }
 
-# backup_hub <ssh-host> — the fleet hub keeps its own state as a control-plane export bundle
-# (export-control-plane.sh, nightly there, already encrypted with the fleet passphrase):
-# pull the newest one, keep it here for KEEP_DAYS, mail it as it is.
+# newest_export: reads the names of a folder and prints those of the newest whole export: the records and the rest, or the
+# one file an older hub writes. It ends with 1 when a newer one stands there by half. As in fleet-backup-give.
+newest_export() {
+  local names stamp newest=""
+  names=$(grep -xE 'control-plane-(export|records|rest)-[0-9]{8}-[0-9]{6}\.tar\.gpg')
+  while read -r stamp; do
+    newest=${newest:-$stamp}
+    if grep -qxF "control-plane-export-$stamp.tar.gpg" <<< "$names"; then echo "control-plane-export-$stamp.tar.gpg"
+    elif [ "$(grep -cxF -e "control-plane-records-$stamp.tar.gpg" -e "control-plane-rest-$stamp.tar.gpg" <<< "$names")" = 2 ]; then printf 'control-plane-%s-'"$stamp"'.tar.gpg\n' records rest
+    else continue; fi
+    [ "$stamp" = "$newest" ]; return
+  done < <(sed -nE 's/^control-plane-[a-z]+-([0-9]{8}-[0-9]{6})\.tar\.gpg$/\1/p' <<< "$names" | sort -ru)
+  [ -z "$newest" ]
+}
+
+# backup_hub <ssh-host> — the fleet hub keeps its own state as an export in two files, the records and the
+# rest (export-control-plane.sh, nightly there, already encrypted with the fleet passphrase):
+# pull the newest one, keep it here for KEEP_DAYS, mail each file as it is.
 backup_hub() {
   local host=$1 label=$1 to
   to=$(recipient_for "$label")
   echo "== $label (hub export) -> $to"
-  local bundle rc mtime age_h warn="" out=$DEST/$label/$STAMP
+  local names f rc out=$DEST/$label/$STAMP; MISSING=""
   if [ -n "$SSH_KEY" ]; then
     take "$host" "$WORK/in-$label"
     # shellcheck disable=SC2319   # it takes what the function returns for a test's result
     rc=$?
     if [ $rc -eq 2 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
     [ "$rc" -eq 0 ] || return 1
-    bundle=$(ls -t "$WORK/in-$label"/control-plane-export-*.tar.gpg 2>/dev/null | head -1)
-    [ -n "$bundle" ] || { echo "  the hub handed over no export" >&2; return 1; }
-    mkdir -p "$out"; cp -a "$bundle" "$out/" || return 1
-    mtime=$(stat -c %Y "$bundle"); rm -rf "$WORK/in-$label"
+    names=$(ls "$WORK/in-$label" | newest_export) || MISSING=${MISSING:-a half of the newest export}
+    [ -n "$names" ] || { echo "  the hub handed over no whole export" >&2; return 1; }
+    mkdir -p "$out"
+    while read -r f; do cp -a "$WORK/in-$label/$f" "$out/" || return 1; done <<< "$names"
+    rm -rf "$WORK/in-$label"
   else
-    bundle=$(on "$host" "ls -t $EXPORTS/control-plane-export-*.tar.gpg 2>/dev/null | head -1" 2> "$WORK/ssh.err"); rc=$?
+    names=$(on "$host" "ls $EXPORTS 2>/dev/null" 2> "$WORK/ssh.err"); rc=$?
     sed 's/^/  /' "$WORK/ssh.err" >&2
     if [ $rc -eq 255 ] && ! away "$WORK/ssh.err"; then echo "  the hub answered and did not let this machine in" >&2; return 1; fi
     if [ $rc -eq 255 ]; then echo "  hub unreachable (ssh): the export copy is not refreshed this run" >&2; return 2; fi
-    [ $rc -eq 0 ] || return 1
-    [ -n "$bundle" ] || { echo "  no control-plane export found (fleet-export.timer on the hub)" >&2; return 1; }
+    names=$(newest_export <<< "$names") || MISSING="a half of the newest export"
+    [ -n "$names" ] || { echo "  no whole export found in $EXPORTS (fleet-export.timer on the hub)" >&2; return 1; }
     mkdir -p "$out"
-    pull "$host" "$bundle" "$out/" || return 1
-    mtime=$(on "$host" "stat -c %Y '$bundle'") || return 1
+    while read -r f; do pull "$host" "$EXPORTS/$f" "$out/" < /dev/null || return 1; done <<< "$names"
   fi
-  age_h=$(( ( $(date +%s) - mtime ) / 3600 ))
+  while read -r f; do mail_export "$label" "$to" "$out/$f" < /dev/null || return 1; done <<< "$names"
+  find "$DEST/$label" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+  [ -z "$MISSING" ] || { echo "  mailed without $MISSING: look at the hub" >&2; return 1; }
+}
+
+mail_export() {  # mail_export <label> <to> <file> — one file of the hub's export
+  local label=$1 to=$2 file=$3 name age_h warn="" what part="" body
+  name=$(basename "$file")
+  age_h=$(( ( $(date +%s) - $(stat -c %Y "$file") ) / 3600 ))
   [ "$age_h" -ge "$STALE_HOURS" ] && warn="STALE ${age_h}h - "
-  local copy; copy=$WORK/$(basename "$bundle"); cp -a "$out/$(basename "$bundle")" "$copy"
-  echo "  $(basename "$bundle") ($(human "$(stat -c %s "$copy")"), ${age_h}h old)"
-  local body; body="Encrypted export of the fleet hub ($label): inventory, releases, local_vars copies, fleet site database + files, Semaphore; taken ${age_h}h before mailing.
+  echo "  $name ($(human "$(stat -c %s "$file")"), ${age_h}h old)"
+  case $name in
+    control-plane-records-*) part=", the records"; what="inventory, releases, local_vars copies, checks, fleet site database + files, task console" ;;
+    control-plane-rest-*) part=", the rest"; what="what a hub needs to act, its other sites, the asset register" ;;
+    *) what="inventory, releases, local_vars copies, fleet site database + files, Semaphore" ;;
+  esac
+  body="Encrypted export of the fleet hub ($label$part): $what; taken ${age_h}h before mailing.
 
 Decrypt with the fleet passphrase (kept on the hub: $PASSFILE):
-  gpg -d $(basename "$bundle") | tar x
-or rebuild a hub from it: import-control-plane.sh $(basename "$bundle"). An off-box copy is also kept here under $DEST/$label/ for $KEEP_DAYS days."
-  mail_bundle "$to" "$label" "$warn" "$copy" "$body" || return 1
-  find "$DEST/$label" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+  gpg -d $name | tar x
+or rebuild a hub from it: import-control-plane.sh ${name/-rest-/-records-}.${part:+ An export is two files with the same stamp in their names, the records and the rest, each in a mail of its own. Keep both in one folder.} An off-box copy is also kept here under $DEST/$label/ for $KEEP_DAYS days."
+  cp -a "$file" "$WORK/$name"
+  mail_bundle "$to" "$label$part" "$warn" "$WORK/$name" "$body"
 }
 
 # backup_plain_box <ssh-host> — a box without a bench: fleet-agent backup leaves a dated copy of the

@@ -8,9 +8,10 @@
 
 # A hub restored from an export is quiet: a run of this role never starts it (fleet hub act does).
 # A new hub has no inventory yet and keeps its task console, which install-fleet.sh fills.
-- name: Whether the task console runs here (enabled, not quiet), and whether this machine acts as the hub (with an inventory too)
+- name: Whether the task console runs here (enabled, not quiet), whether this machine stands by for another hub, and whether it acts as one (with an inventory too)
   ansible.builtin.set_fact:
     fleet_hub_console_runs: "{{ fleet_hub_console and fleet_hub_enabled and not fleet_hub_files.results[1].stat.exists }}"
+    fleet_hub_stands_by: "{{ fleet_hub_enabled and fleet_hub_standby_for | length > 0 }}"
     fleet_hub_acts: "{{ fleet_hub_enabled and fleet_hub_files.results[0].stat.exists and not fleet_hub_files.results[1].stat.exists }}"
 
 - name: Install the units in /etc/systemd/system, from the hub's checkout
@@ -47,3 +48,35 @@
     enabled: "{{ fleet_hub_acts }}"
     state: "{{ 'started' if fleet_hub_acts else 'stopped' }}"
   with_items: "{{ fleet_hub_timers }}"
+
+# A machine that stands by for another hub fetches that one's records itself, with a key that may do nothing else
+# there (scripts/fleet-install/take-records.sh). Nothing of this puts the key on the other hub: its owner lists it there.
+- name: Make the key this machine asks for the other hub's records with (/etc/iiab/fleet-records.key, once)
+  ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C 'records for the second hub' -f /etc/iiab/fleet-records.key
+  args:
+    creates: /etc/iiab/fleet-records.key
+  when: fleet_hub_stands_by
+
+- name: Read its public half
+  ansible.builtin.slurp:
+    src: /etc/iiab/fleet-records.key.pub
+  register: fleet_hub_records_key
+  when: fleet_hub_stands_by
+
+- name: Write which hub it stands by for (fleet-records.conf), and the line to list there (fleet-records.line)
+  ansible.builtin.copy:
+    dest: "/etc/iiab/{{ item.name }}"
+    content: "{{ item.content }}"
+    mode: "0644"
+  with_items:
+    - name: fleet-records.conf
+      content: "HUB={{ fleet_hub_standby_for }}\n"
+    - name: fleet-records.line
+      content: "restrict,command=\"/usr/local/sbin/fleet-backup-give records\" {{ (fleet_hub_records_key.content | default('') | b64decode).strip() }}\n"
+  when: fleet_hub_stands_by
+
+- name: Fetch the other hub's records every hour when this machine stands by, or stop (it does nothing while this machine acts)
+  ansible.builtin.systemd:
+    name: fleet-records.timer
+    enabled: "{{ fleet_hub_stands_by }}"
+    state: "{{ 'started' if fleet_hub_stands_by else 'stopped' }}"

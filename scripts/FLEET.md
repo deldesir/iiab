@@ -1007,17 +1007,29 @@ the task console (`roles/fleet_hub`). The list below says what each piece is, an
 
 ## A hub restored from its export
 
-`fleet-export.timer` writes the hub's own state each night as one encrypted file
-(`/library/backups/control-plane-export-*.tar.gpg`). `import-control-plane.sh` restores it on another machine,
-to have a second hub at hand or to move the hub. Two hubs never act at once, so the restored one is quiet: it
-shows the fleet and acts on nothing.
+`fleet-export.timer` writes the hub's own state each night as two encrypted files in `/library/backups`, with the
+same stamp in their names:
+
+- `control-plane-records-STAMP.tar.gpg` is what a hub shows: the inventory, the releases, the boxes' settings, the
+  leases, the checks, the fleet site and the task console;
+- `control-plane-rest-STAMP.tar.gpg` is what a hub needs to act, and what else stands on that machine: the lease
+  signing key, the day-code secrets, the backup passphrases, the assistants' keys for the shops, the other sites of
+  the bench, the asset register, the monitor.
+
+`import-control-plane.sh` restores the records on another machine, to have a second hub at hand or to move the hub. It
+needs the rest only for `--own-sites` and `--lease-secrets`, and finds it by its name in the same folder. An export in
+one file, `control-plane-export-STAMP.tar.gpg`, is restored the same way. Two hubs never act at once, so the restored
+one is quiet: it shows the fleet and acts on nothing.
 
 On the other machine, with this repository's checkout:
 
 1. `./runrole erpnext`, then `./runrole fleet_hub`. Everything that needs the Internet happens here.
-2. The fleet passphrase in `/etc/iiab/fleet-backup.passphrase` (0600), and the newest export. A machine that holds
-   both holds the whole fleet's records, so its disk should be encrypted.
-3. `bash scripts/fleet-install/import-control-plane.sh BUNDLE.tar.gpg`. It says what came back and what did not.
+2. The fleet passphrase in `/etc/iiab/fleet-backup.passphrase` (0600), and the newest records.
+3. `bash scripts/fleet-install/import-control-plane.sh RECORDS.tar.gpg`. It says what came back and what did not.
+
+The records still hold the passwords of the hub's own consoles, the settings of every box and the fleet site's
+database, so the disk of a machine that has them should be encrypted. A machine that stands by gets them without the
+passphrase (below).
 
 The same command with a newer export brings a quiet hub up to date. It refuses on a machine that acts as a hub.
 `--own-sites` also restores the other sites of the bench the export came from, for a machine that replaces that
@@ -1031,10 +1043,36 @@ What quiet means, for as long as `/etc/iiab/fleet-quiet` is there:
   `manifest list|show`, `edition list|show`, `vars show`) and refuses every other command;
 - the nightly units and the task console look for the file and do not start, after a restart too;
 - the restored sites run no scheduled job and send no mail (Frappe's `pause_scheduler` and `mute_emails`);
-- after an import, the lease signing key and the day-code secrets are not on the machine. They stay in the export.
+- after an import, the lease signing key, the day-code secrets, the backup passphrases of single boxes and the
+  assistants' keys are not on the machine. They stay in the rest of the export.
 
 `fleet hub` says whether a machine acts or is quiet, since when, and from which export. It reads the units, the
 sites and the running fleet commands, and names whatever still acts.
+
+### A hub that stands by
+
+A second hub can bring itself up to date. Every hour it asks the hub that acts for the stamp of its newest records, and
+fetches and restores them when they are new (`take-records.sh`, `fleet-records.timer`). A machine that was off catches up
+when it is back. On the second one:
+
+1. `fleet_hub_standby_for: ADDRESS` in `/etc/iiab/local_vars.yml`, with the address of the hub that acts, then `./runrole
+   fleet_hub`. The role makes a key, `/etc/iiab/fleet-records.key`, and writes the line to list for it in
+   `/etc/iiab/fleet-records.line`.
+2. The other hub's host key in `/root/.ssh/known_hosts`: `ssh-keyscan -t ed25519 ADDRESS >> /root/.ssh/known_hosts`. Its
+   fingerprint (`ssh-keygen -lF ADDRESS`) is the one `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on that
+   hub. A host key that is not known is refused.
+
+On the hub that acts, with a copy of that line: `fleet keys trust "records for the second hub" LINE --box ID`, where ID is
+that hub's own record, then `fleet keys apply ID`. The line lets the key run one command, `fleet-backup-give records`. It
+opens the records there and hands them over, so neither the passphrase nor the rest of an export goes to the second hub.
+It takes no other request.
+
+`bash scripts/fleet-install/take-records.sh` on the second hub tries it at once, and `journalctl -u fleet-records` shows
+the hours before. The hub that acts notes what the second one has, and its digest speaks of it when that is older than two
+days or was restored with warnings. The timer does nothing on a machine that acts.
+
+To let it act, the rest of the export is brought there by hand, with the passphrase and the records of the same stamp. They
+are on the first hub, and in the backup mail when that hub is lost.
 
 ### To let the restored hub act
 
@@ -1051,8 +1089,8 @@ hand, and a machine that already has a key on the boxes puts the new one there. 
 
 Then on the new machine:
 
-3. The newest export once more: `import-control-plane.sh BUNDLE.tar.gpg` (with `--own-sites` when this machine takes
-   those over), then `import-control-plane.sh BUNDLE.tar.gpg --lease-secrets`.
+3. The newest export once more, both its files in one folder: `import-control-plane.sh RECORDS.tar.gpg` (with
+   `--own-sites` when this machine takes those over), then `import-control-plane.sh RECORDS.tar.gpg --lease-secrets`.
 4. In `/etc/iiab/fleet.yml`, `role: hub` and `local: true` go from the other hub's record to this machine's own,
    which has its address as `host`. The other record takes `role: customer`. A record of the other machine's own ERP
    site loses `local: true` too, or keeps it and gets this machine's address when the site moves here. `fleet hub

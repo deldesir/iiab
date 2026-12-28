@@ -2,27 +2,33 @@
 # import-control-plane.sh: restore a fleet hub from its export (export-control-plane.sh) on this machine,
 # and leave it quiet: it shows the fleet and acts on nothing until `fleet hub act`.
 #
-#   import-control-plane.sh BUNDLE.tar.gpg                    the hub: inventory, releases, checks, fleet site, task console
-#   import-control-plane.sh BUNDLE.tar.gpg --own-sites        and the other sites of the bench the export came from
-#   import-control-plane.sh BUNDLE.tar.gpg --lease-secrets    only the lease signing key and the day-code secrets
+#   import-control-plane.sh RECORDS                    the hub: inventory, releases, checks, fleet site, task console
+#   import-control-plane.sh RECORDS --own-sites        and the other sites of the bench the export came from
+#   import-control-plane.sh RECORDS --lease-secrets    only what a hub needs to act: the lease signing key, the day-code
+#                                                      secrets, the backup passphrases, the assistants' keys
+#
+# RECORDS is control-plane-records-STAMP.tar.gpg. The last two take what they bring from the other file of the same
+# export, control-plane-rest-STAMP.tar.gpg, which stands beside it. An export of one file, control-plane-export-STAMP.tar.gpg,
+# as older hubs write it, works in the place of both. A hub that stands by gets its records opened (.tar), and then needs no passphrase.
 #
 # Before it: ./runrole erpnext and ./runrole fleet_hub on this machine, and the fleet passphrase at
-# /etc/iiab/fleet-backup.passphrase. Everything it installs comes from those two roles and the bundle, so it
-# needs no Internet. Run it again with a newer bundle to bring a quiet hub up to date: the bundle's records win.
+# /etc/iiab/fleet-backup.passphrase. Everything it installs comes from those two roles and the export, so it
+# needs no Internet. Run it again with a newer export to bring a quiet hub up to date: the export's records win.
 # On a machine that acts as a hub it refuses.
 #
-# The lease signing key and the day-code secrets stay in the bundle, and are named at the end.
+# What a hub needs to act is never restored unasked, and is named at the end.
 # Prints no secrets. Exit 0 restored, 1 restored with warnings, 2 refused with nothing changed, 3 stopped on
 # the way: the machine is quiet and not complete, and the same command again starts over.
 set -Eeuo pipefail
-USAGE="usage: import-control-plane.sh BUNDLE.tar.gpg [--own-sites | --lease-secrets]"
+USAGE="usage: import-control-plane.sh control-plane-records-STAMP.tar.gpg [--own-sites | --lease-secrets]"
 BUNDLE=${1:?$USAGE}; MODE=${2:-}
 case "$MODE" in ""|--own-sites|--lease-secrets) ;; *) echo "$USAGE"; exit 2 ;; esac
 ROOT=${FLEET_IMPORT_ROOT:-}     # the tests' own tree; empty on a machine
 ETC=$ROOT/etc/iiab; STATE=$ROOT/var/lib/fleet; QUIET=$ETC/fleet-quiet; PASS=$ETC/fleet-backup.passphrase
 B=$ROOT/home/frappe/frappe-bench; SITE=fleet.local; FLEET=$ROOT/usr/local/sbin/fleet
 NGINX_SITES=$ROOT/etc/nginx/sites-enabled; CONSOLE_CONF=$ROOT/etc/semaphore/config.json
-LEASE_SECRETS=(./etc/iiab/fleet-lease.key ./etc/iiab/fleet-lease-codes)
+# What a hub needs to act: in the rest of an export, and in an older one-file export among everything else.
+TO_ACT=(./etc/iiab/fleet-lease.key ./etc/iiab/fleet-lease-codes ./etc/iiab/fleet-backup.passphrase ./etc/iiab/fleet-backup.passphrase.d ./var/lib/fleet/assistant)
 
 T=""; UNFINISHED=0
 end() {     # whatever ends the run, nothing unpacked stays behind, and a run that did not end says so
@@ -36,35 +42,53 @@ refuse() { echo "IMPORT-REFUSED: $*"; exit 2; }
 WARN=0; warn() { echo "IMPORT-WARN: $*" >&2; WARN=1; }
 step() { echo "=== $(date +%T) $*"; }
 asf() { sudo -u frappe -H bash -lc "cd $B && $*"; }
-open_bundle() { gpg --batch --quiet --passphrase-file "$PASS" -d "$BUNDLE"; }
+open_bundle() { case $1 in *.gpg) gpg --batch --quiet --passphrase-file "$PASS" -d "$1" 8<&- ;; *) cat "$1" ;; esac; }     # not the lock (8): gpg may leave its agent running
+refuse_when_acting() { [ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || refuse "this machine acts as a hub (it has an inventory and is not quiet). Its records would be replaced: run 'fleet hub quiet' first if that is what is wanted"; }
 
 [ "$(id -u)" = 0 ] || refuse "run it as root"
-[ -r "$BUNDLE" ] || refuse "no bundle at $BUNDLE"
-[ -s "$PASS" ] || refuse "put the fleet passphrase at $PASS first"
+# The two files of an export, whichever of them was named: the same folder, the same stamp.
+NAME=$(basename "$BUNDLE"); DIR=$(dirname "$BUNDLE"); REST=$BUNDLE
+if [[ $NAME =~ ^control-plane-(records|rest)-([0-9]{8}-[0-9]{6})\.tar(\.gpg)?$ ]]; then
+  REST=$DIR/control-plane-rest-${BASH_REMATCH[2]}.tar.gpg
+  [ "${BASH_REMATCH[1]}" = records ] || [ "$MODE" = --lease-secrets ] || refuse "$NAME is the rest of an export. Name its records: $DIR/control-plane-records-${BASH_REMATCH[2]}.tar.gpg"
+fi
+[ -r "$BUNDLE" ] || refuse "no export at $BUNDLE"
+[ -z "$MODE" ] || [ -r "$REST" ] || refuse "$MODE brings what is in the other file of this export, and it is not here: $REST"
+{ [[ $BUNDLE != *.gpg ]] && [ -z "$MODE" ]; } || [ -s "$PASS" ] || refuse "put the fleet passphrase at $PASS first"
 "$FLEET" hub --help >/dev/null 2>&1 || refuse "the fleet command here cannot keep a hub quiet: run ./runrole fleet_hub first"
-[ -e "$QUIET" ] || [ ! -e "$ETC/fleet.yml" ] || refuse "this machine acts as a hub (it has an inventory and is not quiet). Its records would be replaced: run 'fleet hub quiet' first if that is what is wanted"
+refuse_when_acting
+exec 8< "$ETC"; flock -n 8 || refuse "another import is at work on this machine"
 
 if [ "$MODE" = --lease-secrets ]; then
   [ -s "$ETC/fleet-lease.pub" ] || refuse "no $ETC/fleet-lease.pub here to check the key against: restore the hub first (the same command without --lease-secrets)"
   T=$(mktemp -d "$ROOT/run/cp-import.XXXXXX")     # in memory: nothing is written in $ETC before the pair is checked
-  open_bundle | tar -C "$T" -xpf - --wildcards './etc/iiab/fleet-lease*' || refuse "the bundle does not open, or holds no lease signing key"
-  [ -s "$T/etc/iiab/fleet-lease.key" ] || refuse "the bundle holds no lease signing key"
-  openssl pkey -in "$T/etc/iiab/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the bundle's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
-  cp -a "$T/etc/iiab/fleet-lease.key" "$ETC/"; chmod 0600 "$ETC/fleet-lease.key"
-  [ ! -d "$T/etc/iiab/fleet-lease-codes" ] || { cp -a "$T/etc/iiab/fleet-lease-codes" "$ETC/"; chmod -R go= "$ETC/fleet-lease-codes"; }
-  echo "IMPORT-OK: the lease signing key and $(find "$ETC/fleet-lease-codes" -name '*.code' 2>/dev/null | wc -l) day-code secrets are in $ETC. Next: fleet hub act"
+  OTHERS=(); for x in site app semaphore nginx erp snipeit kuma reference var/lib/fleet/checks; do OTHERS+=(--exclude "./$x"); done
+  open_bundle "$REST" | tar -C "$T" -xpf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
+  F=$T/etc/iiab
+  [ -s "$F/fleet-lease.key" ] || refuse "$(basename "$REST") holds no lease signing key"
+  openssl pkey -in "$F/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the export's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
+  cp -a "$F/fleet-lease.key" "$ETC/"; chmod 0600 "$ETC/fleet-lease.key"
+  for d in fleet-lease-codes fleet-backup.passphrase.d; do
+    [ ! -d "$F/$d" ] || { cp -a "$F/$d" "$ETC/"; chmod -R go= "$ETC/$d"; }
+  done
+  [ ! -d "$T/var/lib/fleet/assistant" ] || { cp -a "$T/var/lib/fleet/assistant" "$STATE/"; chmod -R go= "$STATE/assistant"; }
+  many() { find "$1" -type f 2>/dev/null | wc -l; }
+  echo "IMPORT-OK: the lease signing key and $(many "$ETC/fleet-lease-codes") day-code secrets are in $ETC, with $(many "$ETC/fleet-backup.passphrase.d") boxes' own backup passphrases, and $(many "$STATE/assistant") assistants' keys in $STATE. Next: fleet hub act"
   exit 0
 fi
 
 [ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
 T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX")
-step "the bundle"
-LEAVE=(); for s in "${LEASE_SECRETS[@]}"; do LEAVE+=(--exclude "$s"); done
-[ "$MODE" = --own-sites ] || LEAVE+=(--exclude ./erp)
-open_bundle | tar -C "$T" -xf - "${LEAVE[@]}" --exclude ./snipeit || refuse "the bundle does not open, or is not whole"
+step "the export"
+LEAVE=(--exclude ./erp --exclude ./snipeit --exclude ./kuma); for x in "${TO_ACT[@]}"; do LEAVE+=(--exclude "$x"); done
+open_bundle "$BUNDLE" | tar -C "$T" -xf - "${LEAVE[@]}" || refuse "$NAME does not open, or is not whole"
+if [ "$MODE" = --own-sites ]; then      # of the rest, the sites alone
+  OTHERS=(); for x in etc var site app semaphore nginx snipeit kuma reference MANIFEST.txt; do OTHERS+=(--exclude "./$x"); done
+  open_bundle "$REST" | tar -C "$T" -xf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
+fi
 sed -n 1,2p "$T/MANIFEST.txt" 2>/dev/null || true
-for need in etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "the bundle holds no $need"; done
-ls "$T"/site/*-database.sql.gz >/dev/null 2>&1 || refuse "the bundle holds no database of the fleet site"
+for need in etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "$NAME holds no $need"; done
+ls "$T"/site/*-database.sql.gz >/dev/null 2>&1 || refuse "$NAME holds no database of the fleet site"
 # Whether a site's database is in use: a company in it, or anything this cannot read. A database that is not there is not.
 in_use() {
   local n
@@ -79,6 +103,7 @@ key() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.
 conf() { sed -n "s/^$1=//p" "$2" | tail -1; }
 
 step "quiet, before anything is restored"
+refuse_when_acting     # again: reading the export took its time, and somebody may have let this hub act meanwhile
 OTHER=$(conf FLEET_PUBLIC_URL "$T/etc/iiab/fleet.conf")
 UNFINISHED=1
 ( umask 077; printf 'restored from %s\nsince=%s\nother=%s\nunfinished=yes\n' "$(basename "$BUNDLE")" "$(date -u +%FT%TZ)" "$OTHER" > "$QUIET.new" ); mv -f "$QUIET.new" "$QUIET"
@@ -87,11 +112,12 @@ UNFINISHED=1
 step "$ETC and $STATE"
 # Two of the files also belong to a machine that mails backups or keeps a copy off the site: its own stay.
 for f in fleet-backup.conf second-brain-offsite.conf; do
-  if [ -e "$T/etc/iiab/$f" ] && [ -e "$ETC/$f" ] && ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the bundle's: this machine's was kept"; fi
+  if [ -e "$T/etc/iiab/$f" ] && [ -e "$ETC/$f" ] && ! cmp -s "$T/etc/iiab/$f" "$ETC/$f"; then rm "$T/etc/iiab/$f"; warn "$ETC/$f was here already and differs from the export's: this machine's was kept"; fi
 done
 cp -a "$T/etc/iiab/." "$ETC/"
 # Not the state of the agent, which is about the machine it runs on (scripts/fleet-agent).
-AGENT=(); for x in /lease-state.json /lease-clock /lease-unlock /suspended.json /.lease.lock '/agent-*'; do AGENT+=(--exclude "$x"); done
+# Nor the assistants' keys, which --lease-secrets brings and no newer export takes away again.
+AGENT=(--exclude /assistant); for x in /lease-state.json /lease-clock /lease-unlock /suspended.json /.lease.lock '/agent-*'; do AGENT+=(--exclude "$x"); done
 rsync -a --delete --exclude /venv --exclude '*.log' --exclude /.lock --exclude /ssh "${AGENT[@]}" "$T/var/lib/fleet/" "$STATE/"
 chmod 0640 "$ETC/fleet.yml"; chmod 0600 "$ETC/fleet.conf"
 # This machine's address on the VPN, where its consoles answer; without one they answer on this machine only.
@@ -117,13 +143,13 @@ else
 fi
 ln -sfn "$B/apps/fleet_ops/fleet_ops/public" "$B/sites/assets/fleet_ops"
 
-# One site from its part of the bundle. Its configuration is the export's own (so stored passwords stay readable),
+# One site from its part of the export. Its configuration is the export's own (so stored passwords stay readable),
 # quiet, without the keys that reach another machine; its database is replaced.
 without() { [ "$1" != "$SITE" ] || { echo "$1: $2"; exit 3; }; warn "$1: $2"; }     # the hub is nothing without the fleet site's records
 restore_site() {
   local site=$1 dir=$2 url=$3 cfg="$B/sites/$1/site_config.json" db dump missing f x other
   dump=$(find "$dir" -maxdepth 1 -name '*-database.sql.gz' | head -1)
-  [ -n "$dump" ] && [ -f "$dir/site_config.json" ] || { warn "$site: the bundle holds no backup of it (it failed when the export was made)"; return 0; }
+  [ -n "$dump" ] && [ -f "$dir/site_config.json" ] || { warn "$site: the export holds no backup of it (it failed when the export was made)"; return 0; }
   db=$(key "$dir/site_config.json" db_name)
   other=$(python3 - "$B/sites" "$site" "$db" <<'PY'
 import glob, json, os, sys
@@ -189,8 +215,8 @@ systemctl try-restart 'frappe-bench-frappe-*.service' frappe-bench-node-socketio
 systemctl start frappe-bench-web.target || warn "the bench's web service did not start"
 
 step "the task console"
-if [ ! -f "$T/semaphore/config.json" ]; then echo "none in the bundle"
-elif [ ! -f "$CONSOLE_CONF" ]; then echo "none on this machine (fleet_hub_console in $ETC/local_vars.yml): its tasks and their history stay in the bundle"
+if [ ! -f "$T/semaphore/config.json" ]; then echo "none in the export"
+elif [ ! -f "$CONSOLE_CONF" ]; then echo "none on this machine (fleet_hub_console in $ETC/local_vars.yml): its tasks and their history stay in the export"
 else
   systemctl stop semaphore
   sudo -u postgres psql -q -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS semaphore" -c "CREATE DATABASE semaphore OWNER semaphore" 2>&1 | grep -v NOTICE || true
@@ -212,7 +238,7 @@ fi
 
 step "the console's door"
 DOOR=$NGINX_SITES/fleet-tailnet.conf
-if [ ! -f "$T/nginx/fleet-tailnet.conf" ]; then warn "the bundle holds no web server file for the console"
+if [ ! -f "$T/nginx/fleet-tailnet.conf" ]; then warn "$NAME holds no web server file for the console"
 elif [ "$ADDR" != 127.0.0.1 ] && [ ! -e "$NGINX_SITES/tailnet-fence.conf" ]; then
   rm -f "$DOOR"; warn "every machine on the VPN would reach the console, so it has no door yet: list the addresses to admit in tailscale_web_admit ($ETC/local_vars.yml), run ./runrole tailscale, then this import again"
 else
@@ -232,9 +258,8 @@ echo "boxes: $GOT   releases: $(find "$ETC/fleet-releases" -name '*.manifest' 2>
 LINE="fleet site:"
 for d in 'Managed Box' Customer Subscription 'Sales Invoice' 'Fleet Check'; do n=$(count "$d"); LINE+=" $d ${n:-unreadable},"; [ -n "$n" ] || warn "the fleet site's $d records cannot be read"; done
 echo "${LINE%,}"
-echo "left in the bundle: the lease signing key and the day-code secrets (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one"
-[ ! -d "$T/reference" ] || echo "beside it in the bundle: reference/, the other hub's local_vars.yml, web server files and list of apps"
-echo "not in the bundle: the hub's own key, which every box must accept before this machine can act on it"
+echo "left in $(basename "$REST"): the lease signing key, the day-code secrets and what else a hub needs to act (--lease-secrets brings them)$([ "$MODE" = --own-sites ] || echo ', the other sites of its bench (--own-sites)'), the asset register if it holds one, and in reference/ the other hub's local_vars.yml and web server files"
+echo "not in the export: the hub's own key, which every box must accept before this machine can act on it"
 [ "$MODE" != --own-sites ] || echo "the other sites now exist on two machines: they are paused here until 'fleet hub act --own-sites', and 'fleet hub quiet --own-sites' pauses them on the other one"
 sed -i '/^unfinished=/d' "$QUIET"; UNFINISHED=0
 "$FLEET" hub || warn "this hub is not quiet yet (above)"
