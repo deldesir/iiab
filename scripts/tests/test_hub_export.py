@@ -33,20 +33,25 @@ SECRETS = {"etc/iiab/fleet-lease-codes/box-002.code": "secret-day-code", "etc/ii
            "var/lib/fleet/assistant/box-002.json": "secret-pair-of-an-assistant", "opt/iiab/snipe-it/.env": "DB_DATABASE=snipe\nAPP_KEY=secret-of-the-register",
            "opt/iiab/snipe-it/storage/app/a": "secret-invoice", "opt/iiab/snipe-it/public/uploads/a": "secret-photo", "etc/iiab/local_vars.yml": "secret-setting: x",
            "etc/iiab/fleet-vars/box-000.local_vars.yml": "a: secret-setting-pulled",
+           "var/lib/fleet/runrole-vars-box-000-20261201-030000.json": '{"a": "secret-given-to-a-role"}', "var/lib/fleet/site_config.site.local.before-rebuild.json": '{"a": "secret-of-a-rebuild"}',
            "home/frappe/frappe-bench/sites/shop.local/site_config.json": '{"db_name": "_shop", "db_password": "secret-of-the-other-site"}'}
 RECORDS = {"etc/iiab/fleet.yml": "boxes: [{id: box-000, local: true}, {id: box-002}]\n", "etc/iiab/fleet.conf": "FLEET_PUBLIC_URL=http://hub.example.test:8931\n", "etc/iiab/fleet-catalog.yml": "services: {}\n",
            "etc/iiab/fleet-releases/r1.manifest": "r1", "etc/iiab/fleet-vars/box-002.local_vars.yml": "a: b", "var/lib/fleet/leases/box-002.json": "{}", "var/lib/fleet/checks/box-002/one.json": "{}",
+           "var/lib/fleet/runrole-vars-box-002-20261201-030000.json": "{}", "var/lib/fleet/runrole-vars-box-000-erp-20261201-030000.json": "{}",
            "home/frappe/frappe-bench/sites/fleet.local/site_config.json": '{"db_name": "_fleet_local", "db_password": "p", "encryption_key": "old"}',
            "home/frappe/frappe-bench/apps/fleet_ops/pyproject.toml": "", "home/frappe/frappe-bench/apps/fleet_ops/fleet_ops/public/a.js": "",
            "etc/semaphore/config.json": '{"access_key_encryption": "old", "cookie_hash": "old", "cookie_encryption": "old"}', "etc/nginx/sites-enabled/fleet-tailnet.conf": "server {\n    listen 10.9.0.99:8931;\n}\n",
            "etc/nginx/sites-enabled/shop.conf": "server {}", "root/.ssh/known_hosts": "shop.example.test ssh-ed25519 AAAA\n"}
 NOT_TAKEN = {"var/lib/fleet/ssh/root@shop": "a connection", "var/lib/fleet/standby-has": "20261201-030000 whole 1", "var/lib/fleet/one.log": "a log"}
 
-# `bench --site NAME backup` leaves a dump and two archives, as Frappe names them; the rest of what sudo is asked for is git and PostgreSQL.
+# `bench --site NAME backup` leaves a dump and two archives, as Frappe names them (sites/NAME.enc: the site encrypts its own; sites/NAME.none: it
+# says it did and left nothing); the rest of what sudo is asked for is git and PostgreSQL.
 SUDO = r"""#!/bin/bash
 case "$*" in
   *"bench --site "*" backup"*) site=$(sed -E 's/.*--site ([^ ]+) backup.*/\1/' <<< "$*"); d=$HUB/home/frappe/frappe-bench/sites/$site/private/backups
-      mkdir -p "$d"; echo "dump of $site" | gzip > "$d/20261228_030000-x-database.sql.gz"; for x in files private-files; do tar -cf "$d/20261228_030000-x-$x.tar" -T /dev/null; done ;;
+      [ ! -e "$d/../../../$site.none" ] || exit 0
+      e=""; [ ! -e "$d/../../../$site.enc" ] || e=-enc
+      mkdir -p "$d"; echo "dump of $site" | gzip > "$d/20261228_030000-x-database$e.sql.gz"; for x in files private-files; do tar -cf "$d/20261228_030000-x-$x$e.tar" -T /dev/null; done ;;
   *pg_dump*) echo "tasks" ;;
   *"rev-parse HEAD"*) echo 0123456789012345678901234567890123456789 ;;
   *"remote get-url"*) echo https://user:secret-token@example.test/app.git ;;
@@ -123,7 +128,9 @@ def test_the_records_hold_nothing_a_hub_acts_with(hub):
     # and everything the other file is for is there
     assert others["etc/iiab/fleet-lease.key"] == hub.key.read_bytes() and others["etc/iiab/fleet-lease-codes/box-002.code"] == b"secret-day-code\n"
     assert {"etc/iiab/fleet-backup.passphrase", "etc/iiab/fleet-backup.passphrase.d/box-002", "var/lib/fleet/assistant/box-002.json", "erp/shop.local/site_config.json",
-            "erp/shop.local/20261228_030000-x-database.sql.gz", "snipeit/snipe.sql.gz", "snipeit/files.tar", "reference/local_vars.yml", "etc/iiab/fleet-vars/box-000.local_vars.yml", "reference/nginx/shop.conf", "MANIFEST.txt"} <= set(others)
+            "erp/shop.local/20261228_030000-x-database.sql.gz", "snipeit/snipe.sql.gz", "snipeit/files.tar", "reference/local_vars.yml", "etc/iiab/fleet-vars/box-000.local_vars.yml", "reference/nginx/shop.conf", "MANIFEST.txt",
+            "var/lib/fleet/runrole-vars-box-000-20261201-030000.json", "var/lib/fleet/site_config.site.local.before-rebuild.json"} <= set(others)
+    assert {"var/lib/fleet/runrole-vars-box-002-20261201-030000.json", "var/lib/fleet/runrole-vars-box-000-erp-20261201-030000.json"} <= set(has)
 
 
 def test_the_two_files_together_hold_what_one_did(hub):
@@ -170,8 +177,8 @@ def test_without_a_readable_inventory_no_settings_go_with_the_records(hub, text)
     (hub.root / "etc/iiab/fleet.yml").write_text(text)
     rc, out = hub.export()
     has, others = (hub.open(n) for n in hub.exports())
-    assert rc == 0 and "WARN: the inventory does not say" in out and not [n for n in has if "fleet-vars" in n]
-    assert {f"etc/iiab/fleet-vars/box-00{n}.local_vars.yml" for n in (0, 2)} <= set(others)
+    assert rc == 0 and "WARN: the inventory does not say" in out and not [n for n in has if "fleet-vars" in n or "runrole-vars" in n]
+    assert {f"etc/iiab/fleet-vars/box-00{n}.local_vars.yml" for n in (0, 2)} | {f"var/lib/fleet/runrole-vars-box-00{n}-20261201-030000.json" for n in (0, 2)} <= set(others)
 
 
 @pytest.mark.parametrize("where", ["var/lib/fleet/old/copy.txt", "home/frappe/frappe-bench/apps/fleet_ops/key", "etc/iiab/fleet-vars/x"])
@@ -198,6 +205,28 @@ def test_a_hub_with_neither_key_nor_other_sites_makes_an_export_too(hub):
         shutil.rmtree(hub.root / rel)
     rc, out = hub.export()
     assert rc == 0 and len(hub.exports()) == 2, out
+
+
+def test_a_site_that_encrypts_its_backups_goes_too_and_one_that_left_none_is_said(hub):
+    sites = hub.root / "home/frappe/frappe-bench/sites"
+    assert hub.export()[0] == 0                                                 # a plain dump of an earlier night stays on the bench
+    for flag, warned, there in ((".enc", False, {"20261228_030000-x-database-enc.sql.gz", "20261228_030000-x-files-enc.tar", "20261228_030000-x-private-files-enc.tar", "site_config.json"}), (".none", True, set())):
+        (sites / f"shop.local{flag}").touch()
+        for f in (sites / "shop.local/private/backups").iterdir():
+            os.utime(f, (time.time() - 86400,) * 2)
+        for f in hub.exports():
+            (hub.out / f).unlink()
+        rc, out = hub.export()
+        others = hub.open(hub.exports()[1])
+        assert rc == 0 and ("WARN: backup of shop.local failed" in out) == warned and {n.rpartition("/")[2] for n in others if n.startswith("erp/")} == there, out
+
+
+@pytest.mark.parametrize("flag, said", [("enc", "encrypts its own backups"), ("none", "was not backed up")])
+def test_without_a_fleet_site_that_can_be_restored_there_is_no_export(hub, flag, said):
+    (hub.out / "control-plane-records-20261206-030000.tar.gpg").write_text("x")
+    (hub.root / f"home/frappe/frappe-bench/sites/fleet.local.{flag}").touch()
+    rc, out = hub.export(KEEP="1")
+    assert rc == 1 and "EXPORT-FAILED: the fleet site" in out and said in out and hub.exports() == ["control-plane-records-20261206-030000.tar.gpg"]
 
 
 # ---- what the hub hands to the machine that stands by
@@ -338,6 +367,27 @@ def test_warnings_are_told_to_the_hub_and_a_stopped_import_is_not_called_restore
     (pair.etc / "fleet-records.failed").write_text(f"{pair.stamp} {int(time.time()) - 43300}\n")
     pair.restores(0)
     assert pair.take()[0] == 0 and not (pair.etc / "fleet-records.failed").exists()      # after an import that stopped, the same export counts as not restored
+
+
+def test_the_same_records_come_once_more_when_it_is_told(pair):
+    """An import ended with warnings, and what they ask for is done."""
+    pair.restores(1)
+    rc, out = pair.take()
+    assert rc == 0 and "take-records.sh --now" in out
+    assert pair.take()[1].startswith("up to date")
+    pair.restores(0)
+    pair.asked()
+    rc, out = pair.take("--now")
+    assert rc == 0 and "take-records.sh --now" not in out and pair.asked() == ["which-records", f"give-records {pair.stamp}", "import", f"have-records {pair.stamp} whole"]
+
+
+def test_what_a_power_cut_left_is_taken_away(standby):
+    folders = [standby.by / "tmp/fleet-records.aaaaaa", standby.by / "var/tmp/cp-import.aaaaaa"]
+    for f in folders:
+        f.mkdir()
+        (f / "records.tar").write_text("opened")
+        os.utime(f, (time.time() - 90000,) * 2)
+    assert standby.take(real=True)[0] == 0 and not [f for f in folders if f.exists()]
 
 
 def test_a_newer_export_is_fetched_although_the_last_one_failed(pair):
@@ -486,7 +536,7 @@ def test_a_night_from_the_export_to_the_standby_leaves_no_key_there(standby):
     here = everything(standby.by)
     assert here["etc/iiab/fleet.yml"] == RECORDS["etc/iiab/fleet.yml"].encode() and here["var/lib/fleet/checks/box-002/one.json"] == b"{}\n"
     assert here["etc/iiab/fleet-quiet"].startswith(f"restored from control-plane-records-{standby.stamp}.tar\n".encode())
-    for text in (standby.key.read_text().splitlines()[1], "secret-day-code", "secret passphrase", "secret-of-a-box", "secret-pair", "secret-of-the-register", "secret-of-the-other-site", "secret-setting"):
+    for text in (standby.key.read_text().splitlines()[1], "secret-day-code", "secret passphrase", "secret-of-a-box", "secret-pair", "secret-of-the-register", "secret-of-the-other-site", "secret-setting", "secret-given-to-a-role", "secret-of-a-rebuild"):
         assert not [n for n, body in here.items() if text.encode() in body], text
     assert "sites/shop.local" not in " ".join(here)
     assert standby.take(real=True)[1].startswith("up to date")
@@ -538,6 +588,47 @@ def test_an_import_with_no_room_to_open_the_export_is_not_a_restored_one(standby
     program(standby.by_bin, "mktemp", "exit 1")
     rc, out = bring(standby, *args)
     assert rc == 2 and "no room in" in out
+
+
+@pytest.mark.parametrize("args", [(), ("--own-sites",)])
+def test_an_import_asks_for_room_before_it_takes_anything_away(standby, args):
+    """The records here stay whole when the disk could not hold the new ones: the database is dropped before it is loaded."""
+    assert standby.take(real=True)[0] == 0
+    (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
+    before = everything(standby.by)
+    program(standby.by_bin, "df", 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/x 900000 899980 20 99%% /\\n"')
+    rc, out = bring(standby, *args)
+    assert rc == 2 and "MB free" in out and everything(standby.by) == before, out
+    program(standby.by_bin, "df", 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/x 900000 1 899999 1%% /\\n"')
+    assert bring(standby, *args)[0] == 1
+
+
+def test_what_is_unpacked_is_closed_to_other_accounts(standby):
+    program(standby.by_bin, "systemctl", f'stat -c %a "{standby.by}"/var/tmp/cp-import.* >> "{standby.tmp}/modes"')
+    for f in standby.exports():                                                 # and whatever an archive says of its own folder
+        raw = subprocess.run(["gpg", "--batch", "--quiet", "--passphrase-file", str(standby.root / "etc/iiab/fleet-backup.passphrase"), "-d", str(standby.out / f)], env=standby.env, capture_output=True, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+            assert t.getmember(".").mode == 0o700
+    open_to_all = standby.tmp / f"control-plane-records-{standby.stamp}.tar"
+    folder = standby.tmp / "opened"
+    folder.mkdir()
+    subprocess.run(["tar", "-C", str(folder), "-xf", "-"], input=standby.give(f"give-records {standby.stamp}").stdout, check=True)
+    folder.chmod(0o755)
+    subprocess.run(["tar", "-C", str(folder), "-cf", str(open_to_all), "."], check=True)
+    assert bring(standby, name=str(open_to_all))[0] in (0, 1)
+    assert set((standby.tmp / "modes").read_text().split()) == {"700"}
+
+
+def test_a_site_that_encrypts_its_backups_is_left_in_the_export(standby):
+    (standby.root / "home/frappe/frappe-bench/sites/shop.local.enc").touch()
+    shutil.rmtree(standby.root / "home/frappe/frappe-bench/sites/shop.local/private")
+    for f in standby.exports():
+        (standby.out / f).unlink()
+    assert standby.export()[0] == 0
+    standby.stamp = standby.exports()[0][len("control-plane-records-"):][:15]
+    (standby.etc / "fleet-backup.passphrase").write_text("secret passphrase\n")
+    rc, out = bring(standby, "--own-sites")
+    assert rc == 1 and "shop.local: its backup in this export is encrypted by the site itself" in out and not (standby.by / "home/frappe/frappe-bench/sites/shop.local").exists()
 
 
 def test_an_import_that_breaks_off_early_is_not_a_restored_one(standby):

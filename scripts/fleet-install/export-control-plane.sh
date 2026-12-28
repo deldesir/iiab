@@ -23,26 +23,40 @@ B=/home/frappe/frappe-bench; SITE=fleet.local; PASS=/etc/iiab/fleet-backup.passp
 T=$(mktemp -d /var/tmp/cp-export.XXXXXX); trap 'rm -rf "$T" "$OUT/control-plane-"{records,rest}"-$STAMP.tar.gpg.part"' EXIT
 R=$T/records; S=$T/rest
 mkdir -p "$R/etc/iiab" "$R/var/lib" "$R/site" "$R/app" "$R/semaphore" "$R/nginx" "$R/reference" "$S/etc/iiab" "$S/var/lib/fleet" "$S/reference/nginx" "$S/kuma"
+chmod 0700 "$R" "$S"      # each archive's own folder: whoever unpacks one gets a folder that is closed to others
 for f in fleet.yml fleet.conf fleet-catalog.yml second-brain-offsite.conf fleet-backup.conf fleet-lease.pub fleet-releases fleet-vars; do
   [ ! -e /etc/iiab/$f ] || cp -a /etc/iiab/$f "$R/etc/iiab/"
 done
 for f in fleet-lease.key fleet-lease-codes fleet-backup.passphrase fleet-backup.passphrase.d; do
   [ ! -e /etc/iiab/$f ] || cp -a /etc/iiab/$f "$S/etc/iiab/"
 done
-# This machine's own settings go with the rest, under whichever of its records they were pulled too (fleet vars pull).
-if own=$(python3 -c "import sys, yaml; print(*[b['id'] for b in yaml.safe_load(open(sys.argv[1]))['boxes'] if b.get('local')])" /etc/iiab/fleet.yml 2>/dev/null); then
-  mkdir -p "$S/etc/iiab/fleet-vars"
-  for id in $own; do [ ! -e "$R/etc/iiab/fleet-vars/$id.local_vars.yml" ] || mv "$R/etc/iiab/fleet-vars/$id.local_vars.yml" "$S/etc/iiab/fleet-vars/"; done
-elif [ -d "$R/etc/iiab/fleet-vars" ]; then
-  echo "WARN: the inventory does not say which records are this machine's, so every box's settings go with the rest"; mv "$R/etc/iiab/fleet-vars" "$S/etc/iiab/"
-fi
 # Not what is about this machine: its open connections (ssh), and what a hub that stands by said of its own copy.
 rsync -a --exclude venv --exclude '*.log' --exclude agent-test --exclude /ssh --exclude /standby-has --exclude /assistant /var/lib/fleet/ "$R/var/lib/fleet/"
 [ ! -d /var/lib/fleet/assistant ] || cp -a /var/lib/fleet/assistant "$S/var/lib/fleet/"
+# to_rest FILE...: from the records to the same place in the rest; a name that is not there is passed over
+to_rest() { local f to; for f in "$@"; do [ -e "$f" ] || continue; to=$S${f#"$R"}; mkdir -p "$(dirname "$to")"; mv "$f" "$to"; done; }
+to_rest "$R"/var/lib/fleet/site_config.*      # a site's settings from before a rebuild (demo-rebuild.sh)
+# This machine's own settings go with the rest, under whichever of its records they were pulled too (fleet vars pull),
+# and so does what was given to a role that ran on it (fleet runrole --vars).
+if own=$(python3 -c "import sys, yaml; print(*[b['id'] for b in yaml.safe_load(open(sys.argv[1]))['boxes'] if b.get('local')])" /etc/iiab/fleet.yml 2>/dev/null); then
+  for id in $own; do to_rest "$R/etc/iiab/fleet-vars/$id.local_vars.yml" "$R/var/lib/fleet/runrole-vars-$id"-[0-9]*.json; done
+else
+  echo "WARN: the inventory does not say which records are this machine's, so every box's settings go with the rest"
+  to_rest "$R/etc/iiab/fleet-vars" "$R"/var/lib/fleet/runrole-vars-*.json
+fi
+# backup SITE FOLDER: a backup of the site made now, with its files. It fails when none came, and an older one never goes in
+# its place. A site may encrypt its own (Encrypt Backups in its System Settings), and Frappe then adds -enc to the names.
+backup() {
+  local since latest base f; since=$(date +%s)
+  sudo -u frappe -H bash -lc "cd $B && bench --site $1 backup --with-files" >/dev/null || return 1
+  latest=$(find "$B/sites/$1/private/backups" -maxdepth 1 -name '*-database*.sql.gz' ! -name '*-partial-database*' -newermt "@$((since - 1))" -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+  [ -n "$latest" ] || return 1
+  base=${latest%-database*}
+  for f in "$latest" "$base"-files*.tar "$base"-private-files*.tar; do [ ! -e "$f" ] || cp -a "$f" "$2/" || return 1; done
+}
 echo "=== fleet site backup"
-sudo -u frappe -H bash -lc "cd $B && bench --site $SITE backup --with-files" >/dev/null
-latest=$(ls -t $B/sites/$SITE/private/backups/*-database.sql.gz | head -1); base=${latest%-database.sql.gz}
-cp -a "$latest" "$R/site/"; for x in files private-files; do [ -e "$base-$x.tar" ] && cp -a "$base-$x.tar" "$R/site/"; done
+backup "$SITE" "$R/site" || { echo "EXPORT-FAILED: the fleet site was not backed up; the earlier exports are untouched"; exit 1; }
+compgen -G "$R/site/*-database.sql.gz" > /dev/null || { echo "EXPORT-FAILED: the fleet site encrypts its own backups, and no other hub could restore it: switch Encrypt Backups off in its System Settings; the earlier exports are untouched"; exit 1; }
 cp -a $B/sites/$SITE/site_config.json "$R/site/site_config.json"
 # Every other site on the bench is backed up the same way under erp/<site>/, or the space-separated
 # ERP_SITES list when set. One failing site warns; the export goes on.
@@ -50,9 +64,7 @@ ERP_SITES=${ERP_SITES:-$(for c in $B/sites/*/site_config.json; do s=$(basename "
 for ERP_SITE in $ERP_SITES; do
   [ -f $B/sites/$ERP_SITE/site_config.json ] || { echo "WARN: no site $ERP_SITE on this bench, skipped"; continue; }
   echo "=== hub site backup ($ERP_SITE)"; mkdir -p "$S/erp/$ERP_SITE"
-  sudo -u frappe -H bash -lc "cd $B && bench --site $ERP_SITE backup --with-files" >/dev/null || { echo "WARN: backup of $ERP_SITE failed, skipped"; continue; }
-  latest=$(ls -t $B/sites/$ERP_SITE/private/backups/*-database.sql.gz | head -1); base=${latest%-database.sql.gz}
-  cp -a "$latest" "$S/erp/$ERP_SITE/"; for x in files private-files; do [ -e "$base-$x.tar" ] && cp -a "$base-$x.tar" "$S/erp/$ERP_SITE/"; done
+  backup "$ERP_SITE" "$S/erp/$ERP_SITE" || { echo "WARN: backup of $ERP_SITE failed, skipped"; continue; }
   cp -a $B/sites/$ERP_SITE/site_config.json "$S/erp/$ERP_SITE/site_config.json"
 done
 # Snipe-IT (roles/snipeit) when the hub carries the asset register: database dump, .env, private and public uploads.

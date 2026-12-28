@@ -1075,12 +1075,13 @@ opens the records there and hands them over, so neither the passphrase nor the r
 It takes no other request.
 
 `bash scripts/fleet-install/take-records.sh` on the second hub tries it at once, and `journalctl -u fleet-records` shows
-the hours before. The hub that acts notes what the second one has, and its digest speaks of it when that is older than two
-days or was restored with warnings. The timer does nothing on a machine that acts.
+the hours before. When one ended with warnings and what they ask for is done, `take-records.sh --now` restores the
+same records once more. The hub that acts notes what the second one has, and its digest speaks of it when that is older
+than two days or was restored with warnings. The timer does nothing on a machine that acts.
 
-To let it act, `systemctl disable --now fleet-records.timer` on it, so no newer records arrive meanwhile. The rest of the
-export is brought there by hand, with the passphrase and the records of the same stamp. They are on the first hub, and in
-the backup mail when that hub is lost.
+To let it act, `systemctl disable --now fleet-records.timer` and then `systemctl stop fleet-records.service` on it, so no
+newer records arrive meanwhile. The rest of the export is brought there by hand, with the passphrase and the records of
+the same stamp. They are on the first hub, and in the backup mail when that hub is lost.
 
 Nothing older than what is there is restored, and nothing at all on a machine that acted and was put quiet by hand, since
 its records may be the newer ones. To make it follow again, once the hub that acts has everything it knew:

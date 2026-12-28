@@ -79,7 +79,7 @@ if [ "$MODE" = --lease-secrets ]; then
   [ -s "$ETC/fleet-lease.pub" ] || refuse "no $ETC/fleet-lease.pub here to check the key against: restore the hub first (the same command without --lease-secrets)"
   T=$(mktemp -d "$ROOT/run/cp-import.XXXXXX") || refuse "no room in $ROOT/run"     # in memory: nothing is written in $ETC before the pair is checked
   OTHERS=(); for x in site app semaphore nginx erp snipeit kuma reference var/lib/fleet/checks; do OTHERS+=(--exclude "./$x"); done
-  open_bundle "$REST" | tar -C "$T" -xpf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
+  open_bundle "$REST" | tar -C "$T" --no-overwrite-dir -xpf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
   F=$T/etc/iiab
   [ -s "$F/fleet-lease.key" ] || refuse "$(basename "$REST") holds no lease signing key"
   openssl pkey -in "$F/fleet-lease.key" -pubout 2>/dev/null | cmp -s - "$ETC/fleet-lease.pub" || refuse "the export's signing key is not the pair of $ETC/fleet-lease.pub: the boxes would refuse its leases"
@@ -94,13 +94,14 @@ if [ "$MODE" = --lease-secrets ]; then
 fi
 
 [ -d "$B/apps/erpnext" ] || refuse "no bench with ERPNext at $B: run ./runrole erpnext first"
+rm -rf "$ROOT"/var/tmp/cp-import.*      # what an import cut off by a power cut left: no other one is at work now
 T=$(mktemp -d "$ROOT/var/tmp/cp-import.XXXXXX") || refuse "no room in $ROOT/var/tmp"
 step "the export"
 LEAVE=(--exclude ./erp --exclude ./snipeit --exclude ./kuma); for x in "${TO_ACT[@]}"; do LEAVE+=(--exclude "$x"); done
-open_bundle "$BUNDLE" | tar -C "$T" -xf - "${LEAVE[@]}" || refuse "$NAME does not open, or is not whole"
+open_bundle "$BUNDLE" | tar -C "$T" --no-overwrite-dir -xf - "${LEAVE[@]}" || refuse "$NAME does not open, or is not whole"
 if [ "$MODE" = --own-sites ]; then      # of the rest, the sites alone
   OTHERS=(); for x in etc var site app semaphore nginx snipeit kuma reference MANIFEST.txt; do OTHERS+=(--exclude "./$x"); done
-  open_bundle "$REST" | tar -C "$T" -xf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
+  open_bundle "$REST" | tar -C "$T" --no-overwrite-dir -xf - "${OTHERS[@]}" || refuse "$(basename "$REST") does not open, or is not whole"
 fi
 sed -n 1,2p "$T/MANIFEST.txt" 2>/dev/null || true
 for need in MANIFEST.txt etc/iiab/fleet.yml etc/iiab/fleet.conf site/site_config.json app/fleet_ops; do [ -e "$T/$need" ] || refuse "$NAME holds no $need"; done
@@ -124,6 +125,17 @@ key() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.
 [ -e "$QUIET" ] || [ ! -f "$B/sites/$SITE/site_config.json" ] || ! in_use "$(key "$B/sites/$SITE/site_config.json" db_name)" \
   || refuse "the fleet site on this machine is in use, and this machine is not a quiet hub: run 'fleet hub quiet' first if its records are to be replaced"
 conf() { sed -n "s/^$1=//p" "$2" | tail -1; }
+# A site's database is dropped before it is restored, so the room for all of it is asked for first: the databases at twice
+# the size of their dumps, and what was unpacked once more.
+DATA=$ROOT/var/lib/mysql; [ -d "$DATA" ] || DATA=$B
+NEED=$(du -sk "$T" | cut -f1)
+for d in "$T"/site/*-database.sql.gz "$T"/erp/*/*-database.sql.gz; do
+  [ -e "$d" ] || continue
+  n=$(gunzip -c "$d" | wc -c) || refuse "$(basename "$d") in $NAME is not whole"
+  NEED=$((NEED + n / 512))
+done
+FREE=$(df -Pk "$DATA" | awk 'NR == 2 {print $4}')
+[ "$FREE" -gt "$NEED" ] || refuse "this restore needs about $((NEED / 1024 + 1)) MB, and the disk of $DATA has $((FREE / 1024)) MB free"
 
 step "quiet, before anything is restored"
 refuse_when_acting     # again: reading the export took its time, and somebody may have let this hub act meanwhile
@@ -181,6 +193,7 @@ without() { [ "$1" != "$SITE" ] || { echo "$1: $2"; exit 3; }; warn "$1: $2"; } 
 restore_site() {
   local site=$1 dir=$2 url=$3 cfg="$B/sites/$1/site_config.json" db dump missing f x other
   dump=$(find "$dir" -maxdepth 1 -name '*-database.sql.gz' | head -1)
+  [ -n "$dump" ] || ! compgen -G "$dir/*-database*-enc.sql.gz" > /dev/null || { warn "$site: its backup in this export is encrypted by the site itself, and is left there: 'bench --site $site restore' opens it with the backup_encryption_key of its site_config.json"; return 0; }
   [ -n "$dump" ] && [ -f "$dir/site_config.json" ] || { warn "$site: the export holds no backup of it (it failed when the export was made)"; return 0; }
   db=$(key "$dir/site_config.json" db_name)
   other=$(python3 - "$B/sites" "$site" "$db" <<'PY'

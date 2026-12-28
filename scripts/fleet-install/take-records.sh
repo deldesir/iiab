@@ -9,8 +9,9 @@
 # It restores nothing older than what is here, and nothing over the records of a machine that was put quiet by hand:
 # that one acted as a hub, and may know more than the other. An export that could not be restored is not fetched again
 # for twelve hours.
-#   take-records.sh --now      neither waits any longer: the other hub has everything this one knew. An export made
-#                              before this machine last acted is still refused
+#   take-records.sh --now      neither waits any longer: the other hub has everything this one knew. The records that are
+#                              here already are restored once more, for an import that ended with warnings. An export
+#                              made before this machine last acted is still refused
 #   take-records.sh --older    even that, or an older one than what is here: after a clock was wrong, or the other
 #                              hub was itself set back
 #
@@ -36,6 +37,7 @@ HUB=$(sed -n 's/^HUB=//p' "$CONF" | tail -1)
 [ -n "$ASKED" ] || [ ! -e "$ETC/fleet.yml" ] || [[ $(head -n 1 "$QUIET") == "restored from "* ]] || fail "this machine was put quiet by hand, and its records may be newer than the other hub's: nothing is restored over them. Once the hub at $HUB has all of them, and has made an export since, $0 --now"
 held=""; for f in "$ETC"/fleet-lease.key "$ETC"/fleet-lease-codes "$ETC"/fleet-backup.passphrase "$ETC"/fleet-backup.passphrase.d "$STATE"/assistant; do [ ! -e "$f" ] || held+=" $f"; done
 [ -z "$held" ] || echo "from an earlier time, this machine holds what only a hub that acts needs:$held (scripts/FLEET.md, \"A hub that stands by\")" >&2
+find "$TMP" -maxdepth 1 -name 'fleet-records.*' -mmin +1440 -exec rm -rf {} +      # opened records that a power cut left
 W=$(mktemp -d "$TMP/fleet-records.XXXXXX") || fail "no room in $TMP"
 trap 'rm -rf "$W"' EXIT; trap 'exit 130' INT TERM
 umask 077
@@ -62,12 +64,12 @@ no_answer() {     # no_answer RC: what a request that failed means
 newest=$(ask which-records); rc=$?
 [ $rc -eq 0 ] || no_answer $rc
 [[ $newest =~ ^$STAMP$ ]] || fail "the hub at $HUB answered something else than a stamp"
-if [ "$newest" = "$have" ]; then
+if [ "$newest" = "$have" ] && [ -z "$ASKED" ]; then
   ! old || fail "the hub at $HUB answers, and its newest export is of $have: look at fleet-export.timer there"
   echo "up to date: the records of $have"; exit 0
 fi
 
-[[ $ASKED = --older || -z $have || $newest > $have ]] || fail "the newest export of the hub at $HUB is of $newest, and the records here are of $have: nothing older is restored. If a clock was wrong when these were made, or that hub was set back: $0 --older"
+[[ $ASKED = --older || -z $have || ! $newest < $have ]] || fail "the newest export of the hub at $HUB is of $newest, and the records here are of $have: nothing older is restored. If a clock was wrong when these were made, or that hub was set back: $0 --older"
 if [ -z "$ASKED" ] && read -r stamp when 2>/dev/null < "$FAILED" && [ "$stamp" = "$newest" ] && [ $(( $(date +%s) - when )) -lt 43200 ]; then
   fail "the records of $newest could not be restored at $(date -d "@$when" '+%d %b %H:%M'), so they are left for twelve hours (journalctl -u fleet-records; $0 --now tries again)"
 fi
@@ -82,4 +84,5 @@ case $rc in 0) how=whole ;; 1) how=with-warnings ;; *) echo "$newest $(date +%s)
 rm -f "$FAILED"
 ask "have-records $newest $how" || echo "the hub at $HUB could not be told that they are here: its digest goes on counting from the last time" >&2
 echo "restored the records of $newest ($how)"
+[ $rc -eq 0 ] || echo "once what the warnings ask for is done: $0 --now"
 [ -z "$ASKED" ] || systemctl is-enabled -q fleet-records.timer 2>/dev/null || echo "and the timer is off: systemctl enable --now fleet-records.timer makes this machine follow from now on"
