@@ -384,7 +384,7 @@ def test_the_hubs_own_key_is_told_from_the_one_it_shares(scratch, boxes, ring, t
     assert [found(b) for b in ("box-001", "box-002", "box-003")] == [[], [], []]
     assert cli.main(["keys", "left", "the hub's former key (id_rsa)", "shop"]) == 1
     by_hand = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  for f in "))
-    subprocess.run(["bash", "-c", by_hand.replace("/root/.ssh", str(boxes.file("box-002").parent))], check=True)      # taken off the shop, with the command it names
+    subprocess.run(["bash", "-c", by_hand.replace("/root/.ssh", str(boxes.file("box-002").parent)).replace("$(id -u)", "0")], check=True)      # taken off the shop, with the command it names
     assert boxes.lines("box-002") == [phone, laptop, new]
     assert next(boxes.file("box-002").parent.glob("authorized_keys.before-leaving-*")).read_text().splitlines() == [shared, phone, laptop, new]
     assert found("box-002") == []
