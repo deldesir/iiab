@@ -449,7 +449,7 @@ def old(hours):
 
 
 @pytest.mark.parametrize("hours, rc", [(None, 0), (20, 0), (60, 1)])
-@pytest.mark.parametrize("says", ["ssh: connect to host hub.example.test port 22: Connection timed out", "Connection to hub.example.test closed by remote host."])
+@pytest.mark.parametrize("says", ["ssh: connect to host hub.example.test port 22: Connection timed out", "Connection to hub.example.test closed by remote host.", "Connection reset by 10.9.0.1 port 22"])
 def test_a_hub_that_is_off_is_no_fault_until_the_records_are_old(pair, says, hours, rc):
     (pair.tmp / "says").write_text(says + "\n")
     if hours:

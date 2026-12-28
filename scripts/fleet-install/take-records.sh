@@ -52,8 +52,8 @@ ask() {
   ssh -F /dev/null -i "$KEY" -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 "root@$HUB" "$1" 2> "$W/ssh.err" < /dev/null
 }
-# ssh's own words when the other machine did not answer, or went away meanwhile (as fleet-backup-mail reads them)
-away() { grep -qE '^ssh: |timed out|No route to host|not responding|Broken pipe|closed by remote host' "$W/ssh.err" && ! grep -qE 'ermission denied|ost key verification' "$W/ssh.err"; }
+# ssh's own words when the other machine did not answer, or went away meanwhile
+away() { grep -qE '^ssh: |timed out|No route to host|not responding|Broken pipe|Connection reset by|closed by remote host' "$W/ssh.err" && ! grep -qE 'ermission denied|ost key verification' "$W/ssh.err"; }
 no_answer() {     # no_answer RC: what a request that failed means
   sed 's/^/  /' "$W/ssh.err" >&2
   [ "$1" -eq 255 ] && away || fail "the hub at $HUB did not give its records (above)"
