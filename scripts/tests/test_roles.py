@@ -114,3 +114,25 @@ def test_an_installed_service_tree_moves_to_its_version_unless_update_is_false(t
     run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], capture_output=True, text=True, cwd=tmp_path)
     assert run.returncode == 0, run.stdout + run.stderr
     assert git("-C", str(tree), "rev-parse", "HEAD") == (newest if moves else before)
+
+
+UNIT_ONLY = ("OnFailure", "OnSuccess", "StartLimitIntervalSec", "StartLimitBurst", "ConditionPathExists")
+
+
+def misplaced(text):
+    """The lines of a unit file that systemd reads under [Unit] alone and that stand in another section: it ignores them."""
+    section, found = "", []
+    for line in text.splitlines():
+        if re.fullmatch(r"\[[A-Za-z]+\]\s*", line):
+            section = line.strip()
+        elif line.split("=")[0].strip() in UNIT_ONLY and section != "[Unit]":
+            found.append(f"{section} {line}")
+    return found
+
+
+def test_a_unit_file_keeps_what_belongs_under_unit_there():
+    assert misplaced("[Unit]\nOnFailure=a.service\n[Service]\nType=oneshot\n") == []
+    assert misplaced("[Unit]\nDescription=x\n[Service]\nOnFailure=a.service\n") == ["[Service] OnFailure=a.service"]
+    files = [p for p in ROLES.rglob("*") if re.search(r"\.(service|timer|path|socket|target)(\.j2)?$", p.name) and "0-DEPRECATED-ROLES" not in p.parts]
+    assert len(files) > 50
+    assert {str(p.relative_to(ROLES)): bad for p in files if (bad := misplaced(p.read_text(encoding="utf-8")))} == {}

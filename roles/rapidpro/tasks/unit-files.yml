@@ -63,6 +63,7 @@
     dest: /usr/local/sbin/rapidpro-flows-export
     mode: "0755"
   become: true
+  tags: [flows-export]
 
 - name: Create flow-export systemd units
   ansible.builtin.template:
@@ -71,9 +72,11 @@
     dest: "/etc/systemd/system/rapidpro-flows-export.{{ item }}"
   loop: [service, timer]
   become: true
+  tags: [flows-export]
 
 - name: Reload systemd daemon
   ansible.builtin.systemd:
     daemon_reload: true
   become: true
   when: not is_proot
+  tags: [flows-export]
