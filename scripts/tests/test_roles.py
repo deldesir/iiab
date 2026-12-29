@@ -163,3 +163,23 @@ def test_the_first_admin_of_the_flow_engine_is_made_without_a_username():
     assert "createsuperuser" not in command                                  # it asks for a username, and RapidPro's users have none
     assert "create_user(" in command and "is_superuser=True" in command
     assert "rapidpro_admin_password" not in command and create["no_log"] is True   # the password goes by the environment only
+
+
+def test_every_database_task_names_its_database_and_login_in_full():
+    dropped = {"db", "login", "host", "unix_socket", "port"}                 # short names community.postgresql 5.0.0 refuses
+
+    def tasks(items):
+        for t in items or []:
+            yield t
+            for part in ("block", "rescue", "always"):
+                yield from tasks(t.get(part))
+
+    seen, short = 0, []
+    for path in sorted(ROLES.glob("*/tasks/*.yml")):
+        found = yaml.safe_load(path.read_text())
+        for t in tasks(found if isinstance(found, list) else []):
+            for module, options in t.items():
+                if module.split(".")[-1].startswith("postgresql_") and isinstance(options, dict):
+                    seen += 1
+                    short += [f"{path.parent.parent.name}/{path.name}: {t.get('name')}"] if dropped & set(options) else []
+    assert seen and not short, short
