@@ -451,6 +451,22 @@ def test_the_check_speaks_from_three_days_on(server):
     assert server.run("--check") == (1, "laptop: its newest copy of the assistant is 4 days old\n")
 
 
+def test_a_new_machine_has_three_days_to_get_its_first_copy(server):
+    server.conf("full_days = 3")
+    server.laptop.write_text("off")
+    server.run()
+    assert server.run("--check")[0] == 0
+    note = server.note()
+    note["since"] = {name: (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=3, hours=1)).isoformat() for name in note["since"]}
+    (server.tmp / "state/laptop.json").write_text(json.dumps(note))
+    server.run()
+    assert server.run("--check") == (1, "laptop has no copy of the assistant yet\n")
+    server.laptop.unlink()
+    next((server.tmp / "snapshots").rglob(".complete")).unlink()
+    server.run()
+    assert server.run("--check") == (1, "laptop has no nightly snapshot yet\n")
+
+
 def test_the_check_names_conversations_that_wait_and_an_old_snapshot(server):
     server.run()
     path = next(server.records.glob("*tills*"))

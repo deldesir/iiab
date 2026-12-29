@@ -384,7 +384,8 @@ class Machine:
             for old in self.spool.glob("*"):
                 old.unlink()
         self.has["phrase"] = sealed_with
-        self.has["since"] = {name: self.has["since"].get(name, now().isoformat()) for name in self.lacks(sources)[1]}
+        never = [key for key in ["assistant"] + ["full"] * bool(self.full_days) if not self.has[key]]
+        self.has["since"] = {name: self.has["since"].get(name, now().isoformat()) for name in never + self.lacks(sources)[1]}
 
     def run(self, conf, sources):
         self.begin(sources)
@@ -487,16 +488,19 @@ class Machine:
         self.keep_note()
 
     def too_old(self, sources):
-        """What the health check has to say of it."""
+        """What the health check has to say of it. A machine that is new here has the same days to get its first copy."""
+        def is_new(key):
+            return key in self.has["since"] and (now() - datetime.datetime.fromisoformat(self.has["since"][key])).days < OLD
         if not self.has["assistant"]:
-            yield f"{self.name} has no copy of the assistant yet"
+            if not is_new("assistant"):
+                yield f"{self.name} has no copy of the assistant yet"
             return
         if age(self.has["assistant"]) > OLD:
             yield f"{self.name}: its newest copy of the assistant is {age(self.has['assistant']):.0f} days old"
         waits = [datetime.datetime.fromisoformat(self.has["since"][name]) for name in self.lacks(sources)[1] if name in self.has["since"]]
         if waits and (now() - min(waits)).days >= OLD:
             yield f"{self.name}: {len(waits)} saved conversation{'s' * (len(waits) > 1)} not sent, the oldest since {min(waits):%Y-%m-%d}"
-        if self.full_days and not self.has["full"]:
+        if self.full_days and not self.has["full"] and not is_new("full"):
             yield f"{self.name} has no nightly snapshot yet"
         elif self.has["full"] and age(self.has["full"]) > OLD + (self.full_days or 0) + 1:      # its date is a day, not an hour
             yield f"{self.name}: its newest nightly snapshot is of {moment(self.has['full']):%Y-%m-%d}"
