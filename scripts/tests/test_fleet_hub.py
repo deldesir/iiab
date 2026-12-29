@@ -434,6 +434,36 @@ def test_what_the_role_starts(enabled, inventory, is_quiet, console, timers):
     assert order.index("semaphore.service") < order.index("command")          # the command's script fills the console's forms
 
 
+def stops(task, **known):
+    """Whether a role's fail task would stop the run: every line of its `when` holds."""
+    jinja = NativeEnvironment()
+    return all(jinja.from_string("{{ " + str(line) + " }}").render(known) for line in task["when"])
+
+
+@pytest.mark.parametrize("inventory, enabled, named, stopped", [
+    (True, False, False, True), (True, True, True, False), (True, False, True, False), (False, False, False, False), (True, True, False, False)],
+    ids=["a hub whose settings don't say", "a hub that is on", "a hub switched off by name", "a machine without a fleet", "on for this run alone"])
+def test_a_hub_whose_settings_do_not_name_the_switch_is_left_as_it_is(inventory, enabled, named, stopped):
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+    [stop] = [t for t in tasks if "ansible.builtin.fail" in t]
+    assert stops(stop, fleet_hub_carries={"stat": {"exists": inventory}}, fleet_hub_enabled=enabled, fleet_hub_named={"rc": 0 if named else 1}) is stopped
+    assert tasks.index(stop) < next(n for n, t in enumerate(tasks) if "block" in t)          # before anything is installed or stopped
+    look = next(t for t in tasks if t.get("register") == "fleet_hub_named")
+    for text, rc in (("fleet_hub_enabled: True\n", 0), ("fleet_hub_enabled: False  # off\n", 0), ("# fleet_hub_enabled: True\nfleet_hub_install: True\n", 1), ("", 1)):
+        r = subprocess.run(["bash", "-c", look["ansible.builtin.command"].replace("{{ iiab_local_vars_file }}", "/dev/stdin")], input=text, text=True)
+        assert r.returncode == rc, text
+
+
+@pytest.mark.parametrize("there, rc, stopped", [(True, 1, True), (True, 0, False), (False, 1, False)], ids=["it is down", "it answers", "no site yet"])
+def test_a_fleet_site_that_does_not_answer_is_not_made_again(there, rc, stopped):
+    tasks = yaml.safe_load((ROLE / "tasks" / "install.yml").read_text())
+    [stop] = [t for t in tasks if "ansible.builtin.fail" in t and "fleet_hub_site_apps.rc != 0" in t["when"]]
+    assert stops(stop, fleet_hub_site={"stat": {"exists": there}}, fleet_hub_site_apps={"rc": rc}) is stopped
+    asked = next(n for n, t in enumerate(tasks) if t.get("register") == "fleet_hub_site_apps")
+    made = next(n for n, t in enumerate(tasks) if "fleet-site-create.sh" in str(t.get("ansible.builtin.command")))
+    assert asked < tasks.index(stop) < made
+
+
 # ---- the scripts that look for the quiet file, each run in a tree of its own
 
 class Tree:

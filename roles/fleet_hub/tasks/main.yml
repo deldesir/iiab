@@ -12,6 +12,30 @@
     fail_msg: "PLEASE GIVE VARIABLE 'fleet_hub_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
     quiet: true
 
+# vars/default_vars.yml has it False, and False stops the hub's nights: a machine that carries a fleet says which it wants.
+- name: "Look for a fleet's inventory, {{ fleet_hub_inventory }}"
+  ansible.builtin.stat:
+    path: "{{ fleet_hub_inventory }}"
+  register: fleet_hub_carries
+
+- name: "Is 'fleet_hub_enabled' in {{ iiab_local_vars_file }}?"
+  ansible.builtin.command: "grep -qE '^fleet_hub_enabled:' {{ iiab_local_vars_file }}"
+  register: fleet_hub_named
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Stop when this machine has a fleet's inventory and its settings don't say whether the hub is on
+  ansible.builtin.fail:
+    msg: >-
+      {{ fleet_hub_inventory }} is here and {{ iiab_local_vars_file }} has no 'fleet_hub_enabled'. The nightly check, the
+      backup mirror, the export and the task console would stop. Nothing was changed. Add 'fleet_hub_enabled: True' beside
+      'fleet_hub_install: True' to keep them, or 'fleet_hub_enabled: False' to stop them, then run the role again.
+  when:
+    - fleet_hub_carries.stat.exists
+    - not fleet_hub_enabled
+    - fleet_hub_named.rc != 0
+
 - name: Install, then enable or disable the fleet's hub
   block:
     - name: Install the fleet's hub if 'fleet_hub_installed' not defined, e.g. in {{ iiab_state_file }}    # /etc/iiab/iiab_state.yml

@@ -13,7 +13,8 @@ address: it fetches that one's newest records every hour and stays quiet (`scrip
 stands by").
 
 ERPNext comes first (`erpnext_install: True`, then `./runrole erpnext`): the fleet site is a second site on
-its bench, and the role stops and says so when there is no bench.
+its bench, and the role stops and says so when there is no bench. It stops too on a machine with an inventory
+whose `local_vars.yml` has no `fleet_hub_enabled`, and when the fleet site is there and doesn't answer.
 
 ## What it installs
 
