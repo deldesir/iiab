@@ -1,6 +1,7 @@
 ---
-# After it installs an app, bench asks supervisor to restart its services, with sudo. They are systemd
-# units here, which root restarts, so bench is given a command of its own that says so.
+# After it installs an app, bench asks supervisor, where there is one, to restart its services, with
+# sudo. They are systemd units here, which root restarts, so bench is given a command of its own that
+# says so. Without supervisor it asks for nothing and says nothing.
 
 - name: Tell bench who restarts its services
   become: true

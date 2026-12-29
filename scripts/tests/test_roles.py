@@ -136,3 +136,50 @@ def test_a_unit_file_keeps_what_belongs_under_unit_there():
     files = [p for p in ROLES.rglob("*") if re.search(r"\.(service|timer|path|socket|target)(\.j2)?$", p.name) and "0-DEPRECATED-ROLES" not in p.parts]
     assert len(files) > 50
     assert {str(p.relative_to(ROLES)): bad for p in files if (bad := misplaced(p.read_text(encoding="utf-8")))} == {}
+
+
+def test_a_database_exists_before_the_flow_engine_turns_an_extension_on_in_it():
+    tasks = ROLES / "rapidpro" / "tasks"
+    install, database = (yaml.safe_load((tasks / n).read_text()) for n in ("install.yml", "database.yml"))
+    includes = [t.get("ansible.builtin.include_tasks") for t in install]
+    assert "bun.yml" in includes and "pgvector.yml" not in includes          # the install runs before the database is made
+    steps = [next(k for k in t if k.startswith(("community.", "ansible."))) for t in database]
+    assert steps.index("community.postgresql.postgresql_db") < steps.index("ansible.builtin.include_tasks")
+
+
+def test_a_first_install_of_the_flow_engine_brings_the_source_its_docs_step_reads():
+    tasks = ROLES / "rapidpro" / "tasks"
+    install, static = (yaml.safe_load((tasks / n).read_text()) for n in ("install.yml", "static.yml"))
+    reads = [t for t in static if "rapidpro_mailroom_src_dir" in str(t)]
+    clones = [t["ansible.builtin.git"] for t in install if "rapidpro_mailroom_src_dir" in str(t.get("ansible.builtin.git"))]
+    assert reads and len(clones) == 1
+    assert clones[0]["update"] is False                                      # a tree that is there stays on its version
+
+
+def test_the_first_admin_of_the_flow_engine_is_made_without_a_username():
+    tasks = yaml.safe_load((ROLES / "rapidpro" / "tasks" / "admin.yml").read_text())
+    create = next(t for t in tasks if t["name"] == "Create the admin user")
+    command = create["ansible.builtin.shell"]
+    assert "createsuperuser" not in command                                  # it asks for a username, and RapidPro's users have none
+    assert "create_user(" in command and "is_superuser=True" in command
+    assert "rapidpro_admin_password" not in command and create["no_log"] is True   # the password goes by the environment only
+
+
+def test_every_database_task_names_its_database_and_login_in_full():
+    dropped = {"db", "login", "host", "unix_socket", "port"}                 # short names community.postgresql 5.0.0 refuses
+
+    def tasks(items):
+        for t in items or []:
+            yield t
+            for part in ("block", "rescue", "always"):
+                yield from tasks(t.get(part))
+
+    seen, short = 0, []
+    for path in sorted(ROLES.glob("*/tasks/*.yml")):
+        found = yaml.safe_load(path.read_text())
+        for t in tasks(found if isinstance(found, list) else []):
+            for module, options in t.items():
+                if module.split(".")[-1].startswith("postgresql_") and isinstance(options, dict):
+                    seen += 1
+                    short += [f"{path.parent.parent.name}/{path.name}: {t.get('name')}"] if dropped & set(options) else []
+    assert seen and not short, short

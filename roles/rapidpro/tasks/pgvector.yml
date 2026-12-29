@@ -2,7 +2,7 @@
 # pgvector for RapidPro's knowledge app (requires extension >= 0.8). Ubuntu
 # 24.04 packages only 0.6, and the PGDG repo could hijack the distro postgres
 # packaging, so build the extension from source instead. Included by the
-# rapidpro role's install.yml AND by ai-update's rapidpro-post-update.yml so
+# rapidpro role's database.yml AND by ai-update's rapidpro-post-update.yml so
 # devices gain it on their next update, not only on fresh installs.
 
 - name: Check available pgvector extension version
