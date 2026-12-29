@@ -418,6 +418,38 @@ names of the owner's keys present on each box (`owner_keys`). `fleet keys apply`
 that are missing and removes none. It keeps the file as it found it beside it
 (`authorized_keys.before-DATE`), and reads it again to see that every key that was there still is.
 
+The check also reads the keys of every other account that may become root (the probe's
+`other_root_keys`), and holds them against the same list. A key that may be on that machine may be
+there too, and any other is CRIT. An account counts when
+
+- its number is 0, or it is in the group `sudo`, `admin`, `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`;
+- sudo lets it run anything as root or as one of these groups, one command included. `frappe` is such an account on every shop,
+  since it may run nginx and supervisorctl;
+- sudo lets it become another account that may.
+
+`fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`
+adds none there and no command takes one off: that is done by hand, in the file of that account.
+When sudo gives no answer that can be read, the account counts too, and the message says so.
+
+These keys aren't seen:
+
+- one that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a certificate);
+- one in a place that `sshd_config` names through a file of another folder than `sshd_config.d`;
+- one in a place whose name has a blank in it.
+
+A key that belongs on one such account and not on root is listed for that account, with `--box ID` for one
+machine only. Then it may be there, nobody misses it, and no command puts it on a box:
+
+```
+fleet keys trust multipass multipass.pub --box practice --account ubuntu
+```
+
+Every practice box needs that one before its next check. multipass signs in to a VM as `ubuntu`, with a key
+of its own, and a rehearsal refuses a box that reads CRIT. The line to list stands in the VM, and the computer
+that runs it reads it with `multipass exec NAME -- cat /home/ubuntu/.ssh/authorized_keys > multipass.pub`.
+The file must hold that one line. The same key also stands in root's file of a new VM, behind
+`command="echo 'Please login as the user …`: that line is taken off by hand.
+
 ### The hub's own key
 
 The entry marked `hub: true` is this hub's own key. While no entry carries the mark, every `id_*.pub`
