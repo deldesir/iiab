@@ -161,15 +161,17 @@
         fi
       register: erpnext_build_swap_removed
       changed_when: "'SWAP REMOVED' in erpnext_build_swap_removed.stdout"
-- name: Start Frappe services with fresh workers (all apps loaded cleanly) # noqa: command-instead-of-module (worker instances by glob)
-  ansible.builtin.shell: |
-    systemctl restart frappe-bench.target \
-                      frappe-bench-frappe-web.service \
-                      frappe-bench-node-socketio.service \
-                      frappe-bench-frappe-schedule.service
-    systemctl restart 'frappe-bench-frappe-default-worker@*.service' \
-                      'frappe-bench-frappe-short-worker@*.service' \
-                      'frappe-bench-frappe-long-worker@*.service' 2>/dev/null || true
+# By their targets: each one restarts what belongs to it and starts what was stopped above. A pattern such as
+# worker@*.service names only the units in memory, and a worker that was stopped is not.
+- name: Start Frappe services with fresh workers (all apps loaded cleanly)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - frappe-bench-web.target
+    - frappe-bench-workers.target
+    - frappe-bench-frappe-schedule.service   # a bench's own workers target may leave it out
+    - frappe-bench.target
   when: erpnext_enabled | bool and _needs_build | bool
   changed_when: true   # runs only after a build
 
