@@ -2,6 +2,7 @@
 a change made on the box. The runs below play the role on localhost against a scratch repository."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -20,8 +21,9 @@ def test_the_defaults_name_no_repository_and_no_file():
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
     assert defaults["git_files_repo"] == "" and defaults["git_files_list"] == []
     assert defaults["git_files_overwrite"] is False
-    assert defaults["git_files_timers"] == []
-    assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite", "git_files_timers"}
+    assert defaults["git_files_timers"] == [] and defaults["git_files_packages"] == [] and defaults["git_files_secrets"] == []
+    assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite", "git_files_packages",
+                             "git_files_secrets", "git_files_timers"}
 
 
 def test_no_port_or_web_page():
@@ -64,7 +66,8 @@ def box(tmp_path):
     return {"tmp": tmp_path, "repo": repo, "place": place}
 
 
-def play(box, check=False, **extra):
+def play(box, *options, check=False, only=None, **extra):
+    """Plays the role, or one file of its tasks."""
     values = {
         "git_files_install": True, "git_files_enabled": True, "git_files_overwrite": False,
         "git_files_repo": f"file://{box['repo']}", "git_files_version": "main",
@@ -77,13 +80,14 @@ def play(box, check=False, **extra):
     values.update(extra)
     (box["tmp"] / "vars.json").write_text(json.dumps(values))
     (box["tmp"] / "iiab_state.yml").touch()
-    (box["tmp"] / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n  roles: [git_files]\n")
+    (box["tmp"] / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n" + (
+        f"  tasks: [include_role: {{name: git_files, tasks_from: {only}}}]\n" if only else "  roles: [git_files]\n"))
     (box["tmp"] / "ansible.cfg").write_text("[defaults]\n")    # not the repository's own, which names the box's Python
     env = dict(os.environ, ANSIBLE_CONFIG=str(box["tmp"] / "ansible.cfg"), ANSIBLE_ROLES_PATH=str(ROLES),
                ANSIBLE_PYTHON_INTERPRETER="auto_silent", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
                ANSIBLE_INVENTORY_UNPARSED_WARNING="false", ANSIBLE_RETRY_FILES_ENABLED="false")
     run = subprocess.run([PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
-                          *(["--check"] if check else []), str(box["tmp"] / "play.yml")],
+                          *(["--check"] if check else []), *options, str(box["tmp"] / "play.yml")],
                          capture_output=True, text=True, env=env, timeout=300,
                          cwd=box["tmp"])
     recap = next((line for line in run.stdout.splitlines() if line.startswith("localhost")), "")
@@ -352,3 +356,88 @@ def test_a_file_on_the_box_keeps_its_owner(box):
 def test_a_timer_without_a_plain_name_a_full_command_and_a_time_is_refused(box, timer):
     rc, out, _ = play(box, git_files_timers=[timer])
     assert rc != 0 and "PLEASE GIVE EACH ITEM OF 'git_files_timers'" in out
+
+
+SECRET = "open-sesame-0123"
+
+
+def secrets(box, content, name="settings.json"):
+    (box["tmp"] / "clone").mkdir(mode=0o700, exist_ok=True)         # its owner is the owner of what is written
+    return [{"dest": str(box["place"] / "private" / name), "content": content}]
+
+
+@needs_ansible
+def test_the_role_writes_the_secrets_beside_the_files_it_copies(box):
+    rc, out, _ = play(box, git_files_secrets=[{"dest": str(box["place"] / "private" / "settings.json"), "content": {"password": SECRET}}])
+    assert rc == 0 and SECRET not in out
+    assert json.loads(read(box, "private/settings.json")) == {"password": SECRET} and read(box, "notes.txt") == "notes v1\n"
+
+
+@needs_ansible
+def test_a_file_of_secrets_is_written_for_its_owner_alone_and_never_shown(box):
+    wanted = {"user": "someone", "password": SECRET, "more": ["é", 1, True]}
+    rc, out, _ = play(box, "-vvv", "--diff", only="secrets.yml", git_files_secrets=secrets(box, wanted) + secrets(box, f"password={SECRET}\n", "plain.txt"))
+    assert rc == 0, out.replace(SECRET, "...")
+    place = box["place"] / "private"
+    assert json.loads((place / "settings.json").read_text()) == wanted
+    assert (place / "plain.txt").read_text() == f"password={SECRET}\n"
+    assert {stat.S_IMODE(os.stat(p).st_mode) for p in place.iterdir()} == {0o600}
+    assert stat.S_IMODE(os.stat(place).st_mode) == 0o700
+    assert SECRET not in out
+    kept = [p for p in box["tmp"].rglob("*") if p.is_file() and p.name != "vars.json" and place not in p.parents and SECRET.encode() in p.read_bytes()]
+    assert kept == []                                                   # no record, clone or temporary file holds it
+
+
+@needs_ansible
+def test_a_changed_secret_replaces_the_file_whatever_was_there(box):
+    place = box["place"] / "private" / "settings.json"
+    place.parent.mkdir()
+    place.write_text("changed on the box")
+    place.chmod(0o644)
+    if os.geteuid() == 0:
+        os.chown(place, 65534, 65534)
+    for word in (SECRET, SECRET + "4"):
+        rc, out, _ = play(box, "--diff", only="secrets.yml", git_files_secrets=secrets(box, {"password": word}))
+        assert rc == 0 and SECRET not in out
+        assert json.loads(place.read_text()) == {"password": word}
+        assert (stat.S_IMODE(os.stat(place).st_mode), os.stat(place).st_uid) == (0o600, os.geteuid())
+    rc, out, recap = play(box, only="secrets.yml", git_files_secrets=secrets(box, {"password": word}))
+    assert rc == 0 and "changed=0" in recap
+
+
+@needs_ansible
+@pytest.mark.parametrize("entry", [
+    {"dest": "/x/y"}, {"content": {"password": SECRET}}, {"dest": "relative", "content": {"password": SECRET}},
+    {"dest": "/x/", "content": {"password": SECRET}}, {"dest": "/x/y", "content": ""}, SECRET, "a link", "a listed place"], ids=str)
+def test_a_wrong_entry_stops_the_run_without_showing_its_content(box, entry):
+    if entry == "a link":
+        (box["place"] / "private").mkdir()
+        (box["place"] / "private" / "settings.json").symlink_to(box["place"] / "elsewhere")
+        entry = secrets(box, {"password": SECRET})[0]
+    elif entry == "a listed place":
+        entry = {"dest": str(box["place"] / "notes.txt"), "content": {"password": SECRET}}
+    rc, out, _ = play(box, "-vvv", only="secrets.yml", git_files_secrets=[entry])
+    assert rc != 0 and SECRET not in out
+    assert "PLEASE GIVE EACH ITEM OF 'git_files_secrets'" in out or "NOT A PLAIN FILE ON THE BOX" in out
+    assert not (box["place"] / "elsewhere").exists()
+
+
+@needs_ansible
+def test_a_secret_that_looks_like_a_template_is_written_as_it_stands(box):
+    """With the tag the README gives. Without it Ansible takes the text for a template and quotes the line in its error."""
+    odd = SECRET + "{{ nowhere {% if %} #}"
+    path = box["tmp"] / "local_vars.yml"
+    text = yaml.safe_dump({"git_files_secrets": secrets(box, {"user": "someone", "password": "odd"})})
+    path.write_text(text.replace("password: odd", f"password: !unsafe '{odd}'"))
+    rc, out, _ = play(box, "-vvv", "-e", f"@{path}", only="secrets.yml")
+    assert rc == 0 and SECRET not in out
+    assert json.loads(read(box, "private/settings.json"))["password"] == odd
+
+
+def test_the_diagnostics_mask_the_secrets_as_the_readme_writes_them():
+    text = (ROLES.parent / "scripts" / "iiab-diagnostics").read_text()
+    mask = re.search(r"^ +sed '([^']+)' \"\$1\"", text, re.M).group(1)
+    sample = re.search(r"^    git_files_secrets:\n(?:      .*\n)+", (ROLE / "README.md").read_text(), re.M).group().replace('"..."', f'"{SECRET}"')
+    assert SECRET in sample
+    out = subprocess.run(["sed", mask], input=sample, capture_output=True, text=True, check=True).stdout
+    assert "password: [REDACTED]" in out and SECRET not in out

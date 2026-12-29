@@ -19,6 +19,16 @@
       ansible.builtin.include_tasks: install.yml
       when: git_files_enabled
 
+    - name: Install the packages the files need, those of git_files_packages
+      ansible.builtin.apt:
+        name: "{{ git_files_packages }}"
+        state: present
+      when: git_files_enabled and git_files_packages | length > 0
+
+    - name: Write the files that hold secrets, those of git_files_secrets
+      ansible.builtin.include_tasks: secrets.yml
+      when: git_files_enabled and git_files_secrets | length > 0
+
     - name: Set the timers of git_files_timers, or stop them all when disabled
       ansible.builtin.include_tasks: timers.yml
       vars:
