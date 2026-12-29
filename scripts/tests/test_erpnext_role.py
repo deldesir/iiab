@@ -276,3 +276,12 @@ def test_whatsapps_nightly_job_runs_only_with_an_active_account(monkeypatch, acc
 
 def test_the_whatsapp_tag_runs_that_step_alone(tmp_path):
     assert _files_a_run_includes(tmp_path, tags="whatsapp-jobs") == ["whatsapp-jobs.yml"]
+
+
+def test_a_build_starts_every_service_it_stopped():
+    # systemctl(1): a pattern names the units in memory only, and the one of a stopped worker is gone from it
+    tasks = yaml.safe_load((ROLE / "tasks" / "build.yml").read_text())
+    after = tasks[next(i for i, t in enumerate(tasks) if "block" in t) + 1:]
+    assert not [t["name"] for t in after if "*" in str(t.get("ansible.builtin.shell"))]
+    started = [t for t in after if t.get("ansible.builtin.systemd", {}).get("state") == "restarted"]
+    assert len(started) == 1 and {"frappe-bench-web.target", "frappe-bench-workers.target", "frappe-bench-frappe-schedule.service"} <= set(started[0]["loop"])
