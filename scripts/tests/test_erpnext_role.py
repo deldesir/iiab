@@ -289,3 +289,12 @@ def test_mariadb_is_found_where_each_ubuntu_keeps_it(own_folder, settings):
     assert jinja2.Template(written["dest"]).render(mariadb_own_folder={"stat": {"exists": own_folder}}) == settings
     asked = [value["login_unix_socket"] for t in tasks["site.yml"] for key, value in t.items() if key.startswith("ansible.mysql.")]
     assert asked == ["{{ mariadb_socket }}"] * 3
+
+
+def test_a_build_starts_every_service_it_stopped():
+    # systemctl(1): a pattern names the units in memory only, and the one of a stopped worker is gone from it
+    tasks = yaml.safe_load((ROLE / "tasks" / "build.yml").read_text())
+    after = tasks[next(i for i, t in enumerate(tasks) if "block" in t) + 1:]
+    assert not [t["name"] for t in after if "*" in str(t.get("ansible.builtin.shell"))]
+    started = [t for t in after if t.get("ansible.builtin.systemd", {}).get("state") == "restarted"]
+    assert len(started) == 1 and {"frappe-bench-web.target", "frappe-bench-workers.target", "frappe-bench-frappe-schedule.service"} <= set(started[0]["loop"])
