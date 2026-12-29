@@ -9,6 +9,7 @@ STAMP=$(date +%F)
 KEEP_DAYS=7
 
 mkdir -p "$DEST/$STAMP"
+rm -f "$DEST/$STAMP/.complete"
 
 backup_sqlite() {
   local src="$1" name="$2"
@@ -197,6 +198,7 @@ for f in /opt/iiab/ai-gateway/.env.local \
          /etc/iiab/address-scan.names \
          /etc/iiab/forks.local.tsv \
          /etc/iiab/second-brain-backup.dirs \
+         /etc/iiab/second-brain-copies.toml \
          /etc/iiab/fleet-backup.passphrase; do
     [ -f "$f" ] && cp -a "$f" "$DEST/$STAMP/$(echo "${f#/}" | tr / _)"
 done
@@ -263,6 +265,7 @@ if [ -f /etc/iiab/second-brain-backup.dirs ]; then
 fi
 
 chmod 700 "$DEST"
+touch "$DEST/$STAMP/.complete"      # second-brain-copies sends no snapshot without it
 find "$DEST" -mindepth 1 -maxdepth 1 -type d -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # ── Off-box copy of this snapshot (encrypted with the fleet passphrase) ───────────────────

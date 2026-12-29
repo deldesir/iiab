@@ -7,7 +7,9 @@
 #       ai-gateway/second-brain unit is in `failed`;
 #   (b) the nightly backup is fresh AND every artifact in it is genuinely
 #       restorable — sqlite integrity_check, tar readability, pg_restore --list
-#       on the custom-format dumps, json/jsonl parse, secrets present.
+#       on the custom-format dumps, json/jsonl parse, secrets present;
+#   (c) each machine that keeps sealed copies (second-brain-copies) has a newest one of
+#       three days or less.
 #
 # Exits non-zero on ANY problem; the unit carries
 # `OnFailure=notify-failure@%n.service`, which emails the operator the failing
@@ -15,7 +17,7 @@
 # root: the backup dir is 0700 root and holds secrets. On success it writes a
 # timestamped line to $BK/.health-status (a liveness marker you can eyeball).
 set -u
-BK=/library/backups/second-brain
+BK=${BK:-/library/backups/second-brain}
 STATUS="$BK/.health-status"
 problems=()
 
@@ -62,6 +64,12 @@ else
     else
         add "cannot read backup dir $latest"
     fi
+fi
+
+# ── (c) the copies on other machines ────────────────────────────────────────
+COPIES=${COPIES:-/usr/local/sbin/second-brain-copies}
+if [ -x "$COPIES" ] && ! copies=$("$COPIES" --check 2>&1); then
+    while IFS= read -r line; do add "$line"; done <<< "$copies"
 fi
 
 ts=$(date -Is)

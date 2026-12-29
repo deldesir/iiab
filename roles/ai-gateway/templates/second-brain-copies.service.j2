@@ -1,0 +1,13 @@
+[Unit]
+Description=Sealed copies of the assistant's memory and conversations on other machines
+OnFailure=notify-failure@%n.service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/second-brain-copies
+# gh finds its login there, for the list of open issues
+Environment=HOME=/root
+Nice=15
+IOSchedulingClass=idle
