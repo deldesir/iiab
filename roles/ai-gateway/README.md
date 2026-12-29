@@ -63,6 +63,12 @@ the server still answers. `sudo ./go-on --practice` starts one while the server 
 Once the server is back, `sudo ./go-on --back` seals what was written there in one file, `back-STAMP.tar.gpg`. A session on
 the server fetches it, compares and merges, and nothing is overwritten by itself.
 
+## The weekly list of people to visit
+
+On Saturday morning the gateway writes who has had no visit lately to `data/visits/list.txt`, and its email says only that
+the list is ready. `visits` shows it, to root and to the gateway's user. The nightly backup and the copies on other
+machines leave it out, since the next Saturday writes it again.
+
 ## Logs
 
 ```bash
