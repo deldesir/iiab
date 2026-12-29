@@ -22,6 +22,8 @@
     )
 
 - name: Drop ERPNext Site Directory (ONLY when erpnext_force_drop_db is set or site config is missing)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.file:
     path: /home/{{ erpnext_user_name }}/frappe-bench/sites/{{ erpnext_site_name }}
     state: absent

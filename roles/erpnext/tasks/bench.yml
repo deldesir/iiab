@@ -18,6 +18,8 @@
   when: erpnext_enabled | bool
 
 - name: Remove incomplete frappe-bench directory from a previous failed init
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.file:
     path: /home/{{ erpnext_user_name }}/frappe-bench
     state: absent
@@ -45,6 +47,8 @@
 # yarn network timeout) leaves a partial apps/<name> dir that skips forever.
 # An app is only truly installed once bench records it in sites/apps.txt.
 - name: Remove partially-installed bench apps (on disk but absent from apps.txt)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.shell: |
     [ -f /home/{{ erpnext_user_name }}/frappe-bench/sites/apps.txt ] || exit 0
     for d in /home/{{ erpnext_user_name }}/frappe-bench/apps/*/; do
@@ -170,6 +174,8 @@
   changed_when: true   # reinstalls the Python and Node requirements on every run
 
 - name: Wipe compiled JS/CSS bundles (forces clean bench build, avoids stale hashes)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.shell: |
     rm -rf /home/{{ erpnext_user_name }}/frappe-bench/sites/assets/*/dist
     rm -f  /home/{{ erpnext_user_name }}/frappe-bench/sites/assets/assets.json

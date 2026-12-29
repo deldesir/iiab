@@ -300,7 +300,7 @@ def test_a_machine_that_turns_the_job_away_is_a_fault_and_one_that_is_off_is_not
     for key in (True, False):
         for says, off in (("ssh: connect to host hub.example.test port 22: Connection timed out", True), ("ssh: Could not resolve hostname hub.example.test: Name or service not known", True),
                           ("Connection to 10.0.0.1 port 22 timed out", True), ("Read from remote host hub.example.test: No route to host", True),
-                          ("Connection to hub.example.test closed by remote host.", True), ("Connection closed by 10.0.0.1 port 22", False), ("Connection reset by 10.0.0.1 port 22", False), ("root@hub.example.test: Permission denied (publickey).", False),
+                          ("Connection to hub.example.test closed by remote host.", True), ("Connection closed by 10.0.0.1 port 22", False), ("Connection reset by 10.0.0.1 port 22", True), ("root@hub.example.test: Permission denied (publickey).", False),
                           ("Host key verification failed.", False), ('Load key "/k": invalid format\nroot@hub.example.test: Permission denied (publickey).', False)):
             (lab.tmp / "hub.example.test.says").write_text(says + "\n")
             rc, out = lab.job("hub=hub.example.test", key=key)
