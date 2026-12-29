@@ -318,6 +318,19 @@ def test_the_role_writes_its_scripts_into_the_folder_as_the_account():
                 assert task.get("become_user") == "{{ erpnext_user_name }}", f"{name}: {task['name']}"
 
 
+def test_the_role_removes_files_from_the_folder_as_the_account():
+    for name, task in _all_tasks():
+        text = str(task.get("ansible.builtin.command") or task.get("ansible.builtin.shell") or "")
+        removed = task.get("ansible.builtin.file", {})
+        if (str(removed.get("path")).startswith("/home/") and removed.get("state") == "absent") or (re.search(r"\brm -", text) and "/home/" in text):
+            assert task.get("become_user") == "{{ erpnext_user_name }}", f"{name}: {task['name']}"
+
+
+def test_a_package_that_root_installs_comes_from_roots_own_folder():
+    debs = [task["ansible.builtin.apt"]["deb"] for _, task in _all_tasks() if "deb" in task.get("ansible.builtin.apt", {})]
+    assert debs and all(deb.startswith("/root/") for deb in debs)
+
+
 # ---- when it runs
 
 def test_every_run_brings_the_units_and_the_tag_runs_that_step_alone(tmp_path):

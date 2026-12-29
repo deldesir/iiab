@@ -83,13 +83,13 @@
     - name: Download the wkhtmltox release for this architecture, version {{ wkhtmltox_version }}
       ansible.builtin.get_url:
         url: "https://github.com/wkhtmltopdf/packaging/releases/download/{{ wkhtmltox_version }}/wkhtmltox_{{ wkhtmltox_version }}.jammy_{{ wkhtmltox_arch.stdout }}.deb"
-        dest: /tmp/wkhtmltox.deb
+        dest: /root/wkhtmltox.deb
         mode: "0644"
         timeout: 120
 
     - name: Install the wkhtmltox package (apt resolves its dependencies)
       ansible.builtin.apt:
-        deb: /tmp/wkhtmltox.deb
+        deb: /root/wkhtmltox.deb
   rescue:
     - name: "Stop: wkhtmltopdf could not be installed on this OS"
       ansible.builtin.debug:
