@@ -105,6 +105,8 @@ url=${*: -1}; port=${url#http://127.0.0.1:}; page=/${port#*/}; port=${port%%/*}
 [ "$port" != 8000 ] || [ ! -e "$OPEN.trying" ] || { . "$LAB/end-caller"; end_caller wait; }
 [ "$port" = 8000 ] && { [ -e "$LAB/fail-web" ] || [ "$(cat "$LAB/silent-at" 2>/dev/null)" = "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" ]; } && { printf 000; exit 0; }
 [ "$port" = 8000 ] || [ ! -s "$BENCH/logs/bench-upgrade-try.pid" ] || { . "$LAB/end-caller"; end_caller try; }
+case "$page" in /socket.io/*) [ "$port" = 9000 ] && { cat "$LAB/realtime" 2>/dev/null || printf 200; exit 0; }     # the one in use, then the one that is tried
+  on=$(cat "$LAB/realtime-try" 2>/dev/null); { [ -z "$on" ] || [ -e "$LAB/silent-on-$on" ] || [ "$(cat "$LAB/realtime-silent-at" 2>/dev/null)" = "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" ]; } && printf 000 || printf 200; exit 0;; esac
 [ "$port" = 8000 ] || [ -s "$BENCH/logs/bench-upgrade-try.pid" ] || { /usr/bin/sleep 0.2; printf 000; exit 0; }      # it takes a moment to start
 code=$(sed -n "s#^$page ##p" "$LAB/first-$port" 2>/dev/null); [ -z "$code" ] || { : > "$LAB/first-$port"; printf '%s' "$code"; exit 0; }     # the first time only
 code=$(sed -n "s#^$page ##p" "$LAB/answers-$port" 2>/dev/null); printf '%s' "${code:-200}"
@@ -140,6 +142,7 @@ STUBS["uv"] = r'''#!/bin/bash
 # The lab's uv: its version is the installed one, or the one of the folder it was unpacked in. A Python is
 # downloaded into the cache once, and installed from there; the release line's folder is a link to it.
 echo "uv $*" >> "$LAB/calls"
+echo "${UV_OFFLINE:-0} $*" >> "$LAB/uv-offline"
 case "$1 $2" in
   "--version "*) echo "uv $(sed -n 's/^Version: //p' "$(dirname "$0")/../version" "$HOME/.local/share/pipx/venvs/uv/site/uv.dist-info/METADATA" 2>/dev/null | head -n 1) (lab)";;
   "python install")
@@ -150,7 +153,22 @@ case "$1 $2" in
     printf '#!/bin/bash\nexec "$LAB/lab-python" %s "$@"\n' "$v" > "$d/bin/python3.14"; chmod +x "$d/bin/python3.14"
     ln -sfn "$d" "$dir/cpython-3.14-linux-x86_64-gnu"
     [ "${UV_OFFLINE:-0}" = 1 ] && { . "$LAB/end-caller"; end_caller put-python; };;
-  "venv "*) [ ! -e "$LAB/fail-get-packages" ]; exit $?;;
+  "venv "*) [ ! -e "$LAB/fail-get-packages" ] || exit 1
+    d=${*: -1}; mkdir -p "$d/bin"; cp "$LAB/env-python" "$d/bin/python"; chmod +x "$d/bin/python"; : > "$d/list";;
+  "pip "*)
+    do=$2; shift 2; list="" until="9999" deps=1 apps=() want=()
+    while [ $# -gt 0 ]; do case "$1" in --python) list=$(dirname "$2")/../list; shift;; --exclude-newer) until=$2; shift;; --no-deps) deps=0;; -r) while IFS= read -r l; do want+=("$l"); done; shift;; -e) apps+=("$2"); shift;; -*) ;; *) want+=("$1");; esac; shift; done
+    case $do in
+      freeze) cat "$list" 2>/dev/null; exit 0;;
+      check) grep -qxFf "$LAB/not-accepted" "$list" 2>/dev/null && { echo "The package \`frappe\` requires another release"; exit 1; }; exit 0;;
+    esac
+    [ ${#apps[@]} -lt 2 ] || [ "$deps" = 0 ] || [ ! -e "$LAB/apps-disagree" ] || { echo "No solution found" >&2; exit 1; }
+    [ ${#apps[@]} -eq 0 ] || [ "$deps" = 0 ] || [[ ! "$until" < "$(cat "$LAB/too-old" 2>/dev/null)" ]] || { echo "No solution found" >&2; exit 1; }
+    [ ${#want[@]} -eq 0 ] || [ ! -e "$LAB/fail-pins-offline$UV_OFFLINE" ] || exit 2
+    # an app brings the newest release that the index holds until that day
+    [ ${#apps[@]} -eq 0 ] || [ "$deps" = 0 ] || while read -r p day; do [[ "$day" > "$until" ]] || want+=("$p"); done < <(cat "$LAB/index" 2>/dev/null)
+    for p in "${want[@]}"; do n=${p%%[ =]*}; sed -i "/^$n\(==\| @ \)/d" "$list"; echo "$p" >> "$list"; done
+    [ ! -s "$list" ] || sort -o "$list" "$list";;
 esac
 exit 0
 '''
@@ -192,6 +210,31 @@ echo "systemd-run $1 $2 $3" >> "$LAB/calls"
 while [[ "$1" == --* ]]; do shift; done
 setsid "$@" </dev/null >/dev/null 2>&1 &
 '''
+# Node.js is $LAB/node (no file: no package of it). NodeSource offers what $LAB/node-newest names, and still the one in use unless $LAB/node-gone.
+STUBS["dpkg-query"] = '#!/bin/bash\ncat "$LAB/node" 2>/dev/null\n'
+STUBS["apt-cache"] = '#!/bin/bash\necho "  Candidate: $(cat "$LAB/node-newest" 2>/dev/null)"\n'
+STUBS["apt-get"] = r'''#!/bin/bash
+echo "apt-get $* NEEDRESTART_SUSPEND=${NEEDRESTART_SUSPEND-}" >> "$LAB/calls"
+case " $* " in
+  *" download "*) for a in "$@"; do case "$a" in nodejs=*) v=${a#nodejs=}; [ "$v" = "$(cat "$LAB/node")" ] && [ -e "$LAB/node-gone" ] && exit $(cat "$LAB/node-gone"); echo "$v" > "nodejs_${v}_$(/usr/bin/dpkg --print-architecture).deb";; esac; done;;
+  *" install "*.deb*) [ ! -e "$LAB/fail-apt" ] || exit 100; v=$(cat "${*: -1}"); [ -e "$LAB/fail-node-$v" ] || printf %s "$v" > "$LAB/node";;
+esac
+exit 0
+'''
+STUBS["dpkg"] = r'''#!/bin/bash
+case "$1" in -i|--configure) echo "dpkg $*" >> "$LAB/calls"; [ "$1" != -i ] || [ -e "$LAB/fail-node-$(cat "$2")" ] || cat "$2" | tr -d '\n' > "$LAB/node"; exit 0;; esac
+exec /usr/bin/dpkg "$@"
+'''
+STUBS["dpkg-deb"] = r'''#!/bin/bash
+# the package's files as a tar: a node that is this release
+d=$(mktemp -d); mkdir -p "$d/usr/bin"; sed "s/^on=.*/on=$(cat "$2")/" "$(command -v node)" > "$d/usr/bin/node"; chmod +x "$d/usr/bin/node"; /usr/bin/tar -cf - -C "$d" ./usr/bin/node; rm -rf "$d"
+'''
+STUBS["node"] = r'''#!/bin/bash
+# the realtime service: it stays up on the port it was given
+on=
+[ -n "$on" ] || on=$(cat "$LAB/node" 2>/dev/null || echo any)
+echo "node $on $* port $FRAPPE_SOCKETIO_PORT" >> "$LAB/calls"; printf %s "$on" > "$LAB/realtime-try"; exec /usr/bin/sleep 100
+'''
 STUBS["pipx"] = '#!/bin/bash\necho "pipx $*" >> "$LAB/calls"; exit 1\n'     # it changes more than it is asked to: the scripts leave it alone
 # With a file $LAB/free-mb, each question on the room there is takes its next line.
 STUBS["df"] = r'''#!/bin/bash
@@ -202,6 +245,12 @@ STUBS["yarn"] = '#!/bin/bash\necho "yarn $* in $(cat version)" >> "$LAB/calls"\n
 NOOPS = ("sleep", "sync", "chown", "pkill", "mkswap", "swapon", "swapoff")
 # the file that stands for a database: the shop's is $LAB/db, another site's has its name
 DB_OF = '#!/bin/bash\ncase "$1" in ""|lab_database_that_does_not_exist) echo "$LAB/db";; *) touch "$LAB/db.$1"; echo "$LAB/db.$1";; esac\n'
+# an environment's Python where it is only asked what it loads: "tried", and what the lab says its packages cannot load
+ENV_PYTHON = '''#!/bin/bash
+[[ "$*" == *tried* ]] || exit 0
+while read -r p; do grep -qxF "$p" "$(dirname "$0")/../list" 2>/dev/null && echo "cannot load frappe ImportError"; done < <(cat "$LAB/breaks" 2>/dev/null)
+echo tried
+'''
 GUNICORN = '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --pid ] && echo $$ > "$2"; shift; done\nexec -a gunicorn /usr/bin/sleep 100\n'
 
 
@@ -256,7 +305,10 @@ class Lab:
             built.write_text(self.A + "\n")
         (self.site / "site_config.json").write_text('{"db_name": "lab_database_that_does_not_exist"}')
         (self.bench / "env" / "bin").mkdir(parents=True)
-        (self.bench / "env" / "bin" / "python").write_text("#!/bin/bash\nexit 0\n")
+        (self.bench / "env" / "bin" / "python").write_text(ENV_PYTHON)
+        (root / "env-python").write_text(ENV_PYTHON)
+        (self.bench / "env" / "list").write_text("click==8.2.1\nurllib3==2.8.0\n")
+        (root / "index").write_text("click==8.2.1 2025\nurllib3==2.8.1 2026-10\n")      # a package, and the day it came out
         (self.bench / "env" / "bin" / "python").chmod(0o755)
         (self.bench / "env" / "bin" / "gunicorn").write_text(GUNICORN)
         (self.bench / "env" / "bin" / "gunicorn").chmod(0o755)
@@ -1112,7 +1164,7 @@ class Tools:
         (lab.root / "lab-python").write_text('''#!/bin/bash
 v=$1; shift; [ "$v" = broken ] && exit 1
 [ "$1" = -V ] && { echo "Python $v"; exit 0; }
-[[ "$*" == *'addsitedir("env/lib/python3.14/site-packages")'*tried* ]] && { [ -e "$LAB/cannot-load-$v" ] && echo "cannot load frappe ImportError"; echo tried; }
+[[ "$*" == *tried*' env '* ]] && { [ -e "$LAB/cannot-load-$v" ] && echo "cannot load frappe ImportError"; echo tried; }
 exit 0
 ''')
         (lab.root / "lab-python").chmod(0o755)
