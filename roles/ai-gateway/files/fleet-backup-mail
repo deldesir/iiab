@@ -143,7 +143,7 @@ human() { numfmt --to=iec --suffix=B "$1"; }
 # away <file>: whether ssh's own words say that the machine did not answer, or went away meanwhile. Every
 # other 255 is a fault to repair, and never "it was off": a key it refuses, a host key that changed, or a
 # sign-in it drops ("Connection closed by ADDRESS port 22"), as sshd does for a while to an address it refused.
-away() { grep -qE '^ssh: |timed out|No route to host|not responding|Broken pipe|closed by remote host' "$1" && ! grep -qE 'ermission denied|ost key verification' "$1"; }
+away() { grep -qE '^ssh: |timed out|No route to host|not responding|Broken pipe|Connection reset by|closed by remote host' "$1" && ! grep -qE 'ermission denied|ost key verification' "$1"; }
 
 # take <host> <dir>: what the box hands over to the job's own key, unpacked into a folder of its own and
 # looked at before anything of it is used. Nothing but this key is offered, so a box where it is not
