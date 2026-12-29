@@ -1,7 +1,7 @@
 [Unit]
 Description=RapidPro Courier Service
 OnFailure=notify-failure@%n.service
-After=network.target postgresql.service {{ valkey_service_name }}
+After=network.target postgresql-iiab.service {{ valkey_service_name }}
 
 [Service]
 User={{ iiab_admin_user }}
@@ -71,6 +71,7 @@ Environment='COURIER_ATTACHMENTS_URL_PATH={{ rapidpro_url }}/media'
 
 ExecStart=/usr/local/bin/courier
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

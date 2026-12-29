@@ -47,3 +47,20 @@ def test_the_unit_files_step_starts_nothing():
         if source:                      # either role finds it, and it exists
             path = re.sub(r"^\{\{ role_path \}\}/\.\./", "", source).replace("{{ item }}", "service")
             assert (ROLES / path).is_file(), source
+
+
+@pytest.mark.parametrize("unit", ["courier", "mailroom", "gunicorn", "celery", "archiver", "indexer"])
+def test_a_service_starts_after_the_database_that_runs(unit):
+    lines = (ROLES / f"rapidpro/templates/rapidpro-{unit}.service.j2").read_text(encoding="utf-8").splitlines()
+    [after] = [x.split() for x in lines if x.startswith("After=")]
+    assert "postgresql-iiab.service" in after
+    # the distribution's own unit, which IIAB leaves switched off
+    assert not [x for x in lines if x.startswith(("After=", "Wants=", "Requires=")) and "postgresql.service" in x]
+
+
+@pytest.mark.parametrize("unit", ["courier", "mailroom", "gunicorn", "celery"])
+def test_a_service_pauses_between_two_tries(unit):
+    lines = (ROLES / f"rapidpro/templates/rapidpro-{unit}.service.j2").read_text(encoding="utf-8").splitlines()
+    assert "Restart=on-failure" in lines
+    [pause] = [int(x.split("=")[1]) for x in lines if x.startswith("RestartSec=")]
+    assert pause * 5 > 10       # systemd gives up on a service that starts five times in ten seconds

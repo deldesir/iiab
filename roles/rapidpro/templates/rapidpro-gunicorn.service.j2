@@ -1,8 +1,8 @@
 [Unit]
 Description=RapidPro Gunicorn App Server
 OnFailure=notify-failure@%n.service
-After=network.target postgresql.service {{ valkey_service_name }}
-Wants=postgresql.service {{ valkey_service_name }}
+After=network.target postgresql-iiab.service {{ valkey_service_name }}
+Wants=postgresql-iiab.service {{ valkey_service_name }}
 
 [Service]
 User={{ iiab_admin_user }}

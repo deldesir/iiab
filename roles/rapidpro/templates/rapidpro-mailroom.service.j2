@@ -1,7 +1,7 @@
 [Unit]
 Description=RapidPro Mailroom Service
 OnFailure=notify-failure@%n.service
-After=network.target postgresql.service {{ valkey_service_name }}
+After=network.target postgresql-iiab.service {{ valkey_service_name }}
 
 [Service]
 User={{ iiab_admin_user }}
@@ -78,6 +78,7 @@ Environment='MAILROOM_WEBHOOKS_TIMEOUT={{ '30000' if 'timeout in milliseconds fo
 
 ExecStart=/usr/local/bin/mailroom
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

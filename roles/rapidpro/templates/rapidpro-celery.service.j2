@@ -1,8 +1,8 @@
 [Unit]
 Description=RapidPro Celery Worker
 OnFailure=notify-failure@%n.service
-After=network.target postgresql.service {{ valkey_service_name }}
-Wants=postgresql.service {{ valkey_service_name }}
+After=network.target postgresql-iiab.service {{ valkey_service_name }}
+Wants=postgresql-iiab.service {{ valkey_service_name }}
 
 [Service]
 User={{ iiab_admin_user }}
@@ -16,6 +16,7 @@ Environment='AWS_CA_BUNDLE={{ rapidpro_dynamo_ca_file }}'
 # Run worker and beat together for simplicity in this setup
 ExecStart={{ rapidpro_dir }}/.venv/bin/celery -A temba worker -l info -B --max-tasks-per-child=1000
 Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
