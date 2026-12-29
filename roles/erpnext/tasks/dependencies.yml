@@ -44,6 +44,7 @@
       - redis-server
       - python3-pip
       - python3-venv
+      - build-essential   # mysqlclient is compiled for the bench's Python
       - libmysqlclient-dev
       - python3-dev
       - pkg-config
