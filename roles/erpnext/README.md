@@ -58,5 +58,7 @@ If you forget to set it before install, you can fix it manually:
 
 To remain deeply integrated with IIAB:
 * ERPNext runs cleanly over IIAB's Nginx proxy via a dedicated socket listener at `127.0.0.1:8000` (`/etc/nginx/conf.d/erpnext-nginx.conf`).
-* All background schedulers, queues, and web workers are converted from supervisor into native IIAB **Systemd** targets (e.g., `frappe-bench.target`). You can reboot them safely at any time using `systemctl start frappe-bench.target`.
+* The web service, the realtime service, the scheduler, the workers and Redis are **systemd** units that belong to root, in `/etc/systemd/system/frappe-bench*`. As root, `systemctl restart frappe-bench-web.target frappe-bench-workers.target` restarts the site. `bench restart` restarts nothing. A change of your own goes in a drop-in (`systemctl edit frappe-bench-frappe-web.service`), since each run of the role writes the units anew.
+* Their logs are in `/var/log/frappe-bench-*.log`. The site's own logs stay in `frappe-bench/logs`.
+* The `frappe` account has no sudo rule. Another app is added in `erpnext_extra_apps`, or with `bench get-app`, which needs none.
 

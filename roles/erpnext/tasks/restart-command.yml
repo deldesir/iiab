@@ -1,0 +1,27 @@
+---
+# After it installs an app, bench asks supervisor, where there is one, to restart its services, with
+# sudo. They are systemd units here, which root restarts, so bench is given a command of its own that
+# says so. Without supervisor it asks for nothing and says nothing.
+
+- name: Tell bench who restarts its services
+  become: true
+  become_user: "{{ erpnext_user_name }}"
+  ansible.builtin.shell: |
+    python3 - <<'PY'
+    import json, os, shutil
+    path = 'sites/common_site_config.json'
+    want = 'echo The services of this bench restart as root: systemctl restart frappe-bench-web.target frappe-bench-workers.target'
+    config = json.load(open(path))
+    if config.get('supervisor_restart_cmd') != want:
+        config['supervisor_restart_cmd'] = want
+        with open(path + '.new', 'w') as f:
+            json.dump(config, f, indent=1, sort_keys=True)
+        shutil.copymode(path, path + '.new')
+        os.replace(path + '.new', path)
+        print('SET')
+    PY
+  args:
+    chdir: /home/{{ erpnext_user_name }}/frappe-bench
+  register: bench_restart_command
+  changed_when: "'SET' in bench_restart_command.stdout"
+  tags: [bench-units]

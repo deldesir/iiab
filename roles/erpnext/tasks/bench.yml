@@ -6,6 +6,8 @@
 # Without this, the 'creates:' guard skips re-init and the install
 # is stuck with a broken bench forever.
 - name: Check if frappe-bench exists but is incomplete (missing frappe app or venv)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.shell: |
     test -d /home/{{ erpnext_user_name }}/frappe-bench || exit 0
     test -f /home/{{ erpnext_user_name }}/frappe-bench/apps/frappe/pyproject.toml && \
@@ -16,6 +18,8 @@
   when: erpnext_enabled | bool
 
 - name: Remove incomplete frappe-bench directory from a previous failed init
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.file:
     path: /home/{{ erpnext_user_name }}/frappe-bench
     state: absent
@@ -35,10 +39,16 @@
     PATH: "/home/{{ erpnext_user_name }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   when: erpnext_enabled | bool
 
+- name: Tell bench who restarts its services, before it installs an app
+  ansible.builtin.include_tasks: restart-command.yml
+  when: erpnext_enabled | bool
+
 # The get-app tasks below use `creates:` guards, so a FAILED get-app (e.g. a
 # yarn network timeout) leaves a partial apps/<name> dir that skips forever.
 # An app is only truly installed once bench records it in sites/apps.txt.
 - name: Remove partially-installed bench apps (on disk but absent from apps.txt)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.shell: |
     [ -f /home/{{ erpnext_user_name }}/frappe-bench/sites/apps.txt ] || exit 0
     for d in /home/{{ erpnext_user_name }}/frappe-bench/apps/*/; do
@@ -164,6 +174,8 @@
   changed_when: true   # reinstalls the Python and Node requirements on every run
 
 - name: Wipe compiled JS/CSS bundles (forces clean bench build, avoids stale hashes)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.shell: |
     rm -rf /home/{{ erpnext_user_name }}/frappe-bench/sites/assets/*/dist
     rm -f  /home/{{ erpnext_user_name }}/frappe-bench/sites/assets/assets.json

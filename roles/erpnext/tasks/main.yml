@@ -21,6 +21,12 @@
         - erpnext_install | bool
         - erpnext_installed is undefined
 
+    - name: Keep the bench's units root's own, and up to date
+      ansible.builtin.include_tasks: bench-units.yml
+      when:
+        - erpnext_enabled | bool
+      tags: [bench-units]
+
     - name: Keep the Frappe scheduler part of the bench's boot
       ansible.builtin.include_tasks: scheduler.yml
       when:

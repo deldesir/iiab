@@ -1,7 +1,6 @@
 ---
 # The ground the bench stands on: MariaDB, Node and the git hooks (their roles), the OS packages,
-# wkhtmltopdf, yarn, the kernel setting Redis wants, the bench user with its tools and its
-# limited sudo rule.
+# wkhtmltopdf, yarn, the kernel setting Redis wants, the bench user with its tools.
 
 - name: "Set 'mysql_install: True' and 'mysql_enabled: True'"
   ansible.builtin.set_fact:
@@ -86,13 +85,13 @@
     - name: Download the wkhtmltox release for this architecture, version {{ wkhtmltox_version }}
       ansible.builtin.get_url:
         url: "https://github.com/wkhtmltopdf/packaging/releases/download/{{ wkhtmltox_version }}/wkhtmltox_{{ wkhtmltox_version }}.jammy_{{ wkhtmltox_arch.stdout }}.deb"
-        dest: /tmp/wkhtmltox.deb
+        dest: /root/wkhtmltox.deb
         mode: "0644"
         timeout: 120
 
     - name: Install the wkhtmltox package (apt resolves its dependencies)
       ansible.builtin.apt:
-        deb: /tmp/wkhtmltox.deb
+        deb: /root/wkhtmltox.deb
   rescue:
     - name: "Stop: wkhtmltopdf could not be installed on this OS"
       ansible.builtin.debug:
@@ -191,23 +190,9 @@
     creates: /home/{{ erpnext_user_name }}/.local/bin/uv
   when: erpnext_enabled | bool
 
-# frappe-bench unconditionally calls `sudo supervisorctl status` during
-# bench init / get-app.  Without supervisor + passwordless sudo, the
-# entire ERPNext installation crashes.
-- name: Install supervisor (required by frappe-bench tool)
-  ansible.builtin.apt:
-    name: supervisor
-    state: present
-  when: erpnext_enabled | bool
-
-- name: Ensure supervisor is running
-  ansible.builtin.systemd:
-    name: supervisor
-    state: started
-    enabled: true
-  when: erpnext_enabled | bool
-
 - name: Make yarn resilient to slow registries (bench app installs pull hundreds of tarballs)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.copy:
     dest: "/home/{{ erpnext_user_name }}/.yarnrc"
     content: |
@@ -216,26 +201,6 @@
     owner: "{{ erpnext_user_name }}"
     group: "{{ erpnext_user_name }}"
     mode: "0644"
-  when: erpnext_enabled | bool
-
-# systemctl is limited to the bench's own targets, each spelled out: an unrestricted systemctl is
-# root, and sudo-rs (the default sudo since Ubuntu 26.04) refuses wildcards in command arguments.
-- name: Grant frappe user passwordless sudo for bench tooling
-  ansible.builtin.copy:
-    dest: /etc/sudoers.d/frappe
-    content: |
-      {% set cmds = ['/usr/bin/systemctl daemon-reload'] %}
-      {% for unit in ['frappe-bench.target', 'frappe-bench-web.target', 'frappe-bench-workers.target', 'frappe-bench-redis.target'] %}
-      {% for verb in ['start', 'stop', 'restart', 'reload', 'status'] %}
-      {% set _ = cmds.append('/usr/bin/systemctl ' ~ verb ~ ' ' ~ unit) %}
-      {% endfor %}
-      {% endfor %}
-      Cmnd_Alias BENCH_UNITS = {{ cmds | join(', ') }}
-      {{ erpnext_user_name }} ALL=(ALL) NOPASSWD: /usr/bin/supervisorctl
-      {{ erpnext_user_name }} ALL=(ALL) NOPASSWD: /usr/sbin/nginx
-      {{ erpnext_user_name }} ALL=(ALL) NOPASSWD: BENCH_UNITS
-    mode: "0440"
-    validate: "visudo -cf %s"
   when: erpnext_enabled | bool
 
 - name: Instruct uv to fetch the bench's Python if needed, version {{ erpnext_python_version }}
