@@ -136,3 +136,12 @@ def test_a_unit_file_keeps_what_belongs_under_unit_there():
     files = [p for p in ROLES.rglob("*") if re.search(r"\.(service|timer|path|socket|target)(\.j2)?$", p.name) and "0-DEPRECATED-ROLES" not in p.parts]
     assert len(files) > 50
     assert {str(p.relative_to(ROLES)): bad for p in files if (bad := misplaced(p.read_text(encoding="utf-8")))} == {}
+
+
+def test_a_database_exists_before_the_flow_engine_turns_an_extension_on_in_it():
+    tasks = ROLES / "rapidpro" / "tasks"
+    install, database = (yaml.safe_load((tasks / n).read_text()) for n in ("install.yml", "database.yml"))
+    includes = [t.get("ansible.builtin.include_tasks") for t in install]
+    assert "bun.yml" in includes and "pgvector.yml" not in includes          # the install runs before the database is made
+    steps = [next(k for k in t if k.startswith(("community.", "ansible."))) for t in database]
+    assert steps.index("community.postgresql.postgresql_db") < steps.index("ansible.builtin.include_tasks")

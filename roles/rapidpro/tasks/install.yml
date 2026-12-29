@@ -66,8 +66,6 @@
     state: present
   become: true
 
-- name: Ensure pgvector for the knowledge app
-  ansible.builtin.include_tasks: pgvector.yml
 - name: Ensure bun for the components build
   ansible.builtin.include_tasks: bun.yml
 - name: Install Valkey/Redis
