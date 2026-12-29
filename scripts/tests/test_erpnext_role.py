@@ -291,6 +291,19 @@ def test_mariadb_is_found_where_each_ubuntu_keeps_it(own_folder, settings):
     assert asked == ["{{ mariadb_socket }}"] * 3
 
 
+@pytest.mark.parametrize(("release", "library"), [
+    ("ubuntu-2404", "libmysqlclient-dev"), ("ubuntu-2604", "libmysqlclient-dev"), ("ubuntu-2704", "libmariadb-dev"),
+])
+def test_the_database_client_can_log_in_to_mariadb(release, library):
+    # libmysqlclient 9.7 of Ubuntu 27.04 has no mysql_native_password, the login of a MariaDB user with a password
+    tasks = yaml.safe_load((ROLE / "tasks" / "dependencies.yml").read_text())
+    packages, = [t["ansible.builtin.apt"]["name"] for t in tasks if t["name"] == "Install ERPNext system dependencies"]
+    env = jinja2.Environment(autoescape=True)
+    env.tests["version"] = lambda ours, other, how: {">=": ours >= other}[how]
+    asked = {env.from_string(p).render(is_ubuntu=True, os_ver=release) for p in packages}
+    assert asked & {"libmysqlclient-dev", "libmariadb-dev"} == {library}
+
+
 def test_a_build_starts_every_service_it_stopped():
     # systemctl(1): a pattern names the units in memory only, and the one of a stopped worker is gone from it
     tasks = yaml.safe_load((ROLE / "tasks" / "build.yml").read_text())

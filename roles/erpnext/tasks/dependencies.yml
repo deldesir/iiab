@@ -45,7 +45,8 @@
       - python3-pip
       - python3-venv
       - build-essential   # mysqlclient is compiled for the bench's Python
-      - libmysqlclient-dev
+      # what mysqlclient is built with: from Ubuntu 27.04 on, MySQL's own library has no login that MariaDB takes
+      - "{{ 'libmariadb-dev' if is_ubuntu and os_ver is version('ubuntu-2704', '>=') else 'libmysqlclient-dev' }}"
       - python3-dev
       - pkg-config
       - pipx
