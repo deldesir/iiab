@@ -65,6 +65,21 @@
   changed_when: false
   failed_when: false
 
+- name: Is the site's folder there already?
+  ansible.builtin.stat:
+    path: "{{ fleet_hub_bench }}/sites/fleet.local/site_config.json"
+  register: fleet_hub_site
+
+# A database that is down answers like a site that isn't there, and the script below would then work on the live one.
+- name: Stop when the site is there and doesn't answer
+  ansible.builtin.fail:
+    msg: >-
+      The fleet site is on the bench and 'bench --site fleet.local list-apps' failed. The site was left as it is.
+      See that MariaDB and the bench's Redis run, then run the role again. It said: {{ fleet_hub_site_apps.stderr | default('') }}
+  when:
+    - fleet_hub_site.stat.exists
+    - fleet_hub_site_apps.rc != 0
+
 # The script writes the site's passwords to /etc/iiab/fleet.conf (0600) when that file is absent. It comes
 # before the task console, whose own lines go at the end of the same file.
 - name: Create the fleet site on the bench, when it is not there (log in /var/lib/fleet/fleet-site-create.log)

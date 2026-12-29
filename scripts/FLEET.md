@@ -1030,6 +1030,10 @@ today's arrivals, future and tentative bookings, housekeeping and a room out of 
 On a machine with ERPNext, `./runrole fleet_hub` installs the fleet command, its units, the fleet site and
 the task console (`roles/fleet_hub`). The list below says what each piece is, and covers the ones the role leaves out.
 
+It needs two lines in `/etc/iiab/local_vars.yml`: `fleet_hub_install: True` and `fleet_hub_enabled: True`. The second one
+keeps the nightly timers and the task console on. On a machine that has an inventory, the role stops before it changes
+anything when the second line is missing; `fleet_hub_enabled: False` switches them off.
+
 - `bash scripts/fleet-install/install-fleet.sh`: the entry point to `/usr/local/sbin/fleet`, the
   package to `/usr/local/lib/fleet_tool`, `fleet-kuma-seed` beside the entry point (copies, not
   symlinks, so the running hub never depends on which branch the repo is on; re-run after a pull
