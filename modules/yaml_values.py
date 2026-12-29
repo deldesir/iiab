@@ -45,7 +45,7 @@ class Plain(yaml.SafeDumper):
 
 def quoted(dumper, text):
     """Other readers of YAML take y for true and 1e3 for a number, so what looks like either stands in quotes."""
-    style = "'" if re.fullmatch(r"[yYnN]|[-+.]?[0-9][-+.:\w]*", text) else None
+    style = "'" if re.fullmatch(r"[yYnN]|[-+.0-9][-+.:\w]*", text) else None
     return dumper.represent_scalar("tag:yaml.org,2002:str", text, style=style)
 
 
@@ -83,20 +83,20 @@ def merge(here, wanted, last, above=""):
     result, conflicts = dict(here), []
     for key, value in wanted.items():
         now, before = here.get(key), last.get(key)
-        empty = now is None and not (key in here and key in last)             # an empty section, and not one that someone emptied
+        empty = now is None and not (key in here and key in last)             # nothing there, unless someone emptied it
         if isinstance(value, dict) and (empty or isinstance(now, dict)):
             result[key], found = merge(now or {}, value, before if isinstance(before, dict) else {}, f"{above}{key}.")
             conflicts += found
         else:
-            if key in here and not same(now, value) and not (key in last and same(now, before)):
+            if not empty and not same(now, value) and not (key in last and same(now, before)):
                 conflicts.append(f"{above}{key}")
             result[key] = value
     return result, conflicts
 
 
 def places(text, node, tokens):
-    """For each key of a mapping, the part of the text to write anew when its value changes, and its value if that stands there and
-    not under a name elsewhere. Then the place where a new key can go."""
+    """For each key of a mapping, the part of the text to write anew when its value changes, what follows the value on its line, and
+    the value if that stands there and not under a name elsewhere. Then the place where a new key can go."""
     column = node.value[0][0].start_mark.column
     begins = [token.start_mark.index for token in tokens]
     starts = [key.start_mark.index for key, _ in node.value] + [node.end_mark.index]
@@ -105,17 +105,18 @@ def places(text, node, tokens):
         own = key.end_mark.index <= value.start_mark.index < following
         if node.flow_style:                       # {a: 1} or JSON: the value alone
             start, end = value.start_mark.index, value.end_mark.index
-            after = end
+            after, tail = end, ""
         else:                                     # the lines of the key and its value
-            end = tokens[bisect.bisect_left(begins, following) - 1].end_mark.index
+            stop = end = tokens[bisect.bisect_left(begins, following) - 1].end_mark.index
             if text[end - 1] != "\n":             # a text block ends behind its last line already
                 end = text.index("\n", end) + 1
+            tail = text[stop:end]
             after = at = end
             for line in text[end:following].splitlines(keepends=True):
                 at += len(line)
                 if line.lstrip().startswith("#") and len(line) - len(line.lstrip()) >= column:
                     after = at                    # a comment inside this mapping stays with what stands above it
-        found[key.value] = (start, end, value if own else None)
+        found[key.value] = (start, end, tail, value if own else None)
     return found, after
 
 
@@ -132,13 +133,16 @@ def edits(text, node, tokens, here, result):
     for key in changed:
         if key in added:
             continue
-        start, end, value = there[key]
+        start, end, tail, value = there[key]
         if isinstance(value, yaml.MappingNode) and value.value and isinstance(result[key], dict):
             found += edits(text, value, tokens, here[key], result[key])
         elif node.flow_style:
             found.append((start, end, json.dumps(result[key], ensure_ascii=False)))
         else:
-            found.append((start, end, textwrap.indent(dump({key: result[key]}), " " * column)[column:]))
+            new = textwrap.indent(dump({key: result[key]}), " " * column)[column:]
+            if not here[key] and isinstance(result[key], dict):
+                new = new.replace("\n", tail or "\n", 1)  # the comment beside an empty section stays beside it
+            found.append((start, end, new))
     return found
 
 

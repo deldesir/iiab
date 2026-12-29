@@ -48,6 +48,8 @@ def put(text, wanted=WANTED, last=None, overwrite=False):
      "tools:\n  note: |\n    One.\n    # Two\n  folders:\n  - /srv/tools\n  limit: 1024\nmodel: >+\n  Three.\n\nquiet: true\n"),
     # a section without a value counts as empty
     ("tools:\n  # limit: 5\nmodel: a\n", "tools:\n  folders:\n  - /srv/tools\n  limit: 1024\n  # limit: 5\nmodel: a\nquiet: true\n"),
+    ("tools: {}   # none yet\nmodel: a\n", "tools:   # none yet\n  folders:\n  - /srv/tools\n  limit: 1024\nmodel: a\nquiet: true\n"),
+    ("tools:   # none yet\n  limit:   # goes with its value\nquiet:\n", "tools:   # none yet\n  limit: 1024\n  folders:\n  - /srv/tools\nquiet: true\n"),
     # a mapping on one line stays on it, and JSON stays JSON
     ("tools: {speed: 7, on: 'y'}   # mine\nmodel: a\n", """tools: {speed: 7, on: 'y', "folders": ["/srv/tools"], "limit": 1024}   # mine\nmodel: a\nquiet: true\n"""),
     ('{"model": "a", "tools": {"limit": 1024}}\n', '{"model": "a", "tools": {"limit": 1024, "folders": ["/srv/tools"]}, "quiet": true}\n'),
@@ -76,8 +78,8 @@ def test_a_value_emptied_by_hand_is_one_that_was_changed(text, named):
 
 
 def test_texts_that_another_reader_takes_for_something_else_are_quoted():
-    wanted = "a: 'y'\nb: 'N'\nc: '1e3'\nd: 'no'\ne: '012'\nf: yes sir\ng: 'caf\u00e9 " + "long " * 30 + "'\n"
-    assert put("", wanted)[0] == "a: 'y'\nb: 'N'\nc: '1e3'\nd: 'no'\ne: '012'\nf: yes sir\ng: 'caf\u00e9 " + "long " * 30 + "'\n"
+    wanted = "a: 'y'\nb: 'N'\nc: '1e3'\nd: 'no'\ne: '012'\nf: yes sir\ng: 'caf\u00e9 " + "long " * 30 + "'\nh: '-_'\n"
+    assert put("", wanted)[0] == "a: 'y'\nb: 'N'\nc: '1e3'\nd: 'no'\ne: '012'\nf: yes sir\ng: 'caf\u00e9 " + "long " * 30 + "'\nh: '-_'\n"
 
 
 def test_a_new_value_of_the_repository_replaces_the_one_an_earlier_run_set():

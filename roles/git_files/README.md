@@ -72,7 +72,7 @@ Each value of the repository's file is set in the file on the box, and all the r
 
 The file on the box may hold a password or a key. The role shows nothing of it, except the names of keys that the repository's file gives too.
 
-A value that someone changed on the box stops the run before anything is copied, and the message names its key. A value emptied there counts too. On the first run, that's a value already there that differs from the repository's. Bring it into the repository, or set `git_files_overwrite: True` for one run to write over it. The role keeps the values it set in `.git/git-files-merged.json` of its clone, so a new version of the repository replaces the older value.
+A value that someone changed on the box stops the run before anything is copied, and the message names its key. A value emptied there counts too. On the first run, that's a value already there that differs from the repository's, unless it's empty. Bring it into the repository, or set `git_files_overwrite: True` for one run to write over it. The role keeps the values it set in `.git/git-files-merged.json` of its clone, so a new version of the repository replaces the older value.
 
 A key deleted on the box comes back at the next run. A key that leaves the repository's file stays on the box until it's deleted by hand. The run also stops when the file on the box is a link or doesn't read as YAML, and then tells the line and not what stands there. A few rare forms of YAML can't be changed in place, such as a mapping that another key uses by its name (`*name`), and stop it too.
 
