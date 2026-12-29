@@ -66,6 +66,12 @@ A file of `git_files_secrets` is written from local_vars at every run, with mode
 
 `iiab-diagnostics` copies `local_vars.yml` into a file that everyone on the box can read. It masks a line whose key ends in `password`, `passphrase` or `psk` and nothing else, so give such a name to every secret, on a line of its own that doesn't start with a dash. Write the value in quotes on that same line. A secret that holds `{{` or `{%` needs the tag `!unsafe` before the quotes, since Ansible otherwise takes it for a template and shows the line in its error.
 
+A mistake in the quotes makes Ansible print that line too, before the role starts. This prints only where the mistake is, and nothing when there is none:
+
+    python3 -Ic 'import yaml; yaml.compose(open("/etc/iiab/local_vars.yml"))' 2>&1 | grep -o 'line [0-9]*, column [0-9]*' | tail -1
+
+Delete a secret that is no longer used instead of commenting it out, since a line that starts with `# ` isn't masked.
+
 A file that leaves the list stays on the box, like any other file here, until it's deleted by hand.
 
 ## Update It
