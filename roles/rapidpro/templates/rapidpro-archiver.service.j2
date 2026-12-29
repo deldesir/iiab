@@ -1,6 +1,6 @@
 [Unit]
 Description=RapidPro Archiver Service
-After=network.target postgresql.service {{ valkey_service_name }}
+After=network.target postgresql-iiab.service {{ valkey_service_name }}
 
 [Service]
 User={{ iiab_admin_user }}
