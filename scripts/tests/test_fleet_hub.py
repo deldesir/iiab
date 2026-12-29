@@ -31,7 +31,7 @@ def machine(scratch, fake, monkeypatch):
     """This machine's own files in the scratch tree: a fleet site with one setting, the signing key and its pair, the task console, no quiet file.
     The inventory's own machine (hub.example.test) is this one."""
     for name, path in {"QUIET": "fleet-quiet", "SITES": "sites", "LEASE_KEY": "fleet-lease.key", "PUSH_CONF": "fleet.conf", "INVENTORY": "fleet.yml", "PROC": "proc",
-                       "CONSOLE_CONF": "semaphore.json"}.items():
+                       "CONSOLE_UNIT": "semaphore.service"}.items():
         monkeypatch.setattr(hub, name, scratch / path)
     monkeypatch.setattr(lease, "LEASE_KEY", scratch / "fleet-lease.key")
     monkeypatch.setattr(hub, "local_addresses", lambda: {"localhost", "127.0.0.1", "hub.example.test"})
@@ -49,7 +49,7 @@ def machine(scratch, fake, monkeypatch):
     (scratch / "proc").mkdir()
     (scratch / "sites" / "fleet.local").mkdir(parents=True)
     (scratch / "sites" / "fleet.local" / "site_config.json").write_text('{"db_name": "_fleet_local"}')
-    (scratch / "semaphore.json").write_text("{}")
+    (scratch / "semaphore.service").write_text("")
     key_pair(scratch / "fleet-lease.key")
     return scratch
 
@@ -389,7 +389,7 @@ def test_a_record_without_a_role_is_named_before_the_hub_acts(machine, fake):
 
 def test_a_hub_without_a_task_console_acts(machine, fake):
     quiet(machine)
-    (machine / "semaphore.json").unlink()
+    (machine / "semaphore.service").unlink()
     assert cli.main(["hub", "act", "--other-hub", "none"]) == 0 and started(fake) == hub.TIMERS
 
 
@@ -427,11 +427,41 @@ def test_what_the_role_starts(enabled, inventory, is_quiet, console, timers):
     known = {"fleet_hub_enabled": enabled, "fleet_hub_console": True, "fleet_hub_standby_for": "", "fleet_hub_files": {"results": [{"stat": {"exists": inventory}}, {"stat": {"exists": is_quiet}}]}}
     jinja = NativeEnvironment()
     known |= {k: jinja.from_string(v).render(known) for t in tasks for k, v in t.get("ansible.builtin.set_fact", {}).items()}
-    units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "name" in t.get("ansible.builtin.systemd", {})}
+    units = {t["ansible.builtin.systemd"]["name"]: t["ansible.builtin.systemd"] for t in tasks if "enabled" in t.get("ansible.builtin.systemd", {})}
     assert {n: (jinja.from_string(u["state"]).render(known), jinja.from_string(u["enabled"]).render(known)) for n, u in units.items()} == {
         "semaphore.service": (console, console == "started"), "{{ item }}": (timers, timers == "started"), "fleet-records.timer": ("stopped", False)}
-    order = [t.get("ansible.builtin.systemd", {}).get("name") or ("command" if "ansible.builtin.command" in t else "") for t in tasks]
-    assert order.index("semaphore.service") < order.index("command")          # the command's script fills the console's forms
+    starts = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.systemd", {}) == units["semaphore.service"])
+    assert starts < next(i for i, t in enumerate(tasks) if "install-fleet.sh" in str(t.get("ansible.builtin.command")))          # the command's script fills the console's forms
+
+
+def stops(task, **known):
+    """Whether a role's fail task would stop the run: every line of its `when` holds."""
+    jinja = NativeEnvironment()
+    return all(jinja.from_string("{{ " + str(line) + " }}").render(known) for line in task["when"])
+
+
+@pytest.mark.parametrize("inventory, enabled, named, stopped", [
+    (True, False, False, True), (True, True, True, False), (True, False, True, False), (False, False, False, False), (True, True, False, False)],
+    ids=["a hub whose settings don't say", "a hub that is on", "a hub switched off by name", "a machine without a fleet", "on for this run alone"])
+def test_a_hub_whose_settings_do_not_name_the_switch_is_left_as_it_is(inventory, enabled, named, stopped):
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+    [stop] = [t for t in tasks if "ansible.builtin.fail" in t]
+    assert stops(stop, fleet_hub_carries={"stat": {"exists": inventory}}, fleet_hub_enabled=enabled, fleet_hub_named={"rc": 0 if named else 1}) is stopped
+    assert tasks.index(stop) < next(n for n, t in enumerate(tasks) if "block" in t)          # before anything is installed or stopped
+    look = next(t for t in tasks if t.get("register") == "fleet_hub_named")
+    for text, rc in (("fleet_hub_enabled: True\n", 0), ("fleet_hub_enabled: False  # off\n", 0), ("# fleet_hub_enabled: True\nfleet_hub_install: True\n", 1), ("", 1)):
+        r = subprocess.run(["bash", "-c", look["ansible.builtin.command"].replace("{{ iiab_local_vars_file }}", "/dev/stdin")], input=text, text=True)
+        assert r.returncode == rc, text
+
+
+@pytest.mark.parametrize("there, rc, stopped", [(True, 1, True), (True, 0, False), (False, 1, False)], ids=["it is down", "it answers", "no site yet"])
+def test_a_fleet_site_that_does_not_answer_is_not_made_again(there, rc, stopped):
+    tasks = yaml.safe_load((ROLE / "tasks" / "install.yml").read_text())
+    [stop] = [t for t in tasks if "ansible.builtin.fail" in t and "fleet_hub_site_apps.rc != 0" in t["when"]]
+    assert stops(stop, fleet_hub_site={"stat": {"exists": there}}, fleet_hub_site_apps={"rc": rc}) is stopped
+    asked = next(n for n, t in enumerate(tasks) if t.get("register") == "fleet_hub_site_apps")
+    made = next(n for n, t in enumerate(tasks) if "fleet-site-create.sh" in str(t.get("ansible.builtin.command")))
+    assert asked < tasks.index(stop) < made
 
 
 # ---- the scripts that look for the quiet file, each run in a tree of its own
@@ -518,7 +548,7 @@ def test_the_task_console_is_installed_and_stays_off_on_a_quiet_hub(tree, is_qui
     (tree.root / "usr/local/bin/semaphore").chmod(0o755)
     (tree.root / "etc/semaphore/config.json").write_text('{"postgres": {"pass": "p"}, "interface": "127.0.0.1", "web_host": "http://127.0.0.1:3002"}')
     tree.program("install", "true")
-    tree.program("sudo", "echo 1")
+    tree.program("sudo", "[ ! -p /dev/stdin ] || cat >/dev/null\necho 1")      # what is piped to it is read: a pipe closed early ends the script
     tree.program("curl", "echo pong")
     tree.program("python3", f'exec {sys.executable} "$@"')
     if is_quiet:

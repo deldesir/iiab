@@ -10,6 +10,8 @@ install -m 0755 "$here/fleet" /usr/local/sbin/fleet
 install -d -m 0755 /usr/local/lib/fleet_tool
 rsync -a --delete --exclude __pycache__ "$here/fleet_tool/" /usr/local/lib/fleet_tool/
 [ -f "$here/fleet-kuma-seed" ] && install -m 0755 "$here/fleet-kuma-seed" /usr/local/sbin/fleet-kuma-seed
+# The program behind the page's buttons, once the hub's role has put it here (fleet_hub_buttons).
+[ ! -e /usr/local/sbin/fleet-button ] || install -m 0755 "$here/fleet-button" /usr/local/sbin/fleet-button
 # What the hub hands to the backup job, whose key may run this and nothing else here (fleet keys trust --backup).
 install -m 0755 "$here/fleet-backup-give" /usr/local/sbin/fleet-backup-give
 /usr/local/sbin/fleet --help >/dev/null && echo "fleet installed: $(/usr/local/sbin/fleet --help | head -1 | cut -c1-60)"

@@ -2045,6 +2045,18 @@ def test_a_box_is_not_rebooted_under_a_release_run(scratch, fake, capsys, monkey
     assert [c for c in fake.calls if c[0] == "run_on" and "systemctl reboot" in c[2]]
 
 
+def test_a_restart_that_the_box_did_not_take_is_not_said_to_have_happened(scratch, fake, capsys, monkeypatch):
+    """Its web answers all along, and that is no sign of a restart."""
+    monkeypatch.setattr(upgrade.time, "sleep", lambda s: None)
+    fake.hosts["shop.example.test"]["run"]["bench-release.lock"] = (0, "lock-free\n")
+    for answer, said in (((255, "root@shop: Permission denied (publickey)."), "the box did not take the restart: root@shop: Permission denied (publickey)."),
+                         ((124, "timeout"), "the box did not answer in time: whether it restarts is not known")):
+        fake.hosts["shop.example.test"]["run"]["systemctl reboot"] = answer
+        assert cli.main(["reboot", "shop", "--now"]) == 1
+        out = capsys.readouterr().out
+        assert said in out and "back after" not in out and "post-reboot" not in out
+
+
 def test_the_agent_honours_its_freeze_windows():
     import datetime as dt
     agent = _agent()

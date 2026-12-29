@@ -19,10 +19,8 @@ idempotent and prints no secrets (generated passwords go to /etc/iiab/fleet.conf
    `semaphore-seed.py` (project, local repository, templates; the box questions are lists
    built from the inventory, `id · alias (business)`, and `install-fleet.sh` re-runs the seed
    so they follow it); `semaphore-run.py "<template>"` runs one from the command line.
-   `console-link.py` gives the fleet site's console (the fleet_ops app, `/fleet`) its key to
-   those tasks: a Semaphore user that may run the Fleet project's tasks and nothing else,
-   whose token and the task console's address go into the fleet site's own settings.
-   Run it again for a fresh key; `--off` takes the key away.
+   `console-link.py --off` takes away the key that an older fleet_ops app used for those tasks.
+   The app now starts its actions through `fleet-button` (`roles/fleet_hub`, "The page's buttons").
 4. `restore-drill.sh <host>` — restores that box's newest hub copy onto a scratch site,
    proves ping and login, removes it, prints the timing. Run quarterly.
 5. `export-control-plane.sh`: the whole control plane as two encrypted files. The records hold the inventory,

@@ -1,0 +1,120 @@
+#!/usr/bin/python3 -I
+"""The buttons of the fleet's page, as the one program the page's account may run as root (roles/fleet_hub).
+
+    fleet-button start ACTION BOX    ACTION is check, reboot, suspend or resume; prints the run's number
+    fleet-button state NUMBER        how that run stands, in JSON, with the last lines it printed
+    fleet-button stop NUMBER         asks for it to be stopped
+
+Each run is a systemd service of its own, so it goes on when the page's web server restarts. systemd
+writes down how it ended, a stopped one included, and that stays after a restart of the machine.
+It exits 2 when it did nothing."""
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+FLEET, RUNS = "/usr/local/sbin/fleet", Path("/var/lib/fleet/buttons")
+# What each action adds to `fleet ACTION BOX`. Nothing here passes a reboot by the machine's night window (--now).
+ACTIONS = {"check": [], "reboot": [], "suspend": ["--reason=asked on the fleet's page"], "resume": []}
+BOX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}", re.ASCII)
+WAITS = "waiting: another fleet command"        # what `fleet` prints last while it waits for another one (config.acquire_lock)
+AT_ONCE, KEPT, SHOWN = 8, 500, 40               # runs going at the same time, runs kept, lines shown
+
+
+def refuse(why: str):
+    print(f"fleet-button: {why}", file=sys.stderr)
+    sys.exit(2)
+
+
+def systemctl(*args: str) -> str:
+    r = subprocess.run(["systemctl", *args], capture_output=True, text=True, check=False)
+    if r.returncode:
+        refuse("systemd did not answer")
+    return r.stdout.strip()
+
+
+def files(number: int) -> tuple[Path, Path]:
+    return RUNS / f"{number}.log", RUNS / f"{number}.end"
+
+
+def known(text: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,10}", text, re.ASCII) or not files(int(text))[0].exists():
+        refuse("no such run")
+    return int(text)
+
+
+def new_run() -> int:
+    """The number of a run to come, with its empty log. The oldest runs go."""
+    RUNS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for old in sorted((int(p.stem) for p in RUNS.glob("*.log")), reverse=True)[KEPT:]:
+        for p in files(old):
+            p.unlink(missing_ok=True)
+    number = int(time.time())
+    while True:                                 # two presses in one second get two numbers
+        try:
+            files(number)[0].touch(mode=0o600, exist_ok=False)
+            return number
+        except FileExistsError:
+            number += 1
+
+
+def start(action: str, box: str) -> None:
+    if action not in ACTIONS:
+        refuse("no such action")
+    if not BOX.fullmatch(box) or box == "all":
+        refuse("not the name of one machine")
+    if len(systemctl("list-units", "--plain", "--no-legend", "fleet-button-*").splitlines()) >= AT_ONCE:
+        refuse("too many runs are going already")
+    try:
+        number = new_run()
+    except OSError as e:
+        refuse(f"no record of a run can be kept here ({e.strerror})")
+    log, end = files(number)
+    wrote = f'echo "$$EXIT_CODE $$EXIT_STATUS" > {end}.new && sync {end}.new && mv {end}.new {end}'
+    r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit=fleet-button-{number}", f"--description=fleet {action} {box}, asked on the fleet's page",
+                        "--service-type=exec", "--setenv=PYTHONUNBUFFERED=1", f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
+                        "--property=KillMode=process",       # the ssh connection it opened may be in use by another fleet command
+                        f"--property=ExecStopPost=/bin/sh -c '{wrote}'", "--", FLEET, action, box, *ACTIONS[action]],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if r.returncode:
+        for p in (log, end):
+            p.unlink(missing_ok=True)
+        refuse("systemd did not start it: " + (r.stderr.strip().splitlines() or ["no reason given"])[-1])
+    print(number)
+
+
+def state(number: int) -> None:
+    log, end = files(number)
+    going = systemctl("show", "--property=ActiveState", "--value", f"fleet-button-{number}") not in ("inactive", "failed")    # asked before the end is read: a run is over only once its end is written
+    how = end.read_text().split() if end.exists() else []
+    with log.open("rb") as fh:
+        fh.seek(max(0, log.stat().st_size - 65536))
+        lines = [ln for ln in fh.read().decode(errors="replace").splitlines() if ln.strip()][-SHOWN:]
+    waits = bool(lines) and lines[-1].startswith(WAITS)
+    if going:
+        said = "waiting" if waits else "running"
+    elif not how:
+        said = "lost"                           # the machine went off before anything could be written
+    elif how[0] == "exited":
+        said = "done" if how[1:] == ["0"] else "failed"
+    else:
+        said = "stopped"
+    # began: False when it ended, or still stands, before its turn came. quiet: the seconds since it last printed anything.
+    print(json.dumps({"state": said, "began": not waits, "quiet": max(0, int(time.time() - log.stat().st_mtime)), "lines": lines}))
+
+
+def main(args: list[str]) -> None:
+    if len(args) == 3 and args[0] == "start":
+        start(args[1], args[2])
+    elif len(args) == 2 and args[0] == "state":
+        state(known(args[1]))
+    elif len(args) == 2 and args[0] == "stop":
+        systemctl("stop", "--no-block", f"fleet-button-{known(args[1])}")
+    else:
+        refuse("start ACTION BOX, state NUMBER or stop NUMBER")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

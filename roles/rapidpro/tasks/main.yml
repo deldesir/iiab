@@ -19,7 +19,7 @@
 - name: Run Configuration Tasks
   ansible.builtin.include_tasks: configure.yml
   when: rapidpro_enabled
-  tags: [centrifugo, settings, mailroom-docs]
+  tags: [centrifugo, settings, mailroom-docs, flows-export]
 
 - name: Ensure Services are Started
   ansible.builtin.include_tasks: service.yml

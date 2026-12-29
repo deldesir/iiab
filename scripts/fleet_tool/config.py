@@ -205,6 +205,7 @@ def acquire_lock():
     except BlockingIOError:
         print("waiting: another fleet command holds the inventory", file=sys.stderr)
         fcntl.flock(fh, fcntl.LOCK_EX)
+        print("the other one has ended", file=sys.stderr)      # what is printed last says whether it still waits (scripts/fleet-button)
     _LOCKS[path] = fh
     return fh
 
