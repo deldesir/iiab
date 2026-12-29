@@ -20,4 +20,5 @@
     - deps-refresh
     - dependabot-merge
     - iiab-config
+    - visits
   become: true

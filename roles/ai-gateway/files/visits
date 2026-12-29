@@ -1,0 +1,23 @@
+#!/bin/bash
+# visits: show this week's list of people to visit. The gateway writes it on Saturday morning
+# (app/jobs/shepherd_nudge.py there), in a file that only root and the gateway's user can read.
+# It is plain text on one page, so `visits | lpr` prints it, and so does `ssh BOX visits | lpr` from elsewhere.
+LIST=${VISITS_LIST:-/opt/iiab/ai-gateway/data/visits/list.txt}
+
+# A session with an assistant sends away what a command shows, and keeps it in its record. This is a
+# reminder and no lock: sudo and ssh drop the mark.
+if [ -n "${CLAUDECODE:-}${HERMES_AGENT:-}" ]; then
+    echo "visits: the list holds names, and a session keeps what it shows. Type it in a plain terminal." >&2
+    exit 3
+fi
+
+if [ -r "$LIST" ]; then
+    [ -z "$(find "$LIST" -mmin +10100)" ] || echo "visits: this list is more than a week old." >&2
+    cat -- "$LIST"
+elif [ -d "${LIST%/*}" ] && [ ! -x "${LIST%/*}" ]; then
+    echo "visits: only root and the gateway's user can read the list." >&2
+    exit 1
+else
+    echo "visits: there is no list yet. One is written on Saturday morning." >&2
+    exit 1
+fi
