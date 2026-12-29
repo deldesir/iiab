@@ -64,6 +64,15 @@ def test_a_release_takes_the_packages_that_were_a_week_old_when_it_was_captured(
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.9.0"      # a release that names no day: a week old today
 
 
+def chosen_in(lab: Lab) -> list:
+    return [line.split()[0] for line in (lab.root / "uv-folders").read_text().splitlines() if "--exclude-newer" in line]
+
+
+def test_packages_are_chosen_in_frappes_folder_where_uv_reads_its_exceptions(lab):
+    lab.upgrade(lab.B)
+    assert chosen_in(lab) == ["frappe"]
+
+
 def test_an_app_that_asks_for_a_younger_package_gets_it(lab):
     (lab.root / "too-old").write_text("2026-10-26")                            # no answer from an index of before this day
     (lab.root / "index").write_text("click==8.2.1 2025\nurllib3==2.8.1 2026-10-01\nurllib3==2.9.1 2026-10-28\n")
@@ -95,6 +104,7 @@ def test_apps_that_ask_for_different_releases_are_installed_one_by_one(lab):
     together, bare, first, last = calls
     assert together.count(" -e ") == bare.count(" -e ") == 2 and "--no-deps" in bare          # every app is there before one of them asks for another
     assert first.count(" -e ") == 1 and "/frappe " in first and "/print_designer " in last    # in the bench's own order: the last one wins
+    assert chosen_in(lab) == ["frappe"] * 4
 
 
 def test_a_package_that_breaks_an_app_is_found_before_the_stop(lab):

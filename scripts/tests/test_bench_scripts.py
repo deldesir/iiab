@@ -143,6 +143,7 @@ STUBS["uv"] = r'''#!/bin/bash
 # downloaded into the cache once, and installed from there; the release line's folder is a link to it.
 echo "uv $*" >> "$LAB/calls"
 echo "${UV_OFFLINE:-0} $*" >> "$LAB/uv-offline"
+echo "${PWD##*/} $*" >> "$LAB/uv-folders"
 case "$1 $2" in
   "--version "*) echo "uv $(sed -n 's/^Version: //p' "$(dirname "$0")/../version" "$HOME/.local/share/pipx/venvs/uv/site/uv.dist-info/METADATA" 2>/dev/null | head -n 1) (lab)";;
   "python install")
