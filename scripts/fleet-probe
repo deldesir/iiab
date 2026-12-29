@@ -34,13 +34,62 @@ echo "kernel_newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's/.*vmlinuz-//' | so
 root_keys_text() { local f; for f in "${ROOT_KEYS_FILE:-/root/.ssh/authorized_keys}" "${ROOT_KEYS_FILE_2:-/root/.ssh/authorized_keys2}"; do cat "$f" 2>/dev/null; echo; done; }
 # Each line is read on its own, as sshd does: ssh-keygen skips a line with two blanks before its key, and a whole file whose first line
 # speaks of a private key. FINGERPRINT= is a key that may do everything, FINGERPRINT=MARK one whose line begins with options (the mark is theirs)
-root_key_lines=$(root_keys_text | while IFS= read -r l; do
+key_lines() {
+  local l fp o
+  while IFS= read -r l; do
+    case $l in *AAAA*) ;; *) continue;; esac          # every key begins so, and a long file of anything else takes no time
     fp=$(tr -s '[:blank:]' ' ' <<< "$l" | ssh-keygen -lf - 2>/dev/null | awk '{print $2; exit}'); [ -n "$fp" ] || continue
     o=$(sed -nE 's/^[[:space:]]*(.*[^[:space:]])[[:space:]]+(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[^[:space:]]+|sk-[^[:space:]]+@openssh\.com)[[:space:]]+AAAA.*$/\1/p' <<< "$l")
     echo "$fp=$([ -z "$o" ] || printf %s "$o" | sha256sum | cut -c1-16)"
-  done | sort -u)
+  done | sort -u
+}
+root_key_lines=$(root_keys_text | key_lines)
 echo "root_keys=$(k=$(cut -d= -f1 <<< "$root_key_lines" | grep . | sort -u | tr '\n' ','); echo "${k:-none}")"
 echo "root_key_lines=$(k=$(grep . <<< "$root_key_lines" | tr '\n' ','); echo "${k:-none}")"
+# the other accounts that may become root, with the keys that sign them in: ACCOUNT:FINGERPRINT=MARK, held against the same list.
+# An account may when its number is 0, when a group of its own amounts to root, when sudo lets it run anything at all as root or as
+# such a group (one command often leads to the rest), or when sudo lets it become an account that may. A name in capitals is a yes:
+# sudo-rs does not say who is behind an alias. Without an answer of sudo that can be read, the account is told as ACCOUNT?.
+root_groups='sudo|admin|docker|lxd|incus-admin|libvirt|disk'
+may_become_root() {
+  local who=$1 said users groups u
+  case " $asked " in *" $who "*) return 1;; esac      # two accounts that may become each other
+  asked="$asked $who"
+  id -u "$who" > /dev/null 2>&1 || return 1           # a rule may name an account that this machine lacks
+  [ "$(id -u "$who")" != 0 ] || return 0
+  ! id -nG "$who" | tr ' ' '\n' | grep -qxE "$root_groups" || return 0
+  command -v sudo > /dev/null || return 1
+  [ -z "$silent" ] || { unsure='?'; return 0; }
+  said=$(LC_ALL=C timeout -k 1 "${SUDO_WAIT:-10}" sudo -n -l -U "$who" 2>/dev/null < /dev/null)
+  case $? in 124|137) silent=1; unsure='?'; return 0;; esac       # it waits on something, a name server perhaps: it is not asked again
+  case $said in *"is not allowed to run sudo"*) return 1;; esac
+  users=$(sed -nE 's/^ +\(([^):]*).*/\1/p' <<< "$said" | tr -d ' ' | tr ',' '\n' | grep . | sort -u)
+  groups=$(sed -nE 's/^ +\([^):]*:([^)]*)\).*/\1/p' <<< "$said" | tr -d ' ' | tr ',' '\n' | grep . | sort -u)
+  [ -n "$users$groups" ] || { unsure='?'; return 0; }
+  for u in $users $groups; do case $u in root|ALL|[!a-z_]*) return 0;; esac; done
+  ! grep -qxE "$root_groups" <<< "$groups" || return 0
+  for u in $users; do ! may_become_root "$u" || return 0; done
+  return 1
+}
+# where ssh looks for an account's keys: the two usual files, and any other place its settings name (for root, only those: the two are above)
+key_places=$(sed -nE 's/^[[:space:]]*AuthorizedKeysFile[[:space:]=]+//Ip' "${SSHD_CONFIG:-/etc/ssh/sshd_config}" "${SSHD_CONFIG:-/etc/ssh/sshd_config}".d/*.conf 2>/dev/null | tr -d '"')
+key_files() {
+  local who=$1 number=$2 home=$3 f
+  for f in .ssh/authorized_keys .ssh/authorized_keys2 $key_places; do
+    f=${f//"%h"/"$home"}; f=${f//"%u"/"$who"}; f=${f//"%U"/"$number"}
+    case $f in /*) ;; *) f=$home/$f;; esac
+    [ "$who" != root ] || case $f in "$home/.ssh/authorized_keys"|"$home/.ssh/authorized_keys2") continue;; esac
+    [ -f "$f" ] && [ -s "$f" ] && echo "$f"
+  done | sort -u
+}
+silent=
+other_root_keys=$(getent passwd | while IFS=: read -r who _ number _ _ home _; do
+    files=$(key_files "$who" "$number" "$home"); [ -n "$files" ] || continue
+    asked=; unsure=; may_become_root "$who" || continue
+    while IFS= read -r f; do cat "$f"; echo; done <<< "$files" | key_lines | sed "s|^|$who$unsure:|"
+  done | sort -u | tr '\n' ',')
+echo "other_root_keys=${other_root_keys:-none}"
+[ -z "${KEYS_ONLY:-}" ] || exit 0      # all that `fleet keys` asks
 echo "lease=$(python3 -c "import json;d=json.load(open('/var/lib/fleet/lease-state.json'));print(d['state'],d.get('expires','-'),(d.get('enforced') or '-')+({'pending':'!nginx','absent':'!absent'}.get(d.get('nginx'),'')),d.get('clock','ok'))" 2>/dev/null)"   # empty where the agent never ran a lease check
 echo "failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
 echo "failed_list=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ',')"

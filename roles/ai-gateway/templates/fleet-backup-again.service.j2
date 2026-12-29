@@ -1,0 +1,9 @@
+[Unit]
+Description=Let the backup timers start a run again that a restart cut short
+# started by the timers of the two jobs (Wants=), so it does nothing where they are off
+
+[Service]
+Type=oneshot
+# once for each start of the machine
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fleet-backup-again boot fleet-backup-mail fleet-backup-mail-hub

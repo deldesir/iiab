@@ -63,11 +63,13 @@ accept id, alias or host; output shows "id alias".
   fleet rename ID [NEW_ID] [--alias A]    rename everywhere: inventory, history, vars copy, fleet
                                           site record, monitors (+ push token)
   fleet hostname ID [--now]               set the box's OS (and tailnet) hostname to its id
-  fleet keys [status [ID...]]             who can sign in as root on each box, against the list in
-                                          the inventory (root_keys): named, NOT ON THE LIST, MISSING
-  fleet keys trust NAME FILE.pub [--box ID] [--hub | --backup]
+  fleet keys [status [ID...]]             who can sign in on each box as root, or as an account that may
+                                          become root, against the list in the inventory (root_keys):
+                                          named, NOT ON THE LIST, MISSING
+  fleet keys trust NAME FILE.pub [--box ID] [--hub | --backup | --account WHO]
                                           put a public key on the list, for every box or one; --hub: it is this hub's own;
-                                          --backup: it may only hand over the box's backup (with --box)
+                                          --backup: it may only hand over the box's backup (with --box);
+                                          --account: it may be on that account alone, and no command puts it there
   fleet keys apply [ID...|--all]          add the listed keys that are missing; removes nothing
   fleet keys left NAME [ID...|--all]      a key on its way out is off these boxes: looked at, then unknown there
   fleet keys new-box                      the lines a new machine's authorized_keys gets by hand
@@ -255,6 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = c.add_mutually_exclusive_group()
     g.add_argument("--hub", action="store_true", help="this hub's own key; the other keys in root's folder on it are on their way out from then on")
     g.add_argument("--backup", action="store_true", help="the backup job's key: on this box it runs fleet-backup-give and nothing else")
+    g.add_argument("--account", metavar="WHO", help="a key that may be on this account and not on root; it is never put on a box")
     c = ps.add_parser("apply", help="add the listed keys that are missing on the boxes; removes nothing"); c.add_argument("ids", nargs="*"); c.add_argument("--all", action="store_true")
     c = ps.add_parser("left", help="a key on its way out is off these boxes: each is looked at, and the check calls it unknown there from then on")
     c.add_argument("name"); c.add_argument("ids", nargs="*"); c.add_argument("--all", action="store_true")
