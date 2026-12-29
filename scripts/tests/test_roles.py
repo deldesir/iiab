@@ -145,3 +145,12 @@ def test_a_database_exists_before_the_flow_engine_turns_an_extension_on_in_it():
     assert "bun.yml" in includes and "pgvector.yml" not in includes          # the install runs before the database is made
     steps = [next(k for k in t if k.startswith(("community.", "ansible."))) for t in database]
     assert steps.index("community.postgresql.postgresql_db") < steps.index("ansible.builtin.include_tasks")
+
+
+def test_a_first_install_of_the_flow_engine_brings_the_source_its_docs_step_reads():
+    tasks = ROLES / "rapidpro" / "tasks"
+    install, static = (yaml.safe_load((tasks / n).read_text()) for n in ("install.yml", "static.yml"))
+    reads = [t for t in static if "rapidpro_mailroom_src_dir" in str(t)]
+    clones = [t["ansible.builtin.git"] for t in install if "rapidpro_mailroom_src_dir" in str(t.get("ansible.builtin.git"))]
+    assert reads and len(clones) == 1
+    assert clones[0]["update"] is False                                      # a tree that is there stays on its version

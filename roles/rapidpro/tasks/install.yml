@@ -218,3 +218,12 @@
 
 - name: Install RapidPro Binaries (Universal)
   ansible.builtin.include_tasks: install_binary.yml
+
+# static.yml reads in its go.mod which release of the flow editor's docs to fetch; ai-update keeps it current
+- name: Clone the Mailroom source, when it is missing
+  ansible.builtin.git:
+    repo: "{{ rapidpro_mailroom_repo }}"
+    dest: "{{ rapidpro_mailroom_src_dir }}"
+    version: "{{ rapidpro_mailroom_version }}"
+    update: false
+  become: true
