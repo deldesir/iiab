@@ -25,6 +25,13 @@ git_files_list: []
 # last run (the file was changed on the box). True copies over such a change; set it for one run.
 git_files_overwrite: False
 
+# Values set in a YAML file that a program on the box writes too, such as its own settings: the rest of
+# that file stays as it is.
+#   git_files_merge:
+#     - src: tidy-settings.yaml       # a YAML file of the repository, which holds these values alone
+#       dest: /root/.tidy/config.yaml
+git_files_merge: []
+
 # Packages of the system that the files copied above need, such as [python3-yaml].
 git_files_packages: []
 
