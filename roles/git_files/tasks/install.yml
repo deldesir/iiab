@@ -12,7 +12,15 @@
       - git_files_list | map(attribute='dest') | map('string') | select('search', '(^|/)[.][.]?(/|$)|//|/$') | list | length == 0
       - git_files_list | map(attribute='dest') | map('string') | unique | list | length == git_files_list | length
       - git_files_overwrite | type_debug == 'bool'
-    fail_msg: "PLEASE SET 'git_files_repo' AND 'git_files_list' (EACH ITEM A 'src' INSIDE THE REPOSITORY AND ITS OWN ABSOLUTE 'dest') IN: /etc/iiab/local_vars.yml"
+      - git_files_merge is sequence and git_files_merge is not string and git_files_merge is not mapping
+      - git_files_merge | reject('mapping') | list | length == 0
+      - git_files_merge | rejectattr('src', 'defined') | list | length == 0
+      - git_files_merge | rejectattr('dest', 'defined') | list | length == 0
+      - git_files_merge | map(attribute='src') | map('string') | reject('match', '[^/]') | list | length == 0
+      - git_files_merge | map(attribute='src') | map('string') | select('search', '(^|/)[.][.]?(/|$)|//|/$') | list | length == 0
+      - git_files_merge | map(attribute='dest') | map('string') | reject('match', '/[^/]') | list | length == 0
+      - git_files_merge | map(attribute='dest') | map('string') | select('search', '(^|/)[.][.]?(/|$)|//|/$') | list | length == 0
+    fail_msg: "PLEASE SET 'git_files_repo' AND 'git_files_list' (EACH ITEM A 'src' INSIDE THE REPOSITORY AND ITS OWN ABSOLUTE 'dest', THOSE OF 'git_files_merge' TOO) IN: /etc/iiab/local_vars.yml"
     quiet: true
 
 - name: Look for the clone
@@ -98,7 +106,8 @@
     fail_msg: "ONLY PLAIN FILES WITH PLAIN NAMES ARE COPIED, NOT: {{ git_files_odd | join(', ') }}"
     quiet: true
   vars:
-    git_files_odd: "{{ (git_files_pairs | map(attribute='dest') | unique | list | length != git_files_pairs | length)
+    git_files_dests: "{{ (git_files_pairs + git_files_merge) | map(attribute='dest') | list }}"
+    git_files_odd: "{{ (git_files_dests | unique | list | length != git_files_dests | length)
                        | ternary(['two files for one place on the box'], [])
                        + (git_files_pairs | rejectattr('mode', 'in', ['100644', '100755']) | map(attribute='src') | list)
                        + (git_files_pairs | map(attribute='src') | select('search', '^\"|[$]') | list) }}"
@@ -176,6 +185,40 @@
     fail_msg: "CHANGED ON THE BOX SINCE THE LAST RUN: {{ git_files_changed | join(', ') }}. BRING EACH CHANGE INTO THE REPOSITORY, OR SET 'git_files_overwrite: True' FOR ONE RUN TO COPY OVER IT."
     quiet: true
 
+# The values that git_files_merge sets in files of the box. The record of them is apart from the one of whole files,
+# since what else stands in such a file is not the role's.
+- name: Read the record of the values set in each file
+  ansible.builtin.slurp:
+    src: "{{ git_files_dir }}/.git/git-files-merged.json"
+  register: git_files_merged_file
+  failed_when: false
+
+- name: Keep that record, empty on the first run
+  ansible.builtin.set_fact:
+    git_files_merged: "{{ (git_files_merged_file.content | b64decode | from_json) if git_files_merged_file.content is defined else {} }}"
+
+- name: Look at the values of git_files_merge, before anything is copied
+  yaml_values:
+    src: "{{ git_files_dir }}/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    last: "{{ git_files_merged[item.dest] | default({}) }}"
+    overwrite: "{{ git_files_overwrite }}"
+  loop: "{{ git_files_merge }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: git_files_values_seen
+  check_mode: true
+  changed_when: false
+
+- name: Stop when one of these values was changed on the box since the last run, unless git_files_overwrite
+  ansible.builtin.assert:
+    that: git_files_overwrite or item.conflicts | length == 0
+    fail_msg: "CHANGED ON THE BOX SINCE THE LAST RUN: {{ item.conflicts | join(', ') }} IN {{ item.item.dest }}. BRING EACH VALUE INTO THE REPOSITORY, OR SET 'git_files_overwrite: True' FOR ONE RUN TO WRITE OVER IT."
+    quiet: true
+  loop: "{{ git_files_values_seen.results }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+
 - name: Look for each destination's folder
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -210,6 +253,24 @@
     content: "{{ git_files_record | combine(git_files_pairs | items2dict(key_name='dest', value_name='blob')) | to_nice_json }}\n"
     dest: "{{ git_files_dir }}/.git/git-files-copied.json"
     mode: "0600"
+
+- name: Set the values of git_files_merge, and leave the rest of each file as it is
+  yaml_values:
+    src: "{{ git_files_dir }}/{{ item.item.src }}"
+    dest: "{{ item.item.dest }}"
+    overwrite: true                       # what stands there was looked at above
+  loop: "{{ git_files_values_seen.results }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+
+# A value that leaves the repository's file stays in the record as it stays on the box, so it isn't taken for a change when it comes back.
+- name: Record the values set in each file
+  ansible.builtin.copy:
+    content: "{{ git_files_merged | combine(dict(git_files_values_seen.results | map(attribute='item.dest')
+                                                | zip(git_files_values_seen.results | map(attribute='settings'))), recursive=true) | to_nice_json }}\n"
+    dest: "{{ git_files_dir }}/.git/git-files-merged.json"
+    mode: "0600"
+  when: git_files_merge | length > 0
 
 - name: Record git_files as installed in {{ iiab_state_file }}
   ansible.builtin.lineinfile:

@@ -42,6 +42,12 @@ There is no port and no web page, and no timer unless `git_files_timers` asks fo
           user: someone
           password: "..."
 
+(6) Optional, values to set in a YAML file that a program on the box writes too (see "Values In A Program's Own Settings" below):
+
+    git_files_merge:
+      - src: tidy-settings.yaml        # a YAML file of the repository, which holds these values alone
+        dest: /root/.tidy/config.yaml
+
 Each timer's command runs as root from a systemd timer named `git-files-NAME`, and `journalctl -u git-files-NAME` shows its runs. A timer that leaves the list is stopped and its two files are removed at the next role run.
 
 A private repository is cloned with root's own git credentials on the box; the role adds none.
@@ -58,7 +64,17 @@ A file whose name ends in `.json` is read before anything is copied. One that do
 
 The clone's git folder keeps a record of what the role copied to each place (`.git/git-files-copied.json`), written once every copy of a run is done. Before it copies anything, the role compares each file on the box with that record and with the version it is about to copy. A file that matches neither was changed on the box (for a place the role never copied to, only the version about to be copied counts), and the role stops without copying anything, naming the file. Bring the change into the repository and run the role again; or set `git_files_overwrite: True` for one run to copy over it. A run that stops halfway leaves the record as it was. In check mode (`--check`) the role reports the same changes against the version the clone is on; it needs the clone of a first run.
 
-A file that a program on the box also writes to stops the run each time that program changes it; keep such a file out of the list.
+A file that a program on the box also writes to stops the run each time that program changes it; keep such a file out of the list. When it's YAML, `git_files_merge` sets values in it and leaves the rest.
+
+## Values In A Program's Own Settings
+
+Each value of the repository's file is set in the file on the box, and all the rest there stays as it is, comments too. A mapping is followed key by key. Anything else counts as one value, so a list replaces a list, and the comments inside it go. New keys come after the last one of their section. A file that doesn't exist is made for root alone (0600), and one that does keeps its owner and mode.
+
+The file on the box may hold a password or a key. The role shows nothing of it, except the names of keys that the repository's file gives too.
+
+A value that someone changed on the box stops the run before anything is copied, and the message names its key. A value emptied there counts too. On the first run, that's a value already there that differs from the repository's. Bring it into the repository, or set `git_files_overwrite: True` for one run to write over it. The role keeps the values it set in `.git/git-files-merged.json` of its clone, so a new version of the repository replaces the older value.
+
+A key deleted on the box comes back at the next run. A key that leaves the repository's file stays on the box until it's deleted by hand. The run also stops when the file on the box is a link or doesn't read as YAML, and then tells the line and not what stands there. A few rare forms of YAML can't be changed in place, such as a mapping that another key uses by its name (`*name`), and stop it too.
 
 ## Secrets
 
