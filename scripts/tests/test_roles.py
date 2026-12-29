@@ -154,3 +154,12 @@ def test_a_first_install_of_the_flow_engine_brings_the_source_its_docs_step_read
     clones = [t["ansible.builtin.git"] for t in install if "rapidpro_mailroom_src_dir" in str(t.get("ansible.builtin.git"))]
     assert reads and len(clones) == 1
     assert clones[0]["update"] is False                                      # a tree that is there stays on its version
+
+
+def test_the_first_admin_of_the_flow_engine_is_made_without_a_username():
+    tasks = yaml.safe_load((ROLES / "rapidpro" / "tasks" / "admin.yml").read_text())
+    create = next(t for t in tasks if t["name"] == "Create the admin user")
+    command = create["ansible.builtin.shell"]
+    assert "createsuperuser" not in command                                  # it asks for a username, and RapidPro's users have none
+    assert "create_user(" in command and "is_superuser=True" in command
+    assert "rapidpro_admin_password" not in command and create["no_log"] is True   # the password goes by the environment only

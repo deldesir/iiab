@@ -1,8 +1,8 @@
 ---
 # The first admin user.
 
-# the first admin, created with Django's own command; without a password in local_vars.yml no user is created,
-# rather than one with a guessable password
+# the first admin, created through RapidPro's own user manager, since Django's createsuperuser asks for a username that
+# RapidPro has not; without a password in local_vars.yml no user is created, rather than one with a guessable password
 - name: Check whether the admin user exists
   ansible.builtin.shell: |
     .venv/bin/python manage.py shell -c "from temba.users.models import User; print('EXISTS' if User.objects.filter(email__iexact='{{ admin_email }}').exists() else 'MISSING')"
@@ -23,12 +23,12 @@
 
 - name: Create the admin user
   ansible.builtin.shell: |
-    .venv/bin/python manage.py createsuperuser --noinput
+    .venv/bin/python manage.py shell -c "import os; from temba.users.models import User; User.objects.create_user(os.environ['ADMIN_EMAIL'], os.environ['ADMIN_PASSWORD'], is_staff=True, is_superuser=True)"
   args:
     chdir: "{{ rapidpro_dir }}"
   environment:
-    DJANGO_SUPERUSER_EMAIL: "{{ admin_email }}"
-    DJANGO_SUPERUSER_PASSWORD: "{{ rapidpro_admin_password }}"
+    ADMIN_EMAIL: "{{ admin_email }}"
+    ADMIN_PASSWORD: "{{ rapidpro_admin_password }}"
   become: true
   become_user: "{{ iiab_admin_user }}"
   when: "'MISSING' in superuser_check.stdout"
