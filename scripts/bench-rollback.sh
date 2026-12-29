@@ -7,9 +7,10 @@
 # from that backup. Everything the upgrade's migrate wrote goes with the database, which is the
 # point: code and data return together. So does everything entered since that backup.
 #
-# The bench command and uv the upgrade replaced go back with them, from the copy held beside the
-# backup. Python does not: a newer patch release of the same line runs the old code, and the plan
-# and the verdict say which one stays. A named release (MANIFEST) leaves all three alone.
+# The bench command, uv and Node.js the upgrade replaced go back with them, from the copies held
+# beside the backup, and so do the Python packages, each to the release on the upgrade's list. Python
+# does not: a newer patch release of the same line runs the old code, and the plan and the verdict say
+# which one stays. A named release (MANIFEST) leaves them all alone.
 #
 # It is a tool for a person at the keyboard, and it is built to refuse. It decides from what the
 # machine holds now, never from what an earlier run noted: whether the site has a database is
@@ -111,6 +112,12 @@ put_tools_back() {   # archive folder: the uv and bench it holds, back in place 
   for t in uv frappe-bench; do rm -rf -- "${2:?}/$t" && mv "$from/$t" "$2/$t" || return 1; done
   rmdir "$from"
 }
+# Node.js is a package of NodeSource's. needrestart stays out: it would restart the services.
+node_version() { dpkg-query -W -f '${Version}' nodejs 2>/dev/null; }
+put_node() {   # .deb seconds: that release in place of the one there now, also after an apt that was cut short; so long it waits for a busy one
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  apt-get -q -o DPkg::Lock::Timeout="$2" install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
+}
 site_conf() { python3 -c "import json,sys; print(json.load(open('$B/sites/$SITE/site_config.json')).get(sys.argv[1], ''))" "$1"; }
 key=""
 decrypt() {   # Frappe encrypts backups with gpg symmetric + the site's key; names carry -enc.
@@ -137,6 +144,7 @@ APPS=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null); [ -n "$APPS" ] || APPS="f
 declare -A TARGET
 DB_BACKUP=""; FILES_BACKUP=""; PRIVATE_BACKUP=""; PREV_HEADS=""; RELEASE=""; ROLLED_BACK=""; STARTED_AFTER=""; STAMP=""
 PREV_PYTHON=""; PREV_UV=""; PREV_BENCH=""; TOOLS_HELD=""; TOOLS_IN=""      # a record of before these were kept has none
+PREV_NODE=""; NODE_HELD=""; PACKAGES_HELD=""
 dbname=""
 
 if [ -n "$MANIFEST" ]; then
@@ -186,7 +194,7 @@ for a in $APPS; do
   fi
 done
 if [ -n "$MANIFEST" ]; then
-  PREV_PYTHON=""; TOOLS_HELD=""
+  PREV_PYTHON=""; TOOLS_HELD=""; NODE_HELD=""; PACKAGES_HELD=""
 fi
 uv=$(uv_version); bench=$(bench_version); py=$(python_version); stays=""
 [ -z "$PREV_PYTHON" ] || [ "$py" = "$PREV_PYTHON" ] || stays="Python stays at $py, it was $PREV_PYTHON before the upgrade"
@@ -194,6 +202,15 @@ if [ -n "$TOOLS_HELD" ] && [ -s "$TOOLS_HELD" ] && [ -d "$TOOLS_IN" ]; then
   echo "uv ${uv:-(it does not run)} -> ${PREV_UV:-?} and bench ${bench:-(it does not run)} -> ${PREV_BENCH:-?}, from the copy the upgrade held"
 elif [ -n "$TOOLS_HELD" ]; then
   stays="${stays:+$stays; }uv stays at ${uv:-?} and bench at ${bench:-?}: the copy the upgrade held is gone ($TOOLS_HELD)"; TOOLS_HELD=""
+fi
+node=$(node_version)
+if [ -n "$NODE_HELD" ] && [ "$node" != "$PREV_NODE" ]; then
+  if [ -s "$NODE_HELD" ]; then echo "Node.js $node -> $PREV_NODE, from the package the upgrade held"
+  else stays="${stays:+$stays; }Node.js stays at $node: the package the upgrade held is gone ($NODE_HELD)"; NODE_HELD=""; fi
+else NODE_HELD=""; fi
+if [ -n "$PACKAGES_HELD" ]; then
+  if [ -s "$PACKAGES_HELD" ]; then echo "Python packages: each goes back to its release before the upgrade ($(wc -l < "$PACKAGES_HELD") on the list)"
+  else stays="${stays:+$stays; }the Python packages stay where the old apps accept them: the list the upgrade held is gone ($PACKAGES_HELD)"; PACKAGES_HELD=""; fi
 fi
 [ -z "$stays" ] || echo "$stays"
 have=""
@@ -335,10 +352,19 @@ if [ "$KEEP_RUNNING" != 1 ]; then
     if put_tools_back "$TOOLS_HELD" "$TOOLS_IN"; then echo "uv $(uv_version), bench $(bench_version)"
     else stays="${stays:+$stays; }uv and bench could not be put back from $TOOLS_HELD"; echo "they could not be put back: $(uv_version), $(bench_version)"; fi
   fi
+  if [ -n "$NODE_HELD" ]; then
+    step "Node.js back"
+    put_node "$NODE_HELD" 60
+    if [ "$(node_version)" = "$PREV_NODE" ]; then echo "Node.js $PREV_NODE"; else stays="${stays:+$stays; }Node.js could not be put back from $NODE_HELD"; echo "it could not be put back: $(node_version)"; fi
+  fi
   step "python + node requirements"
   asf "CYPRESS_INSTALL_BINARY=0 bench setup requirements" || fail "setup requirements"   # Cypress is a test browser, some 230 MB a release
   # an older bench command lifts what each app asks for to its newest release, the pins of Frappe included
   asf "uv pip install --quiet -e apps/frappe --python env/bin/python" || fail "the packages Frappe asks for"
+  if [ -n "$PACKAGES_HELD" ]; then     # from what this machine downloaded for them once, else from the network. The newer ones fit the old apps too, so it's no reason to stop
+    asf "UV_OFFLINE=1 uv pip install --quiet --no-deps -r - --python env/bin/python" < "$PACKAGES_HELD" || asf "uv pip install --quiet --no-deps -r - --python env/bin/python" < "$PACKAGES_HELD" \
+      || { stays="${stays:+$stays; }some Python packages stay at a newer release, as the ones before could not be fetched"; echo "the packages of before could not be fetched"; }
+  fi
   step "build assets"
   add_swap
   bundles_aside || fail "the bundles there now could not be put aside"

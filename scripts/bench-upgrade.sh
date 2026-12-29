@@ -1,6 +1,7 @@
 #!/bin/bash
-# bench-upgrade.sh — bring a Frappe bench to the forks' develop heads, and its Python, uv and
-# bench command to the releases named below.
+# bench-upgrade.sh — bring a Frappe bench to the forks' develop heads, its Python, uv and bench
+# command to the releases named below, its Python packages to the newest ones the apps accept, and
+# its Node.js to the newest release of its line.
 # Run as root. Log: /root/bench-upgrade-<date>.log
 #
 #   scp scripts/bench-upgrade.sh root@<box>:/root/ && ssh root@<box> \
@@ -15,16 +16,17 @@
 #   APPS="a b c"       apps to handle (default: every app in sites/apps.txt)
 #   MANIFEST=file      release manifest (app=commit lines, see scripts/FLEET.md): every app is
 #                      pinned to exactly that commit instead of the fork's current develop head,
-#                      so a whole fleet lands on one known release
+#                      so a whole fleet lands on one known release. Its line captured= also sets the
+#                      day of the packages: each bench gets the newest ones of that day
 # The run ends with one of three verdicts as the last log line:
 #   UPGRADE-OK                the new release runs, and answered before it was opened
 #   UPGRADE-BACK: <reason>    it did not work, and the release of before runs again, whole, with its data
 #   UPGRADE-FAILED: <reason>  nothing was changed; or, when the line says so, the way back did not end either
 #
-# Order: backup -> fetch the apps, their packages, Python, uv and bench (fail early, services still
-# up) -> keep the running release whole beside the bench -> new uv and bench -> stop web+workers ->
-# dump every site -> new Python -> fast-forward apps -> requirements -> build -> migrate -> try the
-# pages -> start -> verify. Redis stays up throughout (build/migrate need it).
+# Order: backup -> fetch and try the apps, their packages, Python, uv, bench and Node.js (fail early,
+# services still up) -> keep the running release whole beside the bench -> new uv, bench and Node.js ->
+# stop web+workers -> dump every site -> new Python -> fast-forward apps -> packages -> build ->
+# migrate -> try the pages -> start -> verify. Redis stays up throughout (build/migrate need it).
 #
 # From the stop on, the upgrade is one transaction. The file $OPEN says that one is open and names
 # the run's folder. While it is there none of the bench's services starts, and
@@ -99,11 +101,12 @@ asf()  { sudo -u "$U" -H bash -lc "cd $B && $*"; }     # login shell: uv/bench l
 val()  { asf "$@" 2>/dev/null | awk 'NF{l=$0} END{print l}'; }
 step() { printf '\n=== %s %s\n' "$(date +%T)" "$*"; }
 start_services() { systemctl start frappe-bench-redis.target frappe-bench-web.target frappe-bench-workers.target frappe-bench.target; }
-STAGE=""; AHEAD=""            # the folders of the downloads and of the new code
+STAGE=""; AHEAD=""; DEBS=""   # the folders of the downloads, of the new code and of the Node.js packages
 OFFLINE=0                     # 1 once this run keeps yarn to its cache
 KEPT=0                        # 1 once this run copies the release to $KEEP: it goes when this run ends, unless the way back still needs it
 OPENED=0                      # 1 once this run says in $OPEN that it is under way
 SWAPPED=0                     # 1 from the moment uv and bench are the new ones until the upgrade is open
+NODE_SWAPPED=0                # the same for Node.js
 under_way() { [ -e "$OPEN" ] || [ -e "$TRYING" ]; }
 fail() {
   trap '' TERM INT HUP        # this puts things right: nothing cuts it short
@@ -125,6 +128,9 @@ fail() {
     if tools_back "$REC"; then why="$why. The uv and bench of before are back"
     else why="$why. The uv and bench of before could not be put back: they are held in $hold/tools.tgz and the next upgrade tries again, but a worker that restarts needs bench"; fi
   fi
+  if [ "$NODE_SWAPPED" = 1 ]; then
+    if node_back "$REC"; then why="$why. The Node.js of before is back"; else why="$why. Node.js stays at $(node_version), which ran the realtime service here before it was put in"; fi
+  fi
   echo "UPGRADE-FAILED: $why"
   exit 1
 }
@@ -143,7 +149,7 @@ add_swap() {
   fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" && swapon "$SWAPFILE" || echo "could not add swap; continuing without"
 }
 drop_swap() { [ "$SWAP_ADDED" = 1 ] && [ -f "$SWAPFILE" ] && { swapoff "$SWAPFILE" 2>/dev/null; rm -f "$SWAPFILE"; }; return 0; }
-trap 'trap "" TERM INT HUP; drop_swap; [ "$OFFLINE" = 0 ] || yarn_from_network; for d in "$STAGE" "$AHEAD"; do [ -z "$d" ] || rm -rf -- "$d"; done; [ "$KEPT" = 0 ] || under_way || rm -rf -- "$KEEP" "$KEEP.part"' EXIT
+trap 'trap "" TERM INT HUP; drop_swap; [ "$OFFLINE" = 0 ] || yarn_from_network; for d in "$STAGE" "$AHEAD" "$DEBS"; do [ -z "$d" ] || rm -rf -- "$d"; done; [ "$KEPT" = 0 ] || under_way || rm -rf -- "$KEEP" "$KEEP.part"' EXIT
 # systemd stops the whole unit when the kernel kills one of its processes for want of memory: a
 # run that is ended from outside fails like any other, and does not leave the services stopped.
 trap 'fail "the run was ended from outside (its unit was stopped, or memory ran out)"' TERM INT HUP
@@ -173,6 +179,22 @@ tools_back() {   # record: the uv and bench its run held go back, and the record
   SWAPPED=0
   put_tools_back "$held" "$in" && [ -n "$(bench_version)" ] && sync -f "$in" && sed -i --follow-symlinks '/^TOOLS_/d' "$1" && rm -f -- "$held"
 }
+
+# Node.js is a package of NodeSource's, which keeps the older releases of a line, so the one in use
+# is downloaded beside the newer one and held. needrestart stays out: it would restart the services.
+node_version() { dpkg-query -W -f '${Version}' nodejs 2>/dev/null; }
+put_node() {   # .deb seconds: that release in place of the one there now, also after an apt that was cut short; so long it waits for a busy one
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  apt-get -q -o DPkg::Lock::Timeout="$2" install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
+}
+node_back() {   # record: the Node.js its run replaced goes back
+  local held was
+  held=$(sed -n 's/^NODE_HELD=//p' "$1" | tail -n 1); was=$(sed -n 's/^PREV_NODE=//p' "$1" | tail -n 1)
+  NODE_SWAPPED=0
+  [ -z "$held" ] || [ "$(node_version)" = "$was" ] || { [ -s "$held" ] && put_node "$held" 60 && [ "$(node_version)" = "$was" ]; }
+}
+# The packages of an environment, one a line and each at its exact release, without the apps themselves.
+packages() { asf "uv pip freeze --quiet --exclude-editable --python $1" 2>/dev/null | grep -E '^[A-Za-z0-9]'; }
 
 # yarn asks the registry for what a lock file does not name, though it holds it: a line in the bench's folder, over all its apps, keeps it to its cache.
 yarn_from_cache() { if [ ! -e "$B/.yarnrc" ]; then OFFLINE=1; asf "echo '--install.offline true' > .yarnrc"; fi; }
@@ -287,6 +309,16 @@ try_pages() {   # the pages that answered before must answer now, asked of a web
   [ -n "$TRIED" ] || return 0
   TRIED="the new release does not answer as the old one did: $TRIED"; tail -n 20 "$hold/try.log"; return 1
 }
+REALTIME="socket.io/?EIO=4&transport=polling"     # the first thing a browser asks of the realtime service
+REALTIME_PORT=$(python3 -c "import json; print(json.load(open('$B/sites/common_site_config.json')).get('socketio_port', 9000))" 2>/dev/null); REALTIME_PORT=${REALTIME_PORT:-9000}
+realtime() {   # folder of a node with its slash, or nothing for the installed one: does the realtime service answer when that one runs it?
+  local i pid code=""
+  asf "FRAPPE_SOCKETIO_PORT=$TRY_PORT exec ${1:-}node apps/frappe/socketio.js" 9>&- >/dev/null 2>&1 &
+  pid=$!
+  for i in $(seq 1 20); do code=$(code_of "$TRY_PORT" "$SITE" "/$REALTIME"); [ "$code" = 200 ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  [ "$code" = 200 ]
+}
 wait_for_web() {
   local i from=$SECONDS
   for i in $(seq 1 40); do
@@ -346,6 +378,7 @@ if [ "${RETURN:-0}" = 1 ]; then
     [ -n "$(bench_version)" ] || neither "uv and bench could not be put back from the copy held, and bench does not run"
     stays=". The newer uv and bench stay, as the copy held could not be put back"
   fi
+  node_back "$REC" || stays="$stays. Node.js stays at $(node_version), as the one held could not be put back"     # the old release ran on it before the stop
   # what is there now is read, and has to be the release the record names, before any data moves
   for p in $(sed -n 's/^PREV_HEADS="\(.*\)"$/\1/p' "$REC"); do
     [ "$(val "git -C apps/${p%%=*} rev-parse HEAD")" = "${p#*=}" ] || neither "${p%%=*} is not on the commit it had before, ${p#*=}"
@@ -418,6 +451,13 @@ if [ -r "$REC" ] && grep -q '^TOOLS_IN=' "$REC" && grep -q '^DONE=0$' "$REC" && 
     tools_back "$REC" || fail "the upgrade begun $CUT was cut short while it changed uv and bench, and the ones it held could not be put back: $(sed -n 's/^TOOLS_HELD=//p' "$REC" | tail -n 1). Nothing was stopped, but a worker that restarts needs bench"
     echo "the upgrade begun $CUT was cut short while it changed uv and bench: the ones it held are back"
   fi
+fi
+if [ -r "$REC" ] && grep -q '^NODE_HELD=' "$REC" && grep -q '^DONE=0$' "$REC" && ! grep -q '^CHANGED=1$' "$REC"; then     # the same for Node.js
+  was=$(sed -n 's/^PREV_NODE=//p' "$REC" | tail -n 1); cut="the upgrade begun $(sed -n 's/^STAMP=//p' "$REC" | tail -n 1) was cut short once it changed Node.js"
+  if [ "$(node_version)" = "$was" ]; then :
+  elif [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then echo "$cut: an upgrade first puts back the one it held"
+  elif node_back "$REC"; then echo "$cut: Node.js $was is back"
+  else echo "WARNING: $cut, and the one it held could not be put back: Node.js stays at $(node_version)"; fi
 fi
 PREV_PYTHON=$(python_version); PREV_UV=$(uv_version); PREV_BENCH=$(bench_version)
 MOVES=""; NEW_PYTHON=0; NEW_UV=0; NEW_BENCH=""
@@ -523,12 +563,14 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   # A record left by the version before this one is a plain file: it is kept as the oldest run, not written over.
   if [ -f "$REC" ] && [ ! -L "$REC" ]; then install -d -m 0700 "$HOLD/00000000T000000" && mv "$REC" "$HOLD/00000000T000000/record.env"; fi
   rec=$hold/record.env
+  packages env/bin/python > "$hold/packages.before" && [ -s "$hold/packages.before" ] || fail "the Python packages in use could not be listed for the rollback. Nothing was stopped"
   {
     echo "STAMP=$stamp"; echo "SITE=$SITE"
     echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
     printf 'PREV_HEADS="%s"\n' "$heads"
     echo "RELEASE=$([ -n "$MANIFEST" ] && awk -F= '$1=="release"{print $2}' "$MANIFEST")"
     echo "PREV_PYTHON=$PREV_PYTHON"; echo "PREV_UV=$PREV_UV"; echo "PREV_BENCH=$PREV_BENCH"
+    echo "PACKAGES_HELD=$hold/packages.before"
     echo "DONE=0"; [ -z "$after" ] || printf 'STARTED_AFTER="%s"\n' "$after"
   } > "$rec" && chmod 600 "$rec" && ln -sfn "$rec" "$REC" || fail "could not write the record $rec"
   # History is kept until an upgrade ends well: every set older than the newest earlier run
@@ -654,15 +696,28 @@ done
 # site runs on the old ones. A download that fails, a bench that does not reach the site, or a
 # Python that cannot load an app the old one loads, stops the run here with nothing touched.
 # Putting these three in place needs no network after this.
-STAGE_IN=${STAGE_IN:-/var/tmp}   # tests only: another folder
+STAGE_IN=${STAGE_IN:-/var/tmp}; APT_SOURCES=${APT_SOURCES:-/etc/apt/sources.list.d}   # tests only: other folders
+unloaded() {   # python environment: what that Python cannot load, with that environment's packages, of the apps and of what the web service runs
+  asf "$1 -B -c 'import glob, site, sys
+for d in glob.glob(sys.argv[1] + \"/lib/python3*/site-packages\"): site.addsitedir(d)
+for a in sys.argv[2:]:
+    try: __import__(a)
+    except BaseException as e: print(\"cannot load\", a, type(e).__name__)
+print(\"tried\")' $2 $APPS frappe.app gunicorn.app.wsgiapp" 2>/dev/null | grep -E '^(cannot load|tried)' | sort
+}
+stage() {   # the bench user's folder for what is tried
+  [ -z "$STAGE" ] || return 0
+  STAGE=$(val "mktemp -d $STAGE_IN/bench-tools.XXXXXX")
+  [[ "$STAGE" == "$STAGE_IN"/bench-tools.?????? ]] || { STAGE=""; fail "no temporary folder under $STAGE_IN for the downloads"; }
+}
 PIPQ="-q --disable-pip-version-check --no-deps"   # each environment's own pip: 'pipx runpip' may first upgrade the pip that all of them share
 UV=uv
 # what a run cut short left there
 [ "${PREFLIGHT_ONLY:-0}" = 1 ] || find "$STAGE_IN" -maxdepth 1 -type d \( -name 'bench-tools.??????' -o -name 'bench-ahead.??????' \) -user "$U" -mmin +1440 -exec rm -rf -- {} +
+[ "${PREFLIGHT_ONLY:-0}" = 1 ] || find "$STAGE_IN" -maxdepth 1 -type d -name 'bench-node.??????' -user root -mmin +1440 -exec rm -rf -- {} +
 if [ -n "$MOVES" ]; then
   step "download $MOVES"
-  STAGE=$(val "mktemp -d $STAGE_IN/bench-tools.XXXXXX")
-  [[ "$STAGE" == "$STAGE_IN"/bench-tools.?????? ]] || { STAGE=""; fail "no temporary folder under $STAGE_IN for the downloads"; }
+  stage
   kept="The one in use stays, and nothing was stopped"
   if [ "$NEW_UV" = 1 ]; then
     asf "$VENVS/uv/bin/python -m pip wheel $PIPQ --no-cache-dir -w $STAGE/wheels uv==$UV_RELEASE \
@@ -680,14 +735,7 @@ if [ -n "$MOVES" ]; then
   if [ "$NEW_PYTHON" = 1 ]; then
     asf "UV_CACHE_DIR=$STAGE/uv-cache UV_PYTHON_INSTALL_BIN=0 UV_PYTHON_CACHE_DIR=$STAGE/python-cache $UV python install --install-dir $STAGE/python $PYTHON_RELEASE" \
       || fail "Python $PYTHON_RELEASE could not be downloaded. $kept"
-    # what each Python cannot load of the apps and of what the web service runs
-    unloaded() { asf "$1 -B -c 'import site, sys
-site.addsitedir(\"env/lib/python${PYTHON_RELEASE%.*}/site-packages\")
-for a in sys.argv[1:]:
-    try: __import__(a)
-    except BaseException as e: print(\"cannot load\", a, type(e).__name__)
-print(\"tried\")' $APPS frappe.app gunicorn.app.wsgiapp" 2>/dev/null | grep -E '^(cannot load|tried)' | sort; }
-    old=$(unloaded env/bin/python); new=$(unloaded "$STAGE/python/$(basename "$PY_LINE")/bin/python${PYTHON_RELEASE%.*}")
+    old=$(unloaded env/bin/python env); new=$(unloaded "$STAGE/python/$(basename "$PY_LINE")/bin/python${PYTHON_RELEASE%.*}" env)
     [[ "$old" == *tried* ]] || fail "the Python in use, $PREV_PYTHON, could not be asked what it loads. $kept"
     [[ "$new" == *tried* ]] || fail "Python $PYTHON_RELEASE does not run here. $kept"
     worse=$(comm -13 <(echo "$old") <(echo "$new"))
@@ -696,6 +744,36 @@ $worse"
   fi
   rm -rf -- "$STAGE/try" "$STAGE/python"     # tried: the room they take is for the real ones
   echo "downloaded and tried"
+fi
+
+# Node.js runs the realtime service and every asset build. The newer release runs that service on a
+# port of its own first. When it doesn't answer there, or when the one in use can no longer be had
+# for the way back, Node.js stays where it is: the new apps run on it as well.
+step "Node.js"
+NODE_WAS=$(node_version); NODE_NEW=""; NODE_AHEAD=""
+if [[ "$NODE_WAS" != *nodesource* ]]; then echo "Node.js ${NODE_WAS:-(no package)}: kept, as it is not a package of NodeSource's"
+else
+  # its own lists alone, so that no other repository can hold this up
+  lists=$(find "$APT_SOURCES" -name 'nodesource.sources' -o -name 'nodesource.list' 2>/dev/null | head -n 1)
+  apt-get -q -o DPkg::Lock::Timeout=120 -o Dir::Etc::sourcelist="$lists" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update >/dev/null 2>&1 \
+    || echo "WARNING: NodeSource's list of releases could not be read again, so this goes by the one read before"
+  NODE_NEW=$(apt-cache policy nodejs | awk '/Candidate:/{print $2}')
+  if [ "${NODE_NEW%%.*}" != "${NODE_WAS%%.*}" ] || ! dpkg --compare-versions "$NODE_NEW" gt "$NODE_WAS"; then
+    echo "Node.js $NODE_WAS: kept, the newest of its line here"; NODE_NEW=""
+  else
+    DEBS=$(mktemp -d "$STAGE_IN/bench-node.XXXXXX") && deb() { echo "$DEBS/nodejs_$1_$(dpkg --print-architecture).deb"; }
+    if ! (cd "$DEBS" && apt-get -q download "nodejs=$NODE_NEW" "nodejs=$NODE_WAS") || [ ! -s "$(deb "$NODE_NEW")" ] || [ ! -s "$(deb "$NODE_WAS")" ]; then
+      echo "WARNING: Node.js $NODE_WAS: kept, as it and $NODE_NEW could not both be downloaded"; NODE_NEW=""
+    else
+      stage
+      dpkg-deb --fsys-tarfile "$(deb "$NODE_NEW")" | asf "mkdir $STAGE/node && tar -x -C $STAGE/node ./usr/bin/node" && NODE_AHEAD=$STAGE/node/usr/bin
+      if [ "$(code_of "$REALTIME_PORT" "$SITE" "/$REALTIME")" = 200 ] && ! realtime "$NODE_AHEAD/"; then
+        echo "WARNING: Node.js $NODE_WAS: kept, as the realtime service does not answer on $NODE_NEW"; NODE_NEW=""; NODE_AHEAD=""
+      else
+        MOVES="${MOVES:+$MOVES, }Node.js ${NODE_WAS%%-*} -> ${NODE_NEW%%-*}"; echo "Node.js $NODE_WAS -> $NODE_NEW: downloaded, and the realtime service answers on it"
+      fi
+    fi
+  fi
 fi
 
 chromium_lacks() { ldd "$B"/chromium/*/headless_shell 2>/dev/null | awk '/not found/{print $1}' | sort -u | xargs; }
@@ -707,23 +785,80 @@ if [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then
   exit 0
 fi
 
-# The new release's packages are fetched into the bench user's caches while the site runs on, by the
-# commands that bench itself uses later, in a copy of the new code that is thrown away. So a line
-# that fails, fails here. Only the lock files that change are followed.
+# The new release's packages are fetched into the bench user's caches while the site runs on, in a
+# copy of the new code that is thrown away. So a line that fails, fails here. The environment made
+# there holds the newest packages that the apps accept: it is tried, and env/ gets the same ones
+# after the stop. (bench itself moves only what an app asks for in a newer release.) Of the lock
+# files, only those that change are followed. All of it goes through the uv that serves after the stop,
+# since one release of uv doesn't find what another fetched.
+EVERY=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null)     # APPS can name a few, and env/ serves them all
+for a in $APPS; do [[ " $EVERY " == *" $a "* ]] || EVERY="$EVERY $a"; done
+clashes() { asf "$UV pip check --python $AHEAD/env/bin/python" 2>&1 | grep -c '^The package'; }
+choose() {   # what to install in the environment in $AHEAD: 1 when no releases fit together, 2 when uv could not find out
+  local said ended
+  said=$(asf "cd $AHEAD/frappe && $UV pip install --quiet $* --python $AHEAD/env/bin/python" 2>&1); ended=$?
+  [ -z "$said" ] || echo "$said"
+  [ "$ended" != 0 ] || return 0
+  [[ "$said" != *"No solution found"* && "$said" != *"conflicting URLs"* ]] || return 1
+  return 2
+}
+newest_packages() {   # the environment in $AHEAD, and its list in $hold/packages.new
+  local a p n v day old until to="--python $AHEAD/env/bin/python" were fits=1
+  local -A now=()
+  # The day that counts is the one a named release was captured, so that a bench gets what the hub has run since
+  # then, and else today. A package has to be a week old by then: Frappe asks that of its own packages, and names
+  # its exceptions in a file that uv reads in Frappe's folder.
+  day=$([ -z "$MANIFEST" ] || sed -n 's/^captured=\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9:]\{8\}Z\)$/\1/p' "$MANIFEST"); day=${day:-$(date -u +%FT%TZ)}
+  old=$(date -u -d "@$(( $(date -u -d "$day" +%s) - 7 * 86400 ))" +%FT%TZ)
+  for until in "$old" "$day"; do
+    [ "$until" = "$old" ] || echo "an app asks for a package that is less than a week old: the newest ones of $day"
+    asf "rm -rf $AHEAD/env && $UV venv --quiet --python env/bin/python $AHEAD/env" || return 1
+    choose --exclude-newer "$until" "$*"; fits=$?
+    [ "$fits" = 1 ] || break
+    # two apps can ask for different releases of one package: bench installs them one by one then, and the last one wins
+    echo "the apps do not agree on every package: one by one, as bench does"
+    choose --no-deps --exclude-newer "$until" "$*"; fits=$?
+    for a in $EVERY; do [ "$fits" != 0 ] || { choose --exclude-newer "$until" -e "$AHEAD/$a"; fits=$?; }; done
+    [ "$fits" = 1 ] || break
+  done
+  [ "$fits" = 0 ] || return 1
+  # one that the bench has in a newer release already stays, where the apps accept it
+  while IFS= read -r p; do [[ "$p" != *==* ]] || now[${p%%==*}]=${p#*==}; done < "$hold/packages.before"
+  while IFS= read -r p; do
+    n=${p%%==*}; v=${p#*==}
+    [[ "$p" == *==* ]] && older "$v" "${now[$n]:-}" || continue
+    were=$(clashes)
+    if asf "$UV pip install --quiet --no-deps $n==${now[$n]} $to" && [ "$(clashes)" -le "$were" ]; then echo "$n ${now[$n]}: kept, newer than the release's $v"
+    else asf "$UV pip install --quiet --no-deps $p $to" || return 1; fi
+  done < <(packages "$AHEAD/env/bin/python")
+  packages "$AHEAD/env/bin/python" > "$hold/packages.new" && [ -s "$hold/packages.new" ]
+}
+say_packages() {   # what moves, a line each
+  local moves
+  moves=$(comm -13 <(sort "$hold/packages.before") <(sort "$hold/packages.new") | while IFS= read -r p; do
+    v=$(grep -E "^${p%%[ =]*}(==| @ )" "$hold/packages.before" | sed -E 's/^[^ =]+(==| @ )//'); echo "  ${p%%[ =]*} ${v:-(new)} -> $(sed -E 's/^[^ =]+(==| @ )//' <<<"$p")"; done)
+  echo "Python packages that move: $(grep -c . <<<"$moves")"; [ -z "$moves" ] || echo "$moves"
+}
 fetch_ahead() {
-  local a lock get of=()
+  local a lock get old new of=()
   AHEAD=$(val "mktemp -d $STAGE_IN/bench-ahead.XXXXXX"); [[ "$AHEAD" == "$STAGE_IN"/bench-ahead.?????? ]] || { AHEAD=""; return 1; }
-  for a in $APPS; do
-    asf "mkdir -p $AHEAD/$a && git -C apps/$a archive ${TARGET[$a]} | tar -x -C $AHEAD/$a" || return 1
+  for a in $EVERY; do
+    asf "mkdir -p $AHEAD/$a && git -C apps/$a archive ${TARGET[$a]:-HEAD} | tar -x -C $AHEAD/$a" || return 1
     of+=("-e $AHEAD/$a")
   done
-  asf "uv venv --quiet --python env/bin/python $AHEAD/env && uv pip install --quiet ${of[*]} --python $AHEAD/env/bin/python" || return 1
+  newest_packages "${of[*]}" || return 1
+  old=$(unloaded env/bin/python env); new=$(unloaded "$AHEAD/env/bin/python" "$AHEAD/env")
+  [[ "$new" == *tried* ]] || fail "the new release could not be tried with its packages. Nothing was stopped"
+  new=$(comm -13 <(echo "$old") <(echo "$new") | grep -v '^tried')
+  [ -z "$new" ] || fail "the new release does not load with its packages. Nothing was stopped:
+$new"
+  say_packages
   for a in $APPS; do
     for lock in $(asf "git -C apps/$a diff --name-only HEAD ${TARGET[$a]} -- '*yarn.lock' '*pnpm-lock.yaml'"); do
       [ -e "$AHEAD/$a/$lock" ] || continue
       echo "$a: $lock"
       case "$lock" in *pnpm-lock.yaml) get="pnpm fetch --silent";; *) get="yarn install --silent --ignore-scripts --non-interactive";; esac
-      asf "cd $AHEAD/$a/$(dirname "$lock") && CYPRESS_INSTALL_BINARY=0 $get" || return 1
+      asf "cd $AHEAD/$a/$(dirname "$lock") && ${NODE_AHEAD:+PATH=$NODE_AHEAD:\$PATH }CYPRESS_INSTALL_BINARY=0 $get" || return 1
     done
     asf "rm -rf $AHEAD/$a"
   done
@@ -737,6 +872,7 @@ room || fail "there is no room any more to keep the running release beside the n
 keep_release || { rm -rf -- "$KEEP.part"; fail "the running release could not be copied to $KEEP. Nothing was stopped"; }
 echo "kept in $KEEP: $(du -sh "$KEEP" | cut -f 1)"
 PAGES_BEFORE=$(pages 8000); echo "$PAGES_BEFORE"
+REALTIME_BEFORE=$(code_of "$REALTIME_PORT" "$SITE" "/$REALTIME")
 
 new_tools() {
   local p set_version
@@ -776,6 +912,17 @@ if [ "$NEW_UV" = 1 ] || [ -n "$NEW_BENCH" ]; then
   echo "uv $(uv_version), bench $(bench_version)"
 fi
 
+if [ -n "$NODE_NEW" ]; then
+  step "Node.js $NODE_NEW (the site runs on)"
+  mv "$(deb "$NODE_WAS")" "$hold/" && printf 'PREV_NODE=%s\nNODE_HELD=%s\n' "$NODE_WAS" "$hold/$(basename "$(deb "$NODE_WAS")")" >> "$REC" && sync "$hold"/nodejs_*.deb "$REC" || fail "the Node.js in use could not be held for the way back. It stays, and nothing was stopped"
+  NODE_SWAPPED=1
+  if ! put_node "$(deb "$NODE_NEW")" 300 || [ "$(node_version)" != "$NODE_NEW" ]; then     # an apt that is busy, most often: the new apps run on the old one as well
+    node_back "$REC" || fail "Node.js $NODE_NEW could not be put in place, nor the one in use put back. Nothing was stopped"
+    sed -i --follow-symlinks '/^PREV_NODE=/d; /^NODE_HELD=/d' "$REC"; rm -f -- "$hold"/nodejs_*.deb
+    echo "WARNING: Node.js $NODE_WAS: kept, as $NODE_NEW could not be put in place"
+  fi
+fi
+
 # However this run ends, killed for want of memory or by hand, its lock is free then. The guard has it next: it starts the way back
 # if the upgrade is still open, and else the services, which a run that ends well has started already.
 guard() {
@@ -790,7 +937,7 @@ guard() {
     PY_LINE "$PY_LINE" WAS_PYTHON "$(readlink "$PY_LINE" 2>/dev/null)" PAGES_BEFORE "$PAGES_BEFORE"
 } > "$hold/return.env" && printf '%s\n' "$SELF" > "$hold/bench-upgrade.sh" && mkdir "$hold/sites" && settings "$B/sites" "$hold/sites" && sync -f "$hold" \
   && printf 'RUN=%q\n' "$hold" > "$OPEN.part" && sync "$OPEN.part" && OPENED=1 && mv -T "$OPEN.part" "$OPEN" && sync -f "$OPEN" && guard || { OPENED=0; rm -f -- "$OPEN"; fail "the upgrade could not be opened in $OPEN. Nothing was stopped"; }
-SWAPPED=0     # the way back has them from here
+SWAPPED=0; NODE_SWAPPED=0     # the way back has them from here
 step "stop web + workers (redis stays up)"
 systemctl stop frappe-bench-web.target frappe-bench-workers.target
 systemctl stop frappe-bench-frappe-web.service frappe-bench-node-socketio.service 'frappe-bench-frappe-*-worker@*.service' 2>/dev/null
@@ -824,6 +971,8 @@ step "python + node requirements"
 # Cypress is a test browser, some 230 MB a release.
 yarn_from_cache
 asf "UV_OFFLINE=1 CYPRESS_INSTALL_BINARY=0 bench setup requirements" || { echo "not all of it was fetched ahead: asking the network"; yarn_from_network; asf "CYPRESS_INSTALL_BINARY=0 bench setup requirements"; } || fail "setup requirements"
+# bench leaves a package that still fits where it is: env/ gets the ones that were tried
+asf "UV_OFFLINE=1 uv pip install --quiet --no-deps -r - --python env/bin/python" < "$hold/packages.new" || asf "uv pip install --quiet --no-deps -r - --python env/bin/python" < "$hold/packages.new" || fail "the newest packages"
 # A box can carry an app the release manifest does not name (the hub's fleet_ops): the
 # requirements step can drop its editable install from the env. Put back any app
 # the env can no longer import before anything runs against it.
@@ -882,11 +1031,12 @@ for s in $SITES; do asf "bench --site $s clear-cache >/dev/null && bench --site 
 # sold on it once it is open would be lost by going back.
 step "try the pages (the site is still closed)"
 try_pages || fail "$TRIED"
+[ "$REALTIME_BEFORE" != 200 ] || realtime || fail "the realtime service of the new release does not answer (it did before)"
 
 step "post-state"
 for a in $APPS; do printf '%-9s %s\n' "$a" "$(val "git -C apps/$a log -1 --format='%h %cd' --date=short")"; done
 asf "bench version" 2>/dev/null | sed 's/^/  /'
-echo "Python $(python_version), uv $(uv_version), bench $(bench_version)"
+echo "Python $(python_version), uv $(uv_version), bench $(bench_version), Node.js $(node_version)"
 
 # The upgrade closes: the record first, then the file. A power cut between the two goes back, and nobody has sold anything yet.
 step "start services"

@@ -195,7 +195,7 @@ An upgrade that doesn't work goes back by itself:
   run cut off in that wait is taken up again. A site that doesn't answer at all is refused before the stop (`DOWN_OK=1`, by hand,
   for a release that is meant to repair it).
 - **When it fails**, is killed or loses power, `bench-upgrade-return.service` puts back the kept
-  release, its Python, uv and `bench`, and the data of every site if the migration had begun. It
+  release, its Python, uv, `bench` and Node.js, and the data of every site if the migration had begun. It
   runs at the next boot too, and goes on where it was cut. The last line is `UPGRADE-BACK: <reason>`.
 - **When it can't vouch for the result** (a dump that doesn't read to its end, a commit that isn't
   the one recorded), it changes no data, leaves the services stopped and says `UPGRADE-FAILED`
@@ -226,6 +226,22 @@ three for a new install. A bench that has a newer one keeps it.
 - **The preflight** does the same downloads and trials, says what would move in its last line,
   and leaves nothing behind.
 - **A push-mode box** runs its own copy of the script: `fleet deploy-agent` brings it the new one.
+
+Two more things move with a release, and nobody names their versions:
+
+- **The Python packages of `env`** go to the newest ones the apps accept. They have to be a week old on the
+  day the release was captured (`captured=` in the manifest), so a box gets what the hub has run since then, or a
+  week old today when there is no manifest. Frappe asks for that week itself. A package the bench has in a newer version already stays,
+  where the apps accept it. All of them are installed in an environment that is thrown away, and
+  every app has to load there, before anything stops. The log lists what moves. When two apps ask for
+  different versions of one package, they're installed one by one and the last one wins, as `bench` does.
+- **Node.js** goes to the newest version of its line that NodeSource offers. The realtime service has
+  to answer on it first, on a port of its own, and it's put in while the site runs on. The version in use
+  is downloaded beside it for the way back. When it can't be had or put in place, or the service doesn't answer,
+  Node.js stays and a line that starts with `WARNING` says why. Another line (`nodejs_version`) is the
+  `nodejs` role's to bring.
+
+After the build, the realtime service of the new release has to answer too, if it did before.
 
 ## Lifecycle
 
@@ -268,9 +284,10 @@ hand; the handover file says both dates.
 each app ran, the backup it took): apps go back to those commits, requirements and assets
 are rebuilt (from no bundles, since a release can refuse to build over those of a newer one; the
 ones there come back if the build fails), the database and files are restored from that backup. The uv and `bench` the upgrade
-replaced go back too, from the copy held beside the backup. Python stays at the newer patch
+replaced go back too, from the copy held beside the backup, and so does Node.js. Each Python package goes
+back to the version on the upgrade's list. Python stays at the newer patch
 release, which runs the old code, and the plan and the last line both say so. With `--release`
-all three stay as they are. Like the upgrade, it adds temporary swap for the asset build when
+all of them stay as they are. Like the upgrade, it adds temporary swap for the asset build when
 memory is short, and one that is ended from outside starts the services again.
 
 The rollback is interactive and refuses when a precondition is not met:
