@@ -143,11 +143,16 @@
   changed_when: false
   when: erpnext_enabled | bool
 
+- name: Does MariaDB keep its settings in /etc/mariadb, as on Ubuntu 27.04?
+  ansible.builtin.stat:
+    path: /etc/mariadb/mariadb.conf.d
+  register: mariadb_own_folder
+
 - name: Configure MariaDB for ERPNext
   ansible.builtin.template:
     mode: "0644"
     src: erpnext-mysqld.cnf.j2
-    dest: /etc/mysql/mariadb.conf.d/99-erpnext.cnf
+    dest: "{{ '/etc/mariadb' if mariadb_own_folder.stat.exists else '/etc/mysql' }}/mariadb.conf.d/99-erpnext.cnf"
   notify: Restart mariadb
   when: erpnext_enabled | bool
 
