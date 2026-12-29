@@ -3,9 +3,9 @@ in the lab of test_bench_scripts.py. A package's line and its day stand in $LAB/
 Node.js in $LAB/node, what NodeSource offers in $LAB/node-newest."""
 import pytest
 import test_bench_scripts
-from test_bench_scripts import Lab, verdict
+from test_bench_scripts import Lab, Tools, named, verdict
 
-lab = test_bench_scripts.lab     # its fixture
+lab, tools = test_bench_scripts.lab, test_bench_scripts.tools     # its fixtures
 
 OLD, NEW = "26.8.1-1nodesource1", "26.15.1-1nodesource1"
 
@@ -49,6 +49,19 @@ def test_the_packages_are_put_in_after_the_stop_from_what_was_fetched_before_it(
     assert "1 pip install --quiet --no-deps -r - --python env/bin/python" in (lab.root / "uv-offline").read_text().splitlines()      # without the network
 
 
+def test_the_uv_that_puts_the_packages_in_is_the_one_that_fetched_them(lab, tools):
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and Tools.OLD["uv"] != tools.now()["uv"] == named()["uv"]
+    put_in = [line for line in (lab.root / "uv-offline").read_text().splitlines() if line.endswith("--no-deps -r - --python env/bin/python")]
+    assert [line[0] for line in put_in] == ["1"] and packages(lab)["urllib3"] == "2.8.1"      # once, without the network
+
+
+@pytest.mark.parametrize("of, says", [("env/bin", "could not be listed for the rollback"), ("/bench-ahead.", "could not be fetched")])
+def test_a_list_of_packages_that_is_cut_short_stops_the_upgrade(lab, of, says):
+    (lab.root / "fail-list").write_text(of)                                    # the first package is written, and then the disk is full
+    out = lab.upgrade(lab.B)
+    assert f"{says}. Nothing was stopped" in verdict(out) and "systemctl" not in lab.calls(), out
+
+
 def test_packages_that_were_not_all_fetched_come_from_the_network(lab):
     lab.fail("pins-offline1")
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.8.1"
@@ -64,12 +77,16 @@ def test_a_release_takes_the_packages_that_were_a_week_old_when_it_was_captured(
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.9.0"      # a release that names no day: a week old today
 
 
-def upgrade_of_two_that_disagree(lab: Lab) -> str:
-    (lab.root / "apps-disagree").touch()
+def two_apps(lab: Lab) -> None:
     other = lab.bench / "apps" / "print_designer"
     lab.git("clone", "-q", str(lab.upstream), str(other), cwd=lab.root)
     lab.git("checkout", "-q", "-B", "develop", lab.A, cwd=other)
     (lab.bench / "sites" / "apps.txt").write_text("frappe\nprint_designer\n")
+
+
+def upgrade_of_two_that_disagree(lab: Lab, uv_says: str = "No solution found when resolving dependencies") -> str:
+    (lab.root / "apps-disagree").write_text(uv_says + "\n")
+    two_apps(lab)
     manifest = lab.root / "manifest"
     manifest.write_text(f"release=lab\nfrappe={lab.B}\nprint_designer={lab.A}\n")
     return lab._run("bench-upgrade.sh", MANIFEST=str(manifest))
@@ -91,6 +108,28 @@ def test_an_app_that_asks_for_a_younger_package_gets_it(lab):
     assert verdict(out) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.9.1" and "less than a week old: the newest ones of 2026-11-01T" in out, out
 
 
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_line_that_drops_leaves_the_week_of_waiting_as_it_is(lab, times):
+    (lab.root / "index").write_text("click==8.2.1 2025\nurllib3==2.8.1 2026-10-01\nurllib3==2.9.1 2026-10-28\n")
+    (lab.root / "line-drops").write_text("once\n" * times)
+    out = lab.upgrade(lab.B)
+    assert "could not be fetched. Nothing was stopped" in verdict(out) and "Failed to fetch" in out and "systemctl" not in lab.calls(), out
+    assert "less than a week old" not in out and "do not agree" not in out
+    (lab.root / "line-drops").write_text("")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.8.1"
+
+
+def test_an_upgrade_of_one_app_asks_what_the_others_accept_too(lab):
+    two_apps(lab)
+    manifest = lab.root / "manifest"
+    manifest.write_text(f"release=lab\nprint_designer={lab.A}\n")
+    out = lab._run("bench-upgrade.sh", MANIFEST=str(manifest), APPS="print_designer")
+    assert verdict(out) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.8.1" and lab.head() == lab.A, out
+    asked = next(line for line in before_the_stop(lab).splitlines() if "--exclude-newer" in line)
+    assert "/frappe " in asked and "/print_designer " in asked and chosen_in(lab) == ["frappe"]
+
+
 def test_an_app_that_no_packages_fit_leaves_the_site_open_on_its_old_release(lab):
     (lab.root / "none-for").write_text("print_designer")                       # frappe's are there by then: half a list
     out = upgrade_of_two_that_disagree(lab)
@@ -107,9 +146,10 @@ def test_a_package_that_is_newer_already_stays_where_the_apps_accept_it(lab, acc
     assert ("click 9.0.0: kept, newer than the release's 8.2.1" in out) == accepted
 
 
-def test_apps_that_ask_for_different_releases_are_installed_one_by_one(lab):
-    # python-barcode, 26 December 2026: frappe asks for 0.16 and print_designer for 0.15
-    out = upgrade_of_two_that_disagree(lab)
+# python-barcode, 26 December 2026: frappe asks for 0.16 and print_designer for 0.15. The second is what uv says of two git links.
+@pytest.mark.parametrize("uv_says", ["No solution found when resolving dependencies", "Requirements contain conflicting URLs for package `pypika`"])
+def test_apps_that_ask_for_different_releases_are_installed_one_by_one(lab, uv_says):
+    out = upgrade_of_two_that_disagree(lab, uv_says)
     assert verdict(out) == "UPGRADE-OK" and "the apps do not agree on every package: one by one, as bench does" in out, out
     calls = [line for line in before_the_stop(lab).splitlines() if line.startswith("uv pip install")]
     together, bare, first, last = calls
@@ -201,11 +241,61 @@ def test_a_node_that_cannot_go_back_or_does_not_work_is_left_out_of_the_upgrade(
     assert "PREV_NODE" not in lab.record() and not list((lab.root / "stage").iterdir())
 
 
-def test_a_node_that_cannot_be_put_in_place_stops_the_upgrade_with_the_old_one_back(lab):
+def test_a_node_that_cannot_be_put_in_place_is_left_out_of_the_upgrade(lab):
     offers(lab)
     (lab.root / f"fail-node-{NEW}").touch()
     out = lab.upgrade(lab.B)
-    assert f"Node.js {NEW} could not be put in place. Nothing was stopped" in verdict(out) and node(lab) == OLD and "systemctl" not in lab.calls(), out
+    assert verdict(out) == "UPGRADE-OK" and node(lab) == OLD and f"WARNING: Node.js {OLD}: kept, as {NEW} could not be put in place" in out, out
+    assert "NODE_HELD" not in lab.record() and not list(lab.hold.glob("*/nodejs_*.deb"))
+
+
+def test_a_node_that_is_gone_after_a_failed_install_stops_the_upgrade(lab):
+    offers(lab)
+    for v in (OLD, NEW):
+        (lab.root / f"fail-node-{v}").touch()
+    (lab.root / "node-lost").touch()                                           # an install that ends with neither
+    out = lab.upgrade(lab.B)
+    assert "nor the one in use put back" in verdict(out) and "Nothing was stopped" in verdict(out) and "systemctl" not in lab.calls(), out
+
+
+def cut_short_after_node(lab: Lab) -> dict:
+    offers(lab)
+    (lab.root / "KILL-in-put-node").touch()
+    assert verdict(lab.upgrade(lab.B)) == "" and node(lab) == NEW and "systemctl" not in lab.calls()     # a power cut leaves no verdict
+    lab.later(24)
+    return lab.record()
+
+
+def test_an_upgrade_cut_short_once_node_is_in_is_put_right_by_the_next_one(lab):
+    first = cut_short_after_node(lab)
+    out = lab.upgrade(lab.B, PREFLIGHT_ONLY="1")
+    assert verdict(out).startswith("PREFLIGHT-OK") and f"the upgrade begun {first['STAMP']} was cut short" in out and node(lab) == NEW
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and f"Node.js {OLD} is back" in out and node(lab) == NEW and lab.record()["PREV_NODE"] == OLD, out
+    lab.later(1)
+    assert verdict(lab.rollback()).startswith("ROLLBACK-OK") and node(lab) == OLD
+
+
+def test_a_node_that_cannot_go_back_after_a_cut_holds_nothing_up(lab):
+    cut_short_after_node(lab)
+    next(lab.hold.glob(f"*/nodejs_{OLD}_*.deb")).unlink()
+    out = lab.upgrade(lab.B)
+    assert verdict(out) == "UPGRADE-OK" and "WARNING: " in out and f"Node.js stays at {NEW}" in out and node(lab) == NEW, out
+
+
+def test_an_apt_that_is_busy_is_waited_for_less_long_once_the_shop_is_closed(lab):
+    offers(lab)
+    lab.fail("build")
+    lab.upgrade(lab.B)
+    waits = [line.split("DPkg::Lock::Timeout=")[1].split()[0] for line in lab.calls().splitlines() if "--allow-downgrades" in line]
+    assert waits == ["300", "60"]
+    lab.mend("build")
+    lab.later(1)
+    assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK"
+    lab.later(1)
+    lab.rollback()
+    waits = [line.split("DPkg::Lock::Timeout=")[1].split()[0] for line in lab.calls().splitlines() if "--allow-downgrades" in line]
+    assert waits[-1] == "60"
 
 
 @pytest.mark.parametrize("step", ["dump", "build", "migrate"])
@@ -215,7 +305,7 @@ def test_a_failed_upgrade_has_its_old_node_again(lab, step):
     assert verdict(lab.upgrade(lab.B)).startswith("UPGRADE-BACK") and node(lab) == OLD
 
 
-def test_an_apt_that_is_busy_or_broken_gives_way_to_dpkg(lab):
+def test_an_apt_that_is_broken_gives_way_to_dpkg(lab):
     offers(lab)
     lab.fail("apt")
     assert verdict(lab.upgrade(lab.B)) == "UPGRADE-OK" and node(lab) == NEW and "dpkg --configure -a" in lab.calls()

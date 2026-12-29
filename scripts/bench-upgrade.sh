@@ -183,15 +183,15 @@ tools_back() {   # record: the uv and bench its run held go back, and the record
 # Node.js is a package of NodeSource's, which keeps the older releases of a line, so the one in use
 # is downloaded beside the newer one and held. needrestart stays out: it would restart the services.
 node_version() { dpkg-query -W -f '${Version}' nodejs 2>/dev/null; }
-put_node() {   # .deb: that release in place of the one there now, also after an apt that was cut short
+put_node() {   # .deb seconds: that release in place of the one there now, also after an apt that was cut short; so long it waits for a busy one
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
-  apt-get -q -o DPkg::Lock::Timeout=300 install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
+  apt-get -q -o DPkg::Lock::Timeout="$2" install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
 }
 node_back() {   # record: the Node.js its run replaced goes back
   local held was
   held=$(sed -n 's/^NODE_HELD=//p' "$1" | tail -n 1); was=$(sed -n 's/^PREV_NODE=//p' "$1" | tail -n 1)
   NODE_SWAPPED=0
-  [ -z "$held" ] || [ "$(node_version)" = "$was" ] || { put_node "$held" && [ "$(node_version)" = "$was" ]; }
+  [ -z "$held" ] || [ "$(node_version)" = "$was" ] || { [ -s "$held" ] && put_node "$held" 60 && [ "$(node_version)" = "$was" ]; }
 }
 # The packages of an environment, one a line and each at its exact release, without the apps themselves.
 packages() { asf "uv pip freeze --quiet --exclude-editable --python $1" 2>/dev/null | grep -E '^[A-Za-z0-9]'; }
@@ -452,6 +452,13 @@ if [ -r "$REC" ] && grep -q '^TOOLS_IN=' "$REC" && grep -q '^DONE=0$' "$REC" && 
     echo "the upgrade begun $CUT was cut short while it changed uv and bench: the ones it held are back"
   fi
 fi
+if [ -r "$REC" ] && grep -q '^NODE_HELD=' "$REC" && grep -q '^DONE=0$' "$REC" && ! grep -q '^CHANGED=1$' "$REC"; then     # the same for Node.js
+  was=$(sed -n 's/^PREV_NODE=//p' "$REC" | tail -n 1); cut="the upgrade begun $(sed -n 's/^STAMP=//p' "$REC" | tail -n 1) was cut short once it changed Node.js"
+  if [ "$(node_version)" = "$was" ]; then :
+  elif [ "${PREFLIGHT_ONLY:-0}" = 1 ]; then echo "$cut: an upgrade first puts back the one it held"
+  elif node_back "$REC"; then echo "$cut: Node.js $was is back"
+  else echo "WARNING: $cut, and the one it held could not be put back: Node.js stays at $(node_version)"; fi
+fi
 PREV_PYTHON=$(python_version); PREV_UV=$(uv_version); PREV_BENCH=$(bench_version)
 MOVES=""; NEW_PYTHON=0; NEW_UV=0; NEW_BENCH=""
 PY_LINE=$(readlink "$B/env/bin/python" 2>/dev/null); PY_LINE=${PY_LINE%/bin/*}
@@ -556,7 +563,7 @@ if [ "${PREFLIGHT_ONLY:-0}" != 1 ]; then
   # A record left by the version before this one is a plain file: it is kept as the oldest run, not written over.
   if [ -f "$REC" ] && [ ! -L "$REC" ]; then install -d -m 0700 "$HOLD/00000000T000000" && mv "$REC" "$HOLD/00000000T000000/record.env"; fi
   rec=$hold/record.env
-  packages env/bin/python > "$hold/packages.before"; [ -s "$hold/packages.before" ] || fail "the Python packages in use could not be listed for the rollback. Nothing was stopped"
+  packages env/bin/python > "$hold/packages.before" && [ -s "$hold/packages.before" ] || fail "the Python packages in use could not be listed for the rollback. Nothing was stopped"
   {
     echo "STAMP=$stamp"; echo "SITE=$SITE"
     echo "DB_BACKUP=$db"; echo "FILES_BACKUP=$pub"; echo "PRIVATE_BACKUP=$priv"
@@ -782,10 +789,21 @@ fi
 # copy of the new code that is thrown away. So a line that fails, fails here. The environment made
 # there holds the newest packages that the apps accept: it is tried, and env/ gets the same ones
 # after the stop. (bench itself moves only what an app asks for in a newer release.) Of the lock
-# files, only those that change are followed.
-clashes() { asf "uv pip check --python $AHEAD/env/bin/python" 2>&1 | grep -c '^The package'; }
+# files, only those that change are followed. All of it goes through the uv that serves after the stop,
+# since one release of uv doesn't find what another fetched.
+EVERY=$(tr "\n" " " < "$B/sites/apps.txt" 2>/dev/null)     # APPS can name a few, and env/ serves them all
+for a in $APPS; do [[ " $EVERY " == *" $a "* ]] || EVERY="$EVERY $a"; done
+clashes() { asf "$UV pip check --python $AHEAD/env/bin/python" 2>&1 | grep -c '^The package'; }
+choose() {   # what to install in the environment in $AHEAD: 1 when no releases fit together, 2 when uv could not find out
+  local said ended
+  said=$(asf "cd $AHEAD/frappe && $UV pip install --quiet $* --python $AHEAD/env/bin/python" 2>&1); ended=$?
+  [ -z "$said" ] || echo "$said"
+  [ "$ended" != 0 ] || return 0
+  [[ "$said" != *"No solution found"* && "$said" != *"conflicting URLs"* ]] || return 1
+  return 2
+}
 newest_packages() {   # the environment in $AHEAD, and its list in $hold/packages.new
-  local a p n v day old until to="--python $AHEAD/env/bin/python" were got=0
+  local a p n v day old until to="--python $AHEAD/env/bin/python" were fits=1
   local -A now=()
   # The day that counts is the one a named release was captured, so that a bench gets what the hub has run since
   # then, and else today. A package has to be a week old by then: Frappe asks that of its own packages, and names
@@ -794,25 +812,26 @@ newest_packages() {   # the environment in $AHEAD, and its list in $hold/package
   old=$(date -u -d "@$(( $(date -u -d "$day" +%s) - 7 * 86400 ))" +%FT%TZ)
   for until in "$old" "$day"; do
     [ "$until" = "$old" ] || echo "an app asks for a package that is less than a week old: the newest ones of $day"
-    asf "rm -rf $AHEAD/env && uv venv --quiet --python env/bin/python $AHEAD/env" || return 1
-    asf "cd $AHEAD/frappe && uv pip install --quiet --exclude-newer $until $* $to" && got=1 && break
+    asf "rm -rf $AHEAD/env && $UV venv --quiet --python env/bin/python $AHEAD/env" || return 1
+    choose --exclude-newer "$until" "$*"; fits=$?
+    [ "$fits" = 1 ] || break
     # two apps can ask for different releases of one package: bench installs them one by one then, and the last one wins
     echo "the apps do not agree on every package: one by one, as bench does"
-    asf "cd $AHEAD/frappe && uv pip install --quiet --no-deps --exclude-newer $until $* $to" || continue
-    got=1; for a in $APPS; do asf "cd $AHEAD/frappe && uv pip install --quiet --exclude-newer $until -e $AHEAD/$a $to" || { got=0; break; }; done
-    [ "$got" = 0 ] || break
+    choose --no-deps --exclude-newer "$until" "$*"; fits=$?
+    for a in $EVERY; do [ "$fits" != 0 ] || { choose --exclude-newer "$until" -e "$AHEAD/$a"; fits=$?; }; done
+    [ "$fits" = 1 ] || break
   done
-  [ "$got" = 1 ] || return 1
+  [ "$fits" = 0 ] || return 1
   # one that the bench has in a newer release already stays, where the apps accept it
   while IFS= read -r p; do [[ "$p" != *==* ]] || now[${p%%==*}]=${p#*==}; done < "$hold/packages.before"
   while IFS= read -r p; do
     n=${p%%==*}; v=${p#*==}
     [[ "$p" == *==* ]] && older "$v" "${now[$n]:-}" || continue
     were=$(clashes)
-    if asf "uv pip install --quiet --no-deps $n==${now[$n]} $to" && [ "$(clashes)" -le "$were" ]; then echo "$n ${now[$n]}: kept, newer than the release's $v"
-    else asf "uv pip install --quiet --no-deps $p $to" || return 1; fi
+    if asf "$UV pip install --quiet --no-deps $n==${now[$n]} $to" && [ "$(clashes)" -le "$were" ]; then echo "$n ${now[$n]}: kept, newer than the release's $v"
+    else asf "$UV pip install --quiet --no-deps $p $to" || return 1; fi
   done < <(packages "$AHEAD/env/bin/python")
-  packages "$AHEAD/env/bin/python" > "$hold/packages.new"; [ -s "$hold/packages.new" ]
+  packages "$AHEAD/env/bin/python" > "$hold/packages.new" && [ -s "$hold/packages.new" ]
 }
 say_packages() {   # what moves, a line each
   local moves
@@ -823,8 +842,8 @@ say_packages() {   # what moves, a line each
 fetch_ahead() {
   local a lock get old new of=()
   AHEAD=$(val "mktemp -d $STAGE_IN/bench-ahead.XXXXXX"); [[ "$AHEAD" == "$STAGE_IN"/bench-ahead.?????? ]] || { AHEAD=""; return 1; }
-  for a in $APPS; do
-    asf "mkdir -p $AHEAD/$a && git -C apps/$a archive ${TARGET[$a]} | tar -x -C $AHEAD/$a" || return 1
+  for a in $EVERY; do
+    asf "mkdir -p $AHEAD/$a && git -C apps/$a archive ${TARGET[$a]:-HEAD} | tar -x -C $AHEAD/$a" || return 1
     of+=("-e $AHEAD/$a")
   done
   newest_packages "${of[*]}" || return 1
@@ -897,7 +916,11 @@ if [ -n "$NODE_NEW" ]; then
   step "Node.js $NODE_NEW (the site runs on)"
   mv "$(deb "$NODE_WAS")" "$hold/" && printf 'PREV_NODE=%s\nNODE_HELD=%s\n' "$NODE_WAS" "$hold/$(basename "$(deb "$NODE_WAS")")" >> "$REC" && sync "$hold"/nodejs_*.deb "$REC" || fail "the Node.js in use could not be held for the way back. It stays, and nothing was stopped"
   NODE_SWAPPED=1
-  put_node "$(deb "$NODE_NEW")" && [ "$(node_version)" = "$NODE_NEW" ] || fail "Node.js $NODE_NEW could not be put in place. Nothing was stopped"
+  if ! put_node "$(deb "$NODE_NEW")" 300 || [ "$(node_version)" != "$NODE_NEW" ]; then     # an apt that is busy, most often: the new apps run on the old one as well
+    node_back "$REC" || fail "Node.js $NODE_NEW could not be put in place, nor the one in use put back. Nothing was stopped"
+    sed -i --follow-symlinks '/^PREV_NODE=/d; /^NODE_HELD=/d' "$REC"; rm -f -- "$hold"/nodejs_*.deb
+    echo "WARNING: Node.js $NODE_WAS: kept, as $NODE_NEW could not be put in place"
+  fi
 fi
 
 # However this run ends, killed for want of memory or by hand, its lock is free then. The guard has it next: it starts the way back

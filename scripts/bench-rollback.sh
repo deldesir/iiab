@@ -114,9 +114,9 @@ put_tools_back() {   # archive folder: the uv and bench it holds, back in place 
 }
 # Node.js is a package of NodeSource's. needrestart stays out: it would restart the services.
 node_version() { dpkg-query -W -f '${Version}' nodejs 2>/dev/null; }
-put_node() {   # .deb: that release in place of the one there now, also after an apt that was cut short
+put_node() {   # .deb seconds: that release in place of the one there now, also after an apt that was cut short; so long it waits for a busy one
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
-  apt-get -q -o DPkg::Lock::Timeout=300 install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
+  apt-get -q -o DPkg::Lock::Timeout="$2" install -y --allow-downgrades "$1" || { dpkg --configure -a; dpkg -i "$1"; }
 }
 site_conf() { python3 -c "import json,sys; print(json.load(open('$B/sites/$SITE/site_config.json')).get(sys.argv[1], ''))" "$1"; }
 key=""
@@ -354,7 +354,7 @@ if [ "$KEEP_RUNNING" != 1 ]; then
   fi
   if [ -n "$NODE_HELD" ]; then
     step "Node.js back"
-    put_node "$NODE_HELD"
+    put_node "$NODE_HELD" 60
     if [ "$(node_version)" = "$PREV_NODE" ]; then echo "Node.js $PREV_NODE"; else stays="${stays:+$stays; }Node.js could not be put back from $NODE_HELD"; echo "it could not be put back: $(node_version)"; fi
   fi
   step "python + node requirements"

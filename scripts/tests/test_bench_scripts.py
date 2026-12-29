@@ -140,12 +140,14 @@ fi
 '''
 STUBS["uv"] = r'''#!/bin/bash
 # The lab's uv: its version is the installed one, or the one of the folder it was unpacked in. A Python is
-# downloaded into the cache once, and installed from there; the release line's folder is a link to it.
+# downloaded into the cache once, and installed from there; the release line's folder is a link to it. What one
+# release of uv has fetched, another doesn't find, as with uv 0.11 and 0.14.
 echo "uv $*" >> "$LAB/calls"
 echo "${UV_OFFLINE:-0} $*" >> "$LAB/uv-offline"
 echo "${PWD##*/} $*" >> "$LAB/uv-folders"
+release=$(sed -n 's/^Version: //p' "$(dirname "$0")/../version" "$HOME/.local/share/pipx/venvs/uv/site/uv.dist-info/METADATA" 2>/dev/null | head -n 1)
 case "$1 $2" in
-  "--version "*) echo "uv $(sed -n 's/^Version: //p' "$(dirname "$0")/../version" "$HOME/.local/share/pipx/venvs/uv/site/uv.dist-info/METADATA" 2>/dev/null | head -n 1) (lab)";;
+  "--version "*) echo "uv $release (lab)";;
   "python install")
     dir=$4; v=${5:-$4}; [ "$3" = --install-dir ] || exit 2
     if [ ! -e "$UV_PYTHON_CACHE_DIR/$v" ]; then { [ "${UV_OFFLINE:-0}" = 1 ] || [ -e "$LAB/fail-get-python" ]; } && exit 2; mkdir -p "$UV_PYTHON_CACHE_DIR"; touch "$UV_PYTHON_CACHE_DIR/$v"; fi
@@ -160,13 +162,15 @@ case "$1 $2" in
     do=$2; shift 2; list="" until="9999" deps=1 apps=() want=()
     while [ $# -gt 0 ]; do case "$1" in --python) list=$(dirname "$2")/../list; shift;; --exclude-newer) until=$2; shift;; --no-deps) deps=0;; -r) while IFS= read -r l; do want+=("$l"); done; shift;; -e) apps+=("$2"); shift;; -*) ;; *) want+=("$1");; esac; shift; done
     case $do in
-      freeze) cat "$list" 2>/dev/null; exit 0;;
+      freeze) [ ! -e "$LAB/fail-list" ] || [[ "$list" != *$(cat "$LAB/fail-list")* ]] || { head -n 1 "$list"; exit 2; }; cat "$list" 2>/dev/null; exit 0;;
       check) grep -qxFf "$LAB/not-accepted" "$list" 2>/dev/null && { echo "The package \`frappe\` requires another release"; exit 1; }; exit 0;;
     esac
+    [ ${#apps[@]} -eq 0 ] || [ ! -s "$LAB/line-drops" ] || { sed -i 1d "$LAB/line-drops"; echo "error: Failed to fetch: https://pypi.org/simple/urllib3/" >&2; exit 2; }
     [ "$deps" = 0 ] || [ ! -e "$LAB/none-for" ] || [[ "${apps[*]}" != *"/$(cat "$LAB/none-for")"* ]] || { echo "No solution found" >&2; exit 1; }
-    [ ${#apps[@]} -lt 2 ] || [ "$deps" = 0 ] || [ ! -e "$LAB/apps-disagree" ] || { echo "No solution found" >&2; exit 1; }
+    [ ${#apps[@]} -lt 2 ] || [ "$deps" = 0 ] || [ ! -e "$LAB/apps-disagree" ] || { cat "$LAB/apps-disagree" >&2; exit 1; }
     [ ${#apps[@]} -eq 0 ] || [ "$deps" = 0 ] || [[ ! "$until" < "$(cat "$LAB/too-old" 2>/dev/null)" ]] || { echo "No solution found" >&2; exit 1; }
     [ ${#want[@]} -eq 0 ] || [ ! -e "$LAB/fail-pins-offline$UV_OFFLINE" ] || exit 2
+    if [ "${UV_OFFLINE:-0}" = 1 ]; then [ -e "$LAB/fetched-by-$release" ] || exit 1; else touch "$LAB/fetched-by-$release"; fi
     # an app brings the newest release that the index holds until that day
     [ ${#apps[@]} -eq 0 ] || [ "$deps" = 0 ] || while read -r p day; do [[ "$day" > "$until" ]] || want+=("$p"); done < <(cat "$LAB/index" 2>/dev/null)
     for p in "${want[@]}"; do n=${p%%[ =]*}; sed -i "/^$n\(==\| @ \)/d" "$list"; echo "$p" >> "$list"; done
@@ -219,7 +223,7 @@ STUBS["apt-get"] = r'''#!/bin/bash
 echo "apt-get $* NEEDRESTART_SUSPEND=${NEEDRESTART_SUSPEND-}" >> "$LAB/calls"
 case " $* " in
   *" download "*) for a in "$@"; do case "$a" in nodejs=*) v=${a#nodejs=}; [ "$v" = "$(cat "$LAB/node")" ] && [ -e "$LAB/node-gone" ] && exit $(cat "$LAB/node-gone"); echo "$v" > "nodejs_${v}_$(/usr/bin/dpkg --print-architecture).deb";; esac; done;;
-  *" install "*.deb*) [ ! -e "$LAB/fail-apt" ] || exit 100; v=$(cat "${*: -1}"); [ -e "$LAB/fail-node-$v" ] || printf %s "$v" > "$LAB/node";;
+  *" install "*.deb*) [ ! -e "$LAB/fail-apt" ] || exit 100; v=$(cat "${*: -1}"); [ -e "$LAB/fail-node-$v" ] || printf %s "$v" > "$LAB/node"; [ ! -e "$LAB/node-lost" ] || : > "$LAB/node"; . "$LAB/end-caller"; end_caller put-node;;
 esac
 exit 0
 '''

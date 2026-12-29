@@ -237,7 +237,7 @@ Two more things move with a release, and nobody names their versions:
   different versions of one package, they're installed one by one and the last one wins, as `bench` does.
 - **Node.js** goes to the newest version of its line that NodeSource offers. The realtime service has
   to answer on it first, on a port of its own, and it's put in while the site runs on. The version in use
-  is downloaded beside it for the way back. When it can't be had, or the service doesn't answer,
+  is downloaded beside it for the way back. When it can't be had or put in place, or the service doesn't answer,
   Node.js stays and a line that starts with `WARNING` says why. Another line (`nodejs_version`) is the
   `nodejs` role's to bring.
 
