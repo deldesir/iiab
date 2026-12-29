@@ -34,7 +34,7 @@ done < <(systemctl list-unit-files 'ai-gateway-*.timer' --no-legend 2>/dev/null 
 while read -r u; do
     [ -z "$u" ] && continue
     add "failed unit: $u"
-done < <(systemctl --failed --no-legend 2>/dev/null | awk '/ai-gateway|second-brain/{print $1}')
+done < <(systemctl --failed --no-legend --plain 2>/dev/null | awk '/ai-gateway|second-brain/{print $1}')
 
 # ── (b) backup fresh + restorable ───────────────────────────────────────────
 latest=$(ls -1d "$BK"/20* 2>/dev/null | sort | tail -1)
