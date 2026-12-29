@@ -447,7 +447,8 @@ fleet keys trust multipass multipass.pub --box practice --account ubuntu
 Every practice box needs that one before its next check. multipass signs in to a VM as `ubuntu`, with a key
 of its own, and a rehearsal refuses a box that reads CRIT. The line to list stands in the VM, and the computer
 that runs it reads it with `multipass exec NAME -- cat /home/ubuntu/.ssh/authorized_keys > multipass.pub`.
-The file must hold that one line.
+The file must hold that one line. The same key also stands in root's file of a new VM, behind
+`command="echo 'Please login as the user …`: that line is taken off by hand.
 
 ### The hub's own key
 
