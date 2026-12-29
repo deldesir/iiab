@@ -66,8 +66,6 @@
     state: present
   become: true
 
-- name: Ensure pgvector for the knowledge app
-  ansible.builtin.include_tasks: pgvector.yml
 - name: Ensure bun for the components build
   ansible.builtin.include_tasks: bun.yml
 - name: Install Valkey/Redis
@@ -220,3 +218,12 @@
 
 - name: Install RapidPro Binaries (Universal)
   ansible.builtin.include_tasks: install_binary.yml
+
+# static.yml reads in its go.mod which release of the flow editor's docs to fetch; ai-update keeps it current
+- name: Clone the Mailroom source, when it is missing
+  ansible.builtin.git:
+    repo: "{{ rapidpro_mailroom_repo }}"
+    dest: "{{ rapidpro_mailroom_src_dir }}"
+    version: "{{ rapidpro_mailroom_version }}"
+    update: false
+  become: true
