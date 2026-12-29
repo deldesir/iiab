@@ -30,7 +30,19 @@ There is no port and no web page, and no timer unless `git_files_timers` asks fo
         calendar: "*-*-* 02:10:00"     # as systemd writes a time
         timeout: 30min                 # an hour by default
 
-Each runs as root from a systemd timer named `git-files-NAME`, and `journalctl -u git-files-NAME` shows its runs. A timer that leaves the list is stopped and its two files are removed at the next role run.
+(4) Optional, packages of the system that the files need:
+
+    git_files_packages: [python3-yaml]
+
+(5) Optional, files that hold secrets, whose content is kept in local_vars and in no repository (see "Secrets" below):
+
+    git_files_secrets:
+      - dest: /root/.config/tidy/settings.json
+        content:
+          user: someone
+          password: "..."
+
+Each timer's command runs as root from a systemd timer named `git-files-NAME`, and `journalctl -u git-files-NAME` shows its runs. A timer that leaves the list is stopped and its two files are removed at the next role run.
 
 A private repository is cloned with root's own git credentials on the box; the role adds none.
 
@@ -47,6 +59,20 @@ A file whose name ends in `.json` is read before anything is copied. One that do
 The clone's git folder keeps a record of what the role copied to each place (`.git/git-files-copied.json`), written once every copy of a run is done. Before it copies anything, the role compares each file on the box with that record and with the version it is about to copy. A file that matches neither was changed on the box (for a place the role never copied to, only the version about to be copied counts), and the role stops without copying anything, naming the file. Bring the change into the repository and run the role again; or set `git_files_overwrite: True` for one run to copy over it. A run that stops halfway leaves the record as it was. In check mode (`--check`) the role reports the same changes against the version the clone is on; it needs the clone of a first run.
 
 A file that a program on the box also writes to stops the run each time that program changes it; keep such a file out of the list.
+
+## Secrets
+
+A file of `git_files_secrets` is written from local_vars at every run, with mode 0600, and its folder is made for root alone when it doesn't exist. A `content` with keys, or a list, is written as JSON, and a text is written as it stands. Change it in local_vars, since a change made in the file itself is written over. The role doesn't show the content: when such a file can't be written, Ansible only says that the output was hidden.
+
+`iiab-diagnostics` copies `local_vars.yml` into a file that everyone on the box can read. It masks a line whose key ends in `password`, `passphrase` or `psk` and nothing else, so give such a name to every secret, on a line of its own that doesn't start with a dash. Write the value in quotes on that same line. A secret that holds `{{` or `{%` needs the tag `!unsafe` before the quotes, since Ansible otherwise takes it for a template and shows the line in its error.
+
+A mistake in the quotes makes Ansible print that line too, before the role starts. This prints only where the mistake is, and nothing when there is none:
+
+    python3 -Ic 'import yaml; yaml.compose(open("/etc/iiab/local_vars.yml"))' 2>&1 | grep -o 'line [0-9]*, column [0-9]*' | tail -1
+
+Delete a secret that is no longer used instead of commenting it out, since a line that starts with `# ` isn't masked.
+
+A file that leaves the list stays on the box, like any other file here, until it's deleted by hand.
 
 ## Update It
 

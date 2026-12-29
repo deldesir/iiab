@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""go-on: starts the assistant again on this machine, from the sealed copies beside this program, once its server is lost.
+
+    sudo ./go-on                 put the newest copy in place, then start a session on it
+    sudo ./go-on --look          how old the copies are, and what was written here since the start; changes nothing
+    sudo ./go-on --back          once the server answers again: seal what was written here since the start in back-STAMP.tar.gpg
+                                 beside the copies, for a session on the server to fetch
+    sudo ./go-on --practice      a session on the copy while the server is alive, in the memory of this machine and never on its disk;
+                                 all of it is gone when the session ends
+    sudo ./go-on --try FOLDER    a try, in a new FOLDER that can be thrown away: puts all in place there and starts nothing;
+                                 with `-- WORDS`, now or later, it runs them there
+    sudo ./go-on -- WORDS        run WORDS in place of a session, such as `-- claude --resume ID` or `-- bash`
+    ./go-on --as NAME            for one who logged in as root: the account the session runs as
+    ./go-on --place FOLDER       put it there, on a disk with more room; the next starts find it by themselves
+    ./go-on --lost               the server was given up, and another machine answers at its old address: don't ask it
+
+- It refuses while the server still answers, since work would go on in two places that then drift apart. It refuses without the
+  internet too, where a server that is alive can't be told from one that is lost. A server that answers and can't be used has to be
+  switched off first, where it is rented.
+- The copy lies in one folder of its own, PLACE. A session sees the parts of it under the paths they had on the server, in a view
+  of its own (its own mounts, processes and /tmp), so this machine keeps its files, and every other program goes on seeing those.
+  An account that may use sudo can still leave that view.
+- The session runs as the account that called sudo, or the one named with --as. It needs Claude Code installed for that
+  account, and asks once to sign in.
+- The passphrase is read from the file this machine has for its own backups. Where there is none, or another one, it is asked for
+  and written nowhere, and PLACE then lies on an encrypted file, PLACE.locked, that the same passphrase opens. It is closed when the
+  session ends, or the terminal is closed.
+- A second start goes on with what is in PLACE, and never lays an old copy over new work. One session is at work at a time.
+
+Sent here by second-brain-copies, each time it changes.
+"""
+import argparse
+import contextlib
+import datetime
+import errno
+import fcntl
+import getpass
+import gzip
+import io
+import json
+import multiprocessing
+import os
+import pwd
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(os.environ.get("GO_ON_COPIES", Path(__file__).resolve().parent))
+PASSPHRASE = Path(os.environ.get("GO_ON_PASSPHRASE", "/etc/iiab/fleet-backup.passphrase"))
+SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+PLACES = [Path(one) for one in os.environ.get("GO_ON_PLACE", "/library/go-on /var/lib/go-on").split()]
+LOOKS, WAIT = 3, float(os.environ.get("GO_ON_WAIT", 20))     # the server is tried so many times, so many seconds apart
+PRACTICE = Path("/run/go-on-practice")
+ELSEWHERE = "go-on.place"    # beside the copies: the folder named with --place
+STARTED, FILES = "started.json", "started-files.json"
+HELD = []                    # the lock; what runs in the session holds it too
+ROOM = 5 << 30               # bytes that stay free on this machine
+GROWS = 4                    # the copies are so many times larger once they are open, at most
+NO_ROOM = (errno.ENOSPC, errno.EDQUOT, errno.EIO)
+# what never goes back to the server: logins, and what a program can make again
+STAYS = {".credentials.json", ".git-credentials", ".netrc", ".ssh", ".gnupg", ".cache", ".npm", "__pycache__", ".config/gh"}
+LEFT_OUT = "[picture left out]"
+INTERNET = ("api.anthropic.com:443", "github.com:443")
+
+
+def stop(why):
+    sys.exit(f"go-on: {why}")
+
+
+def moment(name):
+    found = re.search(r"-(\d{8}T\d{6}Z)(?:-\d+)?\.tar\.gpg$", name)
+    try:
+        return datetime.datetime.strptime(found[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc) if found else None
+    except ValueError:           # digits that are no date
+        return None
+
+
+def ago(made):
+    hours = (datetime.datetime.now(datetime.timezone.utc) - made).total_seconds() / 3600
+    return f"{hours * 60:.0f} minutes" if hours < 1 else f"{hours:.0f} hours" if hours < 48 else f"{hours / 24:.0f} days"
+
+
+def day(made):
+    return f"{made.astimezone():%A %-d %B %Y, %H:%M}"
+
+
+def copies():
+    """(the newest copy of the memory, {id: the newest copy of that conversation})"""
+    soon = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)      # one from later was made while a clock was wrong
+    memory = max((p for p in HERE.glob("assistant-*.tar.gpg") if moment(p.name) and p.stat().st_size), key=lambda p: (moment(p.name) < soon, moment(p.name)), default=None)
+    found = {}
+    for p in sorted((p for p in (HERE / "records").glob("*.tar.gpg") if moment(p.name) and p.stat().st_size), key=lambda p: moment(p.name)):
+        found[p.name.split("-")[0]] = p
+    return memory, found
+
+
+def answers(address):
+    host, port = address.rsplit(":", 1)
+    try:
+        socket.create_connection((host.strip("[]"), int(port)), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
+def server_is_lost(about):
+    """Stops unless the server is out of reach and the internet is not."""
+    hub = about.get("hub") or stop("the copy doesn't say where its server answers, so nothing tells whether it is lost")
+    for turn in range(LOOKS):
+        for address in hub:
+            if answers(address):
+                stop(f"the server still answers at {address}, so nothing was started here. Work on the server. If it answers and can't be used, "
+                     "switch it off where it is rented, and run this again. If the server was given up and another machine has its address by now, add --lost.")
+        if turn < LOOKS - 1:
+            print(f"the server doesn't answer, look {turn + 1} of {LOOKS}", flush=True)
+            time.sleep(WAIT)
+    if not any(answers(address) for address in about.get("internet", INTERNET)):
+        stop("this machine has no internet, so it can't tell whether the server is lost, and a session needs it anyway")
+    print("the server doesn't answer, and the internet does")
+
+
+# opening the copies
+
+def unsealed(path, phrase):
+    """What a sealed file holds, as a stream of its tar."""
+    gpg = subprocess.Popen(["gpg", "--batch", "--quiet", "--no-tty", "--no-autostart", "--homedir", os.environ["GO_ON_GPG"], "--pinentry-mode", "loopback", "--passphrase-fd", "0",
+                            "--decrypt", str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    gpg.stdin.write(phrase.encode() + b"\n")
+    gpg.stdin.close()
+    return gpg
+
+
+def look_inside(memory, phrase):
+    """What the server noted for this program, or None when the passphrase doesn't open the copy."""
+    gpg = unsealed(memory, phrase)
+    try:
+        with tarfile.open(fileobj=gpg.stdout, mode="r|") as tar:
+            first = tar.next()
+            about = json.load(tar.extractfile(first)) if first and first.name == "go-on.json" else None
+    except (tarfile.TarError, ValueError, EOFError):
+        about = None
+    gpg.stdout.close()
+    gpg.kill()
+    gpg.wait()
+    if about:
+        for key in ("home", "folder", "places", "hub", "made"):
+            if not about.get(key):
+                stop(f"{memory.name} doesn't say what `{key}` is, so it can't be put in place")
+        for key in ("home", "folder"):
+            if not any(Path(about[key]).is_relative_to(one) for one in about["places"]):
+                stop(f"{about[key]} is under none of {', '.join(about['places'])}, so the session would work in this machine's own folder")
+    return about
+
+
+def the_passphrase(memory, place):
+    """(it, whether it was typed, what the server noted). Stops when none opens the copy."""
+    own = PASSPHRASE.read_text().split("\n")[0] if PASSPHRASE.exists() else None
+    if box(place).exists() and not (place / STARTED).exists():      # what was written here goes first, and it may have an older passphrase than the newest copy
+        def opens(phrase):
+            return not subprocess.run(["cryptsetup", "open", "--test-passphrase", "--key-file=-", str(box(place))], input=phrase.encode(), capture_output=True).returncode
+        phrase = own if own and opens(own) else getpass.getpass("The passphrase of the backups, as it was at the first start here: ").strip()
+        if not opens(phrase):
+            stop(f"that passphrase doesn't open {box(place)}, where the work done here lies")
+        return phrase, True, look_inside(memory, phrase)
+    if own:
+        if about := look_inside(memory, own):
+            return own, False, about
+        print("the passphrase this machine has for its own backups doesn't open the copy")
+    phrase = getpass.getpass("The passphrase of the backups: ").strip()
+    about = look_inside(memory, phrase) or stop(f"{memory.name} doesn't open: the passphrase is another one, or the file is damaged. Move a damaged one away, and the one before it is taken")
+    return phrase, True, about
+
+
+def with_words(block):
+    """A picture that was left out can't be sent again, so words stand where it was."""
+    if isinstance(block, dict):
+        source = block.get("source")
+        if isinstance(source, dict) and source.get("data") == LEFT_OUT:
+            return {"type": "text", "text": LEFT_OUT}
+        return {key: with_words(value) for key, value in block.items()}
+    return [with_words(one) for one in block] if isinstance(block, list) else block
+
+
+def helper():
+    """It ends when this program says so, and by no key of the terminal."""
+    for one in SIGNALS:
+        signal.signal(one, signal.SIG_DFL if one == signal.SIGTERM else signal.SIG_IGN)
+
+
+def conversation(path, phrase, folder, others):
+    """Put one saved conversation where the app looks for it, or in `others` when another program wrote it: (its id or its file, its
+    name, its day), or the name of a copy that doesn't open."""
+    gpg, part, short = unsealed(path, phrase), Path(folder, path.name + ".part"), path.name.split("-")[0]
+    try:
+        with tarfile.open(fileobj=gpg.stdout, mode="r|") as tar:
+            member = tar.next()
+            full, title = None, ""
+            with gzip.open(tar.extractfile(member)) as lines, part.open("wb") as out:
+                for line in lines:               # gigabytes in all, so most lines are only looked at as bytes
+                    if not full and (found := re.search(rb'"sessionId":\s*"(%s[0-9a-f-]{28})"' % short.encode(), line)):
+                        full = found[1].decode()
+                    if b'"customTitle"' in line:
+                        title = next(iter(re.findall(r'"customTitle":\s*"([^"]+)"', line.decode(errors="replace"))), title)
+                    out.write(json.dumps(with_words(json.loads(line))).encode() + b"\n" if LEFT_OUT.encode() in line else line)
+        while gpg.stdout.read(1 << 20):      # to the end, so that gpg says whether the file was whole
+            pass
+        if gpg.wait():
+            raise ValueError
+        plain = os.path.basename(member.name).removesuffix(".gz")
+        place = Path(folder, full + ".jsonl") if full else Path(others, plain)
+        part.replace(place)
+        os.utime(place, (member.mtime, member.mtime))
+        return full or f"{others.name}/{plain}", title or re.sub(r"^\d{4}-\d\d-\d\d-|-[0-9a-f]+\.jsonl$", "", plain), datetime.date.fromtimestamp(member.mtime).isoformat()
+    except (tarfile.TarError, OSError, EOFError, ValueError, AttributeError) as e:
+        gpg.kill()
+        gpg.wait()
+        part.unlink(missing_ok=True)
+        if getattr(e, "errno", None) in NO_ROOM:         # the fault of this disk, and not of the copy
+            raise
+        return path.name
+
+
+# putting them in place
+
+NOTE = """# You go on from a copy
+
+{what} You run on {host}, from the copy of {made} ({ago} old at the start). What happened on the server after that is not here.
+
+## What is here
+
+- The memory, the rules, the skills and the notes named in the copy, under the paths they had.
+- `{folder}/conversations.md`: the {count} saved conversations, each with its day and its id. `claude --resume ID` opens one. To read one,
+  search `{home}/.claude/projects/{slug}/ID.jsonl`. One that another program wrote stands there with its file instead, and can only be read.
+- `{folder}/open-issues.md`: the open issues with their next step, as they stood at the time of the copy; `open-issues.json` beside it holds
+  the text of each. GitHub knows better once someone signed in (`gh auth login`).
+
+## What is not here
+
+- The services, their data and the repositories. A repository comes back from GitHub.
+- No password, key or login was in the copy.
+- The nightly snapshot `second-brain-DATE.tar.gpg`, where this machine has one, lies sealed in {copies}. Take one part out of it only when it
+  is needed, by its name: `gpg -d FILE | tar x DATE/NAME`. A part the rules close stays closed here too.
+
+## How to work here
+
+- This machine has work of its own. In this session its folders {places} are hidden behind those of the copy, and
+  nothing of it is changed, restarted or installed without the owner's word.
+- Rules about the server's services, roles and timers wait until there is a server again.
+- When the server answers again, stop here. What was written since the start lies in {place}, and it goes back to the server before a
+  session works there. Outside this session, `sudo {copies}/go-on --look` lists it and `--back` seals it in one file for the server.
+  Two sessions never go on side by side.
+"""
+A_TRY = "THIS IS A TRY, and the server is alive: write nothing outside this copy, on GitHub neither, and send nothing to anybody."
+
+
+def put_in_place(place, memory, saved, about, phrase, a_try):
+    """Unpack into a folder beside `place` that takes its name at the end, so that a cut leaves nothing half done."""
+    part = place / "part"
+    shutil.rmtree(part, ignore_errors=True)
+    part.mkdir(parents=True, mode=0o700)
+    gpg, why = unsealed(memory, phrase), ""
+    try:
+        with tarfile.open(fileobj=gpg.stdout, mode="r|") as tar:
+            tar.extractall(part, filter="tar")
+        while gpg.stdout.read(1 << 20):
+            pass
+    except (tarfile.TarError, EOFError) as e:
+        why = f" ({e})"
+        gpg.kill()
+    gpg.stdout.close()
+    if gpg.wait() or why:
+        stop(f"{memory.name} is damaged{why}: move it away, and the one before it is taken")
+    home, folder = about["home"], about["folder"]
+    slug = re.sub(r"[^A-Za-z0-9]", "-", folder)
+    talks = part / home.strip("/") / ".claude/projects" / slug
+    others = part / folder.strip("/") / "conversations"
+    for one in (talks, others):
+        one.mkdir(parents=True, exist_ok=True)
+    print(f"opening {len(saved)} saved conversations", flush=True)
+    with multiprocessing.get_context("fork").Pool(min(4, os.cpu_count() or 1), helper) as pool:      # an end in between ends the helpers too
+        done = pool.starmap(conversation, [(path, phrase, talks, others) for path in saved.values()], chunksize=1)
+    opened, bad = sorted((one for one in done if isinstance(one, tuple)), key=lambda one: one[2], reverse=True), [one for one in done if isinstance(one, str)]
+    work = others.parent
+    (work / "conversations.md").write_text("# The saved conversations, the newest first\n\n" + "".join(f"- {when} {title}: `{full}`\n" for full, title, when in opened)
+                                           + "".join(f"- {name} did not open\n" for name in bad))
+    for name in ("open-issues.md", "open-issues.json"):
+        if (part / name).exists():
+            (part / name).replace(work / name)
+    made = datetime.datetime.fromisoformat(about["made"])
+    (work / "GO-ON.md").write_text(NOTE.format(
+        what=A_TRY if a_try else "The server you worked on is lost, or can't be reached.", host=socket.gethostname(), made=day(made), ago=ago(made), folder=folder, home=home,
+        slug=slug, count=len(opened), copies=HERE, places=", ".join(about["places"]), place=place))
+    for one in about["places"]:
+        (part / one.strip("/")).mkdir(parents=True, exist_ok=True)
+    (part / "go-on.json").unlink()
+    for one in part.iterdir():
+        shutil.rmtree(place / one.name, ignore_errors=True)
+        one.replace(place / one.name)
+    part.rmdir()
+    if bad:
+        print(f"WARNING: {len(bad)} conversations did not open: {', '.join(bad)}")
+    return len(opened)
+
+
+def give(place, account):
+    """All of it belongs to the account the session runs as."""
+    for root, folders, files in os.walk(place):
+        for one in [root, *(os.path.join(root, name) for name in folders + files)]:
+            os.chown(one, account.pw_uid, account.pw_gid, follow_symlinks=False)
+
+
+def files(place):
+    """{path: [size, time]} of what lies in the place, and {path: [target]} of its links."""
+    found = {}
+    for root, folders, names in os.walk(place):
+        goes = [one for one in folders + names if one not in STAYS and f"{Path(root).name}/{one}" not in STAYS and one not in (STARTED, FILES) and not one.startswith(".claude.json")]
+        folders[:] = [one for one in folders if one in goes]
+        for one in goes:
+            path = Path(root, one)
+            if path.is_symlink():
+                found[str(path.relative_to(place))] = [os.readlink(path)]
+            elif path.is_file():
+                about = path.stat()
+                found[str(path.relative_to(place))] = [about.st_size, about.st_mtime_ns]
+    return found
+
+
+def written(place):
+    """(the files that are new or changed since the start, those that went)"""
+    before, after = json.loads((place / FILES).read_text()), files(place)
+    return sorted(one for one in after if after[one] != before.get(one)), sorted(set(before) - set(after))
+
+
+def back(place, phrase):
+    """Seal what was written since the start beside the copies, for the server."""
+    changed, gone = written(place)
+    out, went = HERE / f"back-{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}.tar.gpg", []
+    part = out.with_name(out.name + ".part")     # it gets its name once it is whole
+    asks, tells = os.pipe()
+    os.write(tells, phrase.encode() + b"\n")
+    os.close(tells)
+    with part.open("wb") as f:
+        gpg = subprocess.Popen(["gpg", "--batch", "--quiet", "--no-tty", "--no-autostart", "--homedir", os.environ["GO_ON_GPG"], "--pinentry-mode", "loopback", "--symmetric",
+                                "--cipher-algo", "AES256", "--s2k-count", "65011712", "--passphrase-fd", str(asks)], stdin=subprocess.PIPE, stdout=f, pass_fds=[asks])
+        try:
+            with tarfile.open(fileobj=gpg.stdin, mode="w|") as tar:
+                for one in changed:
+                    try:                         # read whole first, since a session may be writing it
+                        about, held = tar.gettarinfo(place / one, arcname=one), b"" if (place / one).is_symlink() else (place / one).read_bytes()
+                    except FileNotFoundError:
+                        went.append(one)
+                        continue
+                    if about.isreg() or about.islnk():
+                        about.type, about.linkname, about.size = tarfile.REGTYPE, "", len(held)
+                    tar.addfile(about, io.BytesIO(held))
+                changed = [one for one in changed if one not in went]
+                note = json.dumps({"from": socket.gethostname(), "copy": started_from(place)["copy"], "changed": changed, "deleted": gone, "went": went}, indent=1).encode()
+                about = tarfile.TarInfo("back.json")      # the last one, so that a file with it is a whole one
+                about.size = len(note)
+                tar.addfile(about, io.BytesIO(note))
+            gpg.stdin.close()
+            if gpg.wait():
+                raise OSError(errno.EIO, "gpg could not seal it")
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            gpg.kill()
+            part.unlink(missing_ok=True)
+            raise
+        finally:
+            os.close(asks)
+    part.replace(out)
+    print(f"{len(changed)} files written here since the start, and the names of {len(gone)} deleted ones, are sealed in {out}\n"
+          "Logins and caches are not among them.\n"
+          f"On the server, a session takes them into a new folder, compares and merges: ssh THIS-MACHINE cat {out} | gpg -d | tar x -C FOLDER")
+
+
+def started_from(place):
+    try:
+        return json.loads((place / STARTED).read_text())
+    except ValueError:
+        stop(f"{place / STARTED} is damaged. What was written here is still in {place}; keep that folder, and ask a session on another machine to look at it")
+
+
+def tell(place):
+    started, (changed, gone) = started_from(place), written(place)
+    print(f"{'a try' if started['try'] else 'started here'} from {started['copy']}; {len(changed)} files written and {len(gone)} deleted since, in {place}:")
+    print("\n".join([*(f"  {one}" for one in changed), *(f"  {one} (deleted)" for one in gone)]))
+
+
+# an encrypted place, for a machine that has no passphrase of its own
+
+def run(*words, given=None):
+    r = subprocess.run(words, input=given, capture_output=True)
+    if r.returncode:
+        stop(f"{words[0]}: {r.stderr.decode(errors='replace').strip()[-300:]}")
+
+
+def box(place):
+    return place.with_name(place.name + ".locked")
+
+
+def locked(place, phrase):
+    """Mount `place` from the encrypted file beside it, made the first time."""
+    name, whole = "go-on-" + re.sub(r"\W", "-", str(place).strip("/")), box(place)
+    if os.path.ismount(place):
+        return name
+    if not shutil.which("cryptsetup"):
+        stop("this machine has no passphrase file, so the copy has to lie encrypted here, and cryptsetup is missing: sudo apt install cryptsetup")
+    place.mkdir(parents=True, exist_ok=True, mode=0o700)
+    new, part = not whole.exists(), whole.with_name(whole.name + ".part")
+    if Path("/dev/mapper", name).exists():       # left by a start that was cut
+        run("cryptsetup", "close", name)
+    try:
+        if new:
+            with part.open("wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.truncate(min(100 << 30, int(shutil.disk_usage(place).free * 0.8)))      # it takes room only as it fills
+            run("cryptsetup", "-q", "luksFormat", "--type", "luks2", "--key-file=-", str(part), given=phrase.encode())
+        run("cryptsetup", "open", "--key-file=-", str(part if new else whole), name, given=phrase.encode())
+        if new:
+            run("mkfs.ext4", "-q", f"/dev/mapper/{name}")
+            part.replace(whole)                  # before anything is written in it
+        run("mount", f"/dev/mapper/{name}", str(place))
+    except BaseException:
+        subprocess.run(["umount", str(place)], capture_output=True)
+        subprocess.run(["cryptsetup", "close", name], capture_output=True)
+        raise
+    return name
+
+
+def in_memory(place, needs):
+    """A disk that is only memory, for a practice."""
+    with open("/proc/meminfo") as f:
+        free = int(re.search(r"MemAvailable:\s+(\d+)", f.read())[1]) * 1024
+    if free < needs:
+        stop(f"a practice needs {needs / (1 << 30):.0f} GB of free memory, and {free / (1 << 30):.0f} are. Close other programs, or use --try FOLDER")
+    place.mkdir(exist_ok=True, mode=0o700)
+    run("mount", "-t", "tmpfs", "-o", f"size={needs + ROOM + (1 << 20)},mode=700,noswap", "tmpfs", str(place))
+
+
+def deaf():
+    """No second signal cuts the clean-up short."""
+    for one in SIGNALS:
+        signal.signal(one, signal.SIG_IGN)
+
+
+def lock(place, name):
+    deaf()
+    for words in [["umount", str(place)]] + ([["cryptsetup", "close", name]] if name else []):
+        for _ in range(20):                      # a session that was cut takes a moment to be gone
+            if not subprocess.run(words, capture_output=True).returncode:
+                break
+            time.sleep(0.5)
+        else:
+            print(f"WARNING: {place} is still open; restart this machine to close it")
+            return
+
+
+# the session
+
+INSIDE = """set -e
+place=$1 user=$2 home=$3 folder=$4 own=$5 tmp=$6; shift 6
+# Claude Code itself stays the one of this machine. It goes first: a home of the same name is hidden after the next line.
+[ ! -L "$place$home/.local" ] || { echo "go-on: $place$home/.local is a link, and nothing is laid over that" >&2; exit 1; }
+[ ! -d "$own/.local" ] || { install -d -o "$user" "$place$home/.local"; mount --bind "$own/.local" "$place$home/.local"; }
+# From inside $place, by names that start there: a place under one of the folders stays in reach after that one is hidden.
+cd "$place"
+[ "$tmp" = shared ] || mount -t tmpfs -o mode=1777 tmpfs /tmp      # what a session writes there is gone with it
+while [ "$1" != -- ]; do mount --no-canonicalize --rbind "./$1" "/$1"; shift; done; shift
+cd "$folder"
+exec runuser -u "$user" -- env HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin" "$@"
+"""
+
+
+def has_claude(account):
+    return any(os.access(Path(at, "claude"), os.X_OK) for at in (Path(account.pw_dir, ".local/bin"), "/usr/local/bin", "/usr/bin"))
+
+
+def session(place, about, account, words):
+    places, made = [one.strip("/") for one in about["places"]], []
+    for one in places:                           # a mount needs a folder under it
+        for folder in [*reversed(Path("/", one).parents), Path("/", one)]:
+            if not folder.exists():
+                folder.mkdir()
+                folder.chmod(0o755)
+                made.append(folder)
+    tmp = "shared" if any(Path("/", one).is_relative_to("/tmp") for one in places) else "own"      # noqa: S108
+    signal.signal(signal.SIGINT, lambda *_: None)      # Ctrl-C is for what runs in the session
+    try:
+        return subprocess.run(["unshare", "--mount", "--propagation", "private", "--pid", "--fork", "--kill-child", "--mount-proc", "sh", "-c", INSIDE, "go-on", str(place),
+                               account.pw_name, about["home"], about["folder"], account.pw_dir, tmp, *places, "--", *words], pass_fds=HELD).returncode
+    finally:
+        for folder in reversed(made):
+            try:
+                folder.rmdir()
+            except OSError:                      # something else uses it by now
+                pass
+
+
+def the_place():
+    """The one named with --place, or the one that was used before, else the first whose disk is there."""
+    if (HERE / ELSEWHERE).exists():
+        return Path((HERE / ELSEWHERE).read_text().strip())
+    return next((one for one in PLACES if (one / STARTED).exists() or box(one).exists()), next((one for one in PLACES if one.parent.is_dir()), PLACES[-1]))
+
+
+@contextlib.contextmanager
+def only_one(matters):
+    """Holds the folder of the copies, so that no second start goes on beside this one."""
+    held = os.open(HERE, os.O_RDONLY)
+    try:
+        if matters:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            HELD[:] = [held]
+        yield
+    except BlockingIOError:
+        stop("a session is at work here already. Go on in that one, or end it first")
+    finally:
+        os.close(held)
+
+
+def begin(args, place, memory, saved, about, phrase, account):
+    """Put the copy in place, unless it is there already."""
+    a_try, started = args.a_try is not None, place / STARTED
+    if started.exists():
+        before = started_from(place)
+        if before["try"] != a_try:
+            stop(f"{place} holds {'a try, and no real work. Throw it away' if before['try'] else 'real work, and no try. Name a new folder'}")
+        if before["copy"] != memory.name:
+            past = place.with_name(f"{place.name}-{datetime.date.today()}-{int(time.time()) % 86400}")
+            old = [box(place), box(past)] if box(place).exists() else [place, past]
+            stop(f"a newer copy came after the start here, so the server was back. {len(written(place)[0])} files were written here since. `go-on --back` seals them, and they go "
+                 f"back to the server first. Then move the old ones away and run this again: mv {old[0]} {old[1]}")
+        print(f"going on with what was put in place from {before['copy']}")
+        give(place, account)
+        return
+    place.mkdir(parents=True, exist_ok=True, mode=0o700)
+    count = put_in_place(place, memory, saved, about, phrase, a_try)
+    give(place, account)
+    (place / FILES).write_text(json.dumps(files(place)))
+    os.sync()
+    started.write_text(json.dumps({"copy": memory.name, "try": a_try}))
+    os.sync()
+    print(f"in place in {place}, with {count} conversations")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--look", action="store_true", help="how old the copies are, and what was written here since the start; changes nothing")
+    parser.add_argument("--back", action="store_true", help="seal what was written here since the start in one file, for the server")
+    parser.add_argument("--practice", action="store_true", help="a session on the copy while the server is alive, in memory only; all of it is gone at the end")
+    parser.add_argument("--try", dest="a_try", metavar="FOLDER", help="put all in place in a new folder that can be thrown away, and start nothing")
+    parser.add_argument("--as", dest="account", metavar="NAME", default=os.environ.get("SUDO_USER"), help="the account the session runs as")
+    parser.add_argument("--place", metavar="FOLDER", help="where to put it, on a disk with more room; the next starts find it by themselves")
+    parser.add_argument("--lost", action="store_true", help="the server was given up, and another machine answers at its old address: don't ask it")
+    parser.add_argument("words", nargs="*", help="what to run in place of a session")
+    args = parser.parse_args()
+    if os.geteuid():
+        stop("run it with sudo")
+    if args.practice:
+        args.a_try = str(PRACTICE)
+    if args.a_try == "" or args.place == "":
+        stop("--try and --place need the name of a folder")
+    if not shutil.which("gpg"):
+        stop("gpg is missing: sudo apt install gpg")
+    os.umask(0o077)
+
+    def end(number, _):
+        deaf()
+        sys.exit(128 + number)
+    for one in SIGNALS:                          # a closed terminal ends the session and locks the place, as its own end does
+        signal.signal(one, end)
+    memory, saved = copies()
+    if not memory:
+        stop(f"there is no copy of the memory in {HERE}")
+    newest = max((moment(p.name) for p in saved.values()), default=None)
+    print(f"the memory and the rules: {day(moment(memory.name))}, {ago(moment(memory.name))} ago")
+    print(f"the saved conversations: {len(saved)}" + (f", the newest of {day(newest)}" if newest else ""))
+    if args.place:
+        if (the_place() / STARTED).exists() or box(the_place()).exists():
+            stop(f"there is work in {the_place()} already, so no other place is taken")
+        (HERE / ELSEWHERE).write_text(str(Path(args.place).resolve()) + "\n")
+    place, only_read = Path(args.a_try).resolve() if args.a_try else the_place(), args.look or args.back
+    is_open = (place / STARTED).exists()
+    if only_read and not is_open and not box(place).exists():
+        print("never started here")
+        return 0 if args.look else 1
+    if args.look and is_open:
+        tell(place)
+        return 0
+    account = None
+    if not only_read:
+        if not is_open and not box(place).exists() and args.a_try and place.exists() and any(place.iterdir()):
+            stop(f"{place} is not empty; a try takes a new folder")
+        if not args.account:
+            stop("say which account of this machine the session runs as: --as NAME")
+        try:
+            account = pwd.getpwnam(args.account)
+        except KeyError:
+            stop(f"this machine has no account {args.account}")
+        if not args.words and (args.practice or not args.a_try) and not has_claude(account):
+            stop(f"Claude Code is missing. Install it as {account.pw_name}, then run this again: curl -fsSL https://claude.ai/install.sh | bash")
+    with only_one(not (only_read and is_open)), tempfile.TemporaryDirectory(prefix="go-on-") as gpg_home:      # what a session has open can be read beside it
+        os.environ["GO_ON_GPG"] = gpg_home
+        phrase, typed, about = the_passphrase(memory, place)
+        if not only_read and not about:
+            stop(f"the newest copy here has another passphrase than the work done here, so the server was back. `sudo {HERE}/go-on --back` seals that work, and it goes back to the server "
+                 f"first. Then move {box(place)} away, and run this again")
+        if not only_read and args.a_try is None and not args.lost:
+            server_is_lost(about)
+        opened = GROWS * sum(p.stat().st_size for p in [memory, *saved.values()])
+        if args.practice and not os.path.ismount(place):
+            in_memory(place, opened)
+        if not only_read and not is_open and not box(place).exists():
+            disk = next(one for one in [place, *place.parents] if one.exists())
+            needs, free = opened + ROOM, shutil.disk_usage(disk).free
+            if free < needs:
+                stop(f"{place} needs {needs / (1 << 30):.0f} GB free, and {free / (1 << 30):.0f} are. Make room, or name a folder on another disk: sudo {HERE}/go-on --place /folder/go-on")
+        name = locked(place, phrase) if not (only_read and is_open) and (box(place).exists() or typed and not is_open) and not args.practice else None
+        try:
+            if only_read:
+                tell(place) if args.look else back(place, phrase)
+                return 0
+            begin(args, place, memory, saved, about, phrase, account)
+            if args.a_try and not args.words and not args.practice:
+                print(f"thrown away with: rm -rf {place}" + f" {box(place)}" * bool(name))
+                return 0
+            words = args.words
+            if not words:
+                made = datetime.datetime.fromisoformat(about["made"])
+                what = "This is a practice, and the server you work on is alive" if args.practice else "The server you worked on is lost"
+                words = ["claude", "-n", about.get("session", "go-on"), f"{what}. This is {socket.gethostname()}, and you start from the copy of {day(made)}. "
+                         f"Read {about['folder']}/GO-ON.md first. Then say in a few sentences what was going on and what comes next, and wait for me."]
+            return session(place, about, account, words)
+        except OSError as e:
+            if e.errno in NO_ROOM:
+                shutil.rmtree(place / "part", ignore_errors=True)
+                stop(f"{place}: {e.strerror}. Make room and run this again; nothing written here was lost")
+            raise
+        finally:
+            if name or args.practice:
+                lock(place, name)
+            if args.practice and not os.path.ismount(place):
+                place.rmdir()
+                print("the practice is over, and nothing of it is left here")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -421,6 +421,38 @@ names of the owner's keys present on each box (`owner_keys`). `fleet keys apply`
 that are missing and removes none. It keeps the file as it found it beside it
 (`authorized_keys.before-DATE`), and reads it again to see that every key that was there still is.
 
+The check also reads the keys of every other account that may become root (the probe's
+`other_root_keys`), and holds them against the same list. A key that may be on that machine may be
+there too, and any other is CRIT. An account counts when
+
+- its number is 0, or it is in the group `sudo`, `admin`, `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`;
+- sudo lets it run anything as root or as one of these groups, one command included. `frappe` is such an account on every shop,
+  since it may run nginx and supervisorctl;
+- sudo lets it become another account that may.
+
+`fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`
+adds none there and no command takes one off: that is done by hand, in the file of that account.
+When sudo gives no answer that can be read, the account counts too, and the message says so.
+
+These keys aren't seen:
+
+- one that ssh takes from anywhere but a file (`AuthorizedKeysCommand`, a certificate);
+- one in a place that `sshd_config` names through a file of another folder than `sshd_config.d`;
+- one in a place whose name has a blank in it.
+
+A key that belongs on one such account and not on root is listed for that account, with `--box ID` for one
+machine only. Then it may be there, nobody misses it, and no command puts it on a box:
+
+```
+fleet keys trust multipass multipass.pub --box practice --account ubuntu
+```
+
+Every practice box needs that one before its next check. multipass signs in to a VM as `ubuntu`, with a key
+of its own, and a rehearsal refuses a box that reads CRIT. The line to list stands in the VM, and the computer
+that runs it reads it with `multipass exec NAME -- cat /home/ubuntu/.ssh/authorized_keys > multipass.pub`.
+The file must hold that one line. The same key also stands in root's file of a new VM, behind
+`command="echo 'Please login as the user …`: that line is taken off by hand.
+
 ### The hub's own key
 
 The entry marked `hub: true` is this hub's own key. While no entry carries the mark, every `id_*.pub`
@@ -470,6 +502,22 @@ next night, and the one before it goes out, marked STALE when it is old. A dump 
 the run. When a database of the box doesn't answer, the rest is mailed and the run fails with its name.
 With the key, one box has two hours to hand over its backup (`TAKE_LIMIT`), and what it sends is unpacked
 beside the kept copies, so that disk needs room for one more copy of the uploaded files.
+
+### A backup run that a restart cut short
+
+The backup job on the observer starts again by itself after a restart or a power cut that ended it
+halfway, within about five minutes of the machine's start. It takes every machine again, so a copy that
+had gone out before the cut arrives twice. The afternoon run for the hub does the same. A run
+started by hand is left as it is.
+
+A systemd timer counts a day as done when its job starts. `fleet-backup-again` runs the job and notes in
+`/var/lib/fleet-backup-mail` when it came to its end. At boot, before the timers, it sets back the stamp of a
+run that never did, and the timer then starts the job as for a day it missed. A run that fails has come to
+its end. One that was stopped by hand, by its time limit or for lack of memory has not: it runs again after
+the next restart, unless another run has ended by then.
+
+After three runs cut short in a row the next one is refused, with the mail of a failed unit, in case the job is
+what brings the machine down. It runs again the next day.
 
 ### Taking the old key off a box
 

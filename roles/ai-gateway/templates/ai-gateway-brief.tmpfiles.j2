@@ -1,0 +1,4 @@
+# Where the gateway asks for the operator's briefing and reads it. The folder is root's, so the gateway's user cannot
+# change what stands in it; only ask/ is its own.
+d {{ ai_gateway_brief_dir }} 0750 root {{ ai_gateway_user }} -
+d {{ ai_gateway_brief_dir }}/ask 0700 {{ ai_gateway_user }} {{ ai_gateway_user }} -

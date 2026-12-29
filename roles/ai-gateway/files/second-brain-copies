@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""second-brain-copies: sealed copies of the assistant's memory and its saved conversations, kept on other machines.
+
+    second-brain-copies              send each machine what it lacks; one that is off gets it when it comes on
+    second-brain-copies --check      one line for each machine whose copy is too old, and exit 1 when there is one
+
+What goes, in this order:
+- `assistant-STAMP.tar.gpg`, every EVERY hours: the files and folders named in `paths`, and the open issues of `issues_of` with
+  their next step. When one of them is gone or empty, no new copy is made and the older ones stay. The newest KEEP stay there, and
+  the last one of each of the last DAYS days.
+- `go-on`, the program that puts a copy in place on that machine, and `READ-ME.md`, the page named in `note`.
+- `records/ID-STAMP-SIZE.tar.gpg`, one for each saved conversation, and again only when it changed. The older one goes once the new
+  one is there. A conversation deleted here stays there.
+- `second-brain-DATE.tar.gpg`, the whole nightly snapshot, for a machine with `full_days`: once the one it has is that old. One
+  that another program put there is never deleted.
+
+Each file is sealed with the backup passphrase (gpg, AES256) before it leaves, and opens with `gpg -d FILE | tar x`. No name on the
+other machine says what a conversation was about. A file goes up under another name, is read back there, and only then takes its
+place. One that was cut goes on where it stopped, since the sealed file waits in SPOOL. ROOM stays free on the other disk,
+where the machine tells its room (Windows doesn't). A machine's turn takes no new file after LONG, so that a slow one keeps the others waiting an hour or two and not for days. After a
+change of the passphrase everything that is still here is sent again; what is only there still opens with the old one.
+
+/etc/iiab/second-brain-copies.toml:
+
+    paths = ["/root/.claude/skills"]         # files and folders, each taken whole; a link is refused
+    places = ["/root", "/opt/iiab"]          # the folders that `go-on` lays over those of the other machine
+    home = "/root"                           # the home and the folder a session runs in, each under one of `places`
+    folder = "/opt/iiab"
+    session = "after-the-server"             # its name
+    records = "/path/to/records"             # *-ID.jsonl.gz with an id of 8 to 12 hex digits, optional
+    issues_of = "account"                    # optional; needs gh, logged in
+    note = "/path/to/page.md"                # optional; it lies there unsealed, so it holds no secret
+    hub = ["10.0.0.1:22"]                   # where this server answers: `go-on` refuses while it does. Numbers, and one of them
+                                             # public, since a private network may be off on that machine
+    internet = ["10.0.0.9:443"]              # optional: what answers when the internet does
+
+    [machines.laptop]
+    to = "user@10.0.0.2"                    # by ssh, with a key; without it, a folder of this server (a disk plugged in)
+    port = 22                                # optional
+    dir = "copies"                           # from the home of that user, or from /
+    digest = "sha256sum {}"                  # what reads a file back there; on Windows "certutil -hashfile {} SHA256"
+    full_days = 3                            # optional
+    kbps = 4000                              # optional, the most the line gives
+"""
+import argparse
+import concurrent.futures
+import datetime
+import fcntl
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import zlib
+from pathlib import Path
+
+CONF = Path(os.environ.get("COPIES_CONF", "/etc/iiab/second-brain-copies.toml"))
+STATE = Path(os.environ.get("COPIES_STATE", "/var/lib/second-brain-copies"))
+SNAPSHOTS = Path(os.environ.get("COPIES_SNAPSHOTS", "/library/backups/second-brain"))
+PASSPHRASE = Path(os.environ.get("COPIES_PASSPHRASE", "/etc/iiab/fleet-backup.passphrase"))
+GO_ON = Path(os.environ.get("COPIES_GO_ON", "/usr/local/sbin/go-on"))
+SFTP_SERVER = "/usr/lib/openssh/sftp-server"
+EVERY = 6               # hours between two copies of the memory
+KEEP = 4                # copies of the memory that stay on a machine
+DAYS = 14               # and of each of these days, the last one
+OLD = 3                 # days: from then on the health check speaks
+ROOM = int(os.environ.get("COPIES_ROOM", 5 << 30))      # bytes that stay free on the other machine
+LONG = 3600             # seconds after which a machine's turn takes no new file
+SPOOLED = 7             # days a sealed file waits here for its machine
+TOLD = Path(os.environ.get("COPIES_TOLD", "/run/second-brain-copies-faults.json"))      # not on the disk, which may be what is full
+STAMP = "%Y%m%dT%H%M%SZ"
+ISSUES = """query($q:String!,$after:String){ search(query:$q,type:ISSUE,first:50,after:$after){ pageInfo{ hasNextPage endCursor }
+  nodes{ ... on Issue{ number title url body repository{ name } labels(first:20){ nodes{ name } }
+    issueFieldValues(first:20){ nodes{ ... on IssueFieldTextValue{ value field{ ... on IssueFieldText{ name } } } } } } } } }"""
+# the names this program gives, and so the only ones it deletes
+SEALED = r"-\d{8}T\d{6}Z(?:-\d+)?\.tar\.gpg"
+PART = r"\.[0-9a-f]{12}\.part"
+WORDS = {"paths": list, "places": list, "home": str, "folder": str, "session": str, "records": str, "issues_of": str, "note": str, "hub": list, "internet": list, "machines": dict}
+OF_MACHINE = {"to": str, "port": int, "dir": str, "digest": str, "full_days": int, "kbps": int}
+ASKED, ASKING = [], threading.Lock()        # GitHub is asked once in a run, for all machines
+
+
+class Away(Exception):
+    """The machine does not answer, or the line was cut."""
+
+
+def now():
+    return datetime.datetime.now(datetime.UTC)
+
+
+def moment(name):
+    """When what a name stands for was made, from its stamp or its date; None when it has none."""
+    try:
+        if found := re.search(r"-(\d{8}T\d{6}Z)(?:-\d+)?\.tar\.gpg$", name):
+            return datetime.datetime.strptime(found[1], STAMP).replace(tzinfo=datetime.UTC)
+        if found := re.search(r"-(\d{4}-\d\d-\d\d)\.tar\.gpg$", name):
+            return datetime.datetime.fromisoformat(found[1]).replace(tzinfo=datetime.UTC)
+    except ValueError:           # digits that are no date
+        pass
+    return None
+
+
+def age(name):
+    """In days."""
+    made = moment(name)
+    return (now() - made).total_seconds() / 86400 if made else float("inf")
+
+
+def newest(names, start):
+    """One from the future was made while a clock was wrong, and would hold back every good one."""
+    return max((one for one in names if one.startswith(start) and moment(one) and age(one) > -1 / 24), key=moment, default=None)
+
+
+def read_json(path):
+    try:
+        found = json.loads(path.read_text())
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write(path, text):
+    """In one step, so that a run that is cut leaves the old one."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(text)
+    part.replace(path)
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def an_address(text):
+    """The IP address in `address:port`, or None when it isn't written so."""
+    host, _, port = text.rpartition(":")
+    try:
+        return ipaddress.ip_address(host.strip("[]")) if port.isdigit() else None
+    except ValueError:
+        return None
+
+
+def mistakes(conf):
+    """What is wrong in the conf, since `go-on` would find it only on the day the server is lost."""
+    machines = conf["machines"] if isinstance(conf.get("machines"), dict) else {}
+    right = True
+    for where, words, given in [("", WORDS, conf), *((f"machines.{name}: ", OF_MACHINE, one) for name, one in machines.items() if isinstance(one, dict))]:
+        for key, value in given.items():
+            if key not in words:
+                yield f"{where}{key} is no word of this file"
+            elif not isinstance(value, words[key]) or isinstance(value, bool) or words[key] is list and not all(isinstance(one, str) for one in value):
+                right = False
+                yield f"{where}{key} is not written as in the example"
+    for key in ("paths", "places", "home", "folder", "hub", "machines"):
+        if not conf.get(key):
+            right = False
+            yield f"{key} is missing"
+    for name, one in machines.items():
+        if not re.fullmatch(r"[\w-]+", name) or not isinstance(one, dict) or not one.get("dir"):
+            yield f"machines.{name} needs a plain name and a `dir`"
+        elif "{}" not in str(one.get("digest", "{}")):
+            yield f"machines.{name}: digest needs {{}} where the file goes"
+    if not right:
+        return
+    for key in ("home", "folder"):
+        if not any(Path(conf[key]).is_relative_to(place) for place in conf["places"]):
+            yield f"{key} is under none of `places`, so a session elsewhere would work in that machine's own folder"
+    for address in conf["hub"]:
+        if not an_address(address):
+            yield f"hub: {address} is not of the form 10.0.0.1:22"
+    if not any(host.is_global for host in map(an_address, conf["hub"]) if host):
+        yield "hub: none of them is a public address, so with the private network off this server would look lost"
+    for path in conf["paths"]:
+        if not any(Path(path).is_relative_to(place) for place in conf["places"]):
+            yield f"paths: {path} is under none of `places`, so no session would see it"
+        if os.path.realpath(path) != path.rstrip("/"):
+            yield f"paths: {path} leads through a link, so name {os.path.realpath(path)}"
+
+
+def seal(place, tar_words, compress=True):
+    """A tar of what the words name, sealed, at `place`: whole or not at all."""
+    part, told = place.with_name(place.name + ".making"), tempfile.TemporaryFile()      # a file, since a full pipe would hold tar for ever
+    tar = subprocess.Popen(["tar", "-c", *tar_words], stdout=subprocess.PIPE, stderr=told)
+    gpg = subprocess.run(["gpg", "--batch", "--yes", "--quiet", "--no-autostart", "--pinentry-mode", "loopback", "--symmetric", "--cipher-algo", "AES256",
+                          "--s2k-count", "65011712",      # the most there is; without it gpg asks its agent, which has no part in this
+                          *([] if compress else ["--compress-algo", "none"]), "--passphrase-file", PASSPHRASE, "--output", part],
+                         stdin=tar.stdout, capture_output=True, text=True)
+    tar.stdout.close()
+    if tar.wait() > 1 or gpg.returncode:         # 1: a file changed while it was read, as a log does
+        part.unlink(missing_ok=True)
+        told.seek(0)
+        raise RuntimeError(f"{place.name} was not sealed: {(told.read().decode(errors='replace') + gpg.stderr).strip()[-300:]}")
+    told.close()
+    part.replace(place)
+
+
+def open_issues(account):
+    """The account's open issues, as a page to read and as data. When GitHub gives no answer the last list stays."""
+    found, after = [], None
+    while True:
+        words = ["gh", "api", "graphql", "-f", f"query={ISSUES}", "-f", f"q=user:{account} is:open is:issue sort:created-asc", *(["-f", f"after={after}"] if after else [])]
+        r = subprocess.run(words, capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError(r.stderr.strip()[-200:])
+        page = json.loads(r.stdout)["data"]["search"]
+        for one in filter(None, page["nodes"]):
+            steps = [v["value"] for v in one["issueFieldValues"]["nodes"] if v and (v.get("field") or {}).get("name") == "Next step"]
+            found.append({"repo": one["repository"]["name"], "number": one["number"], "title": one["title"], "url": one["url"],
+                          "labels": [label["name"] for label in one["labels"]["nodes"]], "next_step": (steps or [""])[0], "body": one["body"]})
+        after = page["pageInfo"]["endCursor"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+    found.sort(key=lambda one: (one["repo"].lower(), one["number"]))
+    lines, repo = [f"# The {len(found)} open issues of {account} on {now():%Y-%m-%d, %H:%M} UTC", "", "`open-issues.json` holds the text of each."], None
+    for one in found:
+        if one["repo"] != repo:
+            repo = one["repo"]
+            lines += ["", f"## {repo}", ""]
+        lines.append(f"- {account}/{repo}#{one['number']} {one['title']}" + (f" [{', '.join(one['labels'])}]" if one["labels"] else ""))
+        if one["next_step"]:
+            lines.append(f"  - Next step: {one['next_step']}")
+    write(STATE / "open-issues.json", json.dumps(found, indent=1))
+    write(STATE / "open-issues.md", "\n".join(lines) + "\n")
+
+
+def assistant(conf, place):
+    """Seal the memory, the rules and what `go-on` has to know."""
+    paths = conf["paths"]
+    if gone := [p for p in paths if not os.path.exists(p) or not (os.listdir(p) if os.path.isdir(p) else os.path.getsize(p))]:
+        raise RuntimeError(f"{', '.join(gone)} is gone or empty, so no new copy of the memory was made, and the older ones stay")
+    with ASKING:
+        if conf.get("issues_of") and not ASKED:
+            ASKED.append(True)
+            try:
+                open_issues(conf["issues_of"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+                print(f"WARNING: the list of open issues is an older one, since GitHub gave no new one: {e}")
+    with tempfile.TemporaryDirectory(dir=STATE) as made:
+        about = {key: conf[key] for key in ("places", "home", "folder", "session", "hub", "internet") if key in conf}
+        Path(made, "go-on.json").write_text(json.dumps({"made": now().isoformat(timespec="seconds"), "paths": paths, **about}, indent=1))
+        issues = [name for name in ("open-issues.md", "open-issues.json") if (STATE / name).exists()]
+        seal(place, ["-f", "-", "--exclude=__pycache__", "-C", made, "go-on.json", *(["-C", STATE, *issues] if issues else []),
+                     "-C", "/", "--", *(p.strip("/") for p in paths)])
+
+
+def records(conf):
+    """{the name of its sealed copy: the file}, the newest first, and one for each conversation. The name holds the id, the time and
+    the size of the file, so a change of either means another copy. The time alone is not enough: a file may be written again with
+    the time it had."""
+    found = {}
+    for path in Path(conf["records"]).glob("*.jsonl.gz") if conf.get("records") else []:
+        if match := re.search(r"-([0-9a-f]{8,12})\.jsonl\.gz$", path.name):
+            about = path.stat()
+            stamp = datetime.datetime.fromtimestamp(int(about.st_mtime), datetime.UTC)
+            found[match[1]] = max(found.get(match[1], (0, 0, "", path)), (about.st_mtime_ns, about.st_ctime_ns, f"{match[1]}-{stamp:{STAMP}}-{about.st_size}.tar.gpg", path))
+    return {name: path for *_, name, path in sorted(found.values(), reverse=True)}
+
+
+def is_whole(path):
+    """Whether a record can be read to its end. One that a power cut emptied never replaces the good copy there."""
+    try:
+        with gzip.open(path) as f:
+            while f.read(1 << 20):
+                pass
+        return path.stat().st_size > 0
+    except (OSError, EOFError, zlib.error):
+        return False
+
+
+class Machine:
+    def __init__(self, name, conf):
+        self.name, self.to, self.dir = name, conf.get("to"), conf["dir"].rstrip("/")
+        self.digest_words, self.full_days, self.kbps = conf.get("digest", "sha256sum {}"), conf.get("full_days"), conf.get("kbps")
+        self.note, self.spool = STATE / f"{name}.json", STATE / "spool" / name
+        # `sizes` of what was sent; `again`: what is sealed with an older passphrase; `since`: from when a conversation waits
+        self.has = {"assistant": None, "full": None, "records": [], "plain": {}, "sizes": {}, "snapshots": [], "again": [], "since": {}, "phrase": None, **read_json(self.note)}
+        self.until = time.monotonic() + LONG
+        self.options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+                        "-o", "ControlMaster=auto", "-o", f"ControlPath=/run/copies-{name}-%C", "-o", "ControlPersist=60",      # one line for all its files
+                        *(["-o", f"Port={conf['port']}"] if conf.get("port") else [])]
+
+    # what the machine says
+
+    def sftp(self, *lines):
+        """What sftp prints for some commands. One that begins with a dash may fail."""
+        words = ["sftp", "-q", "-b", "-", *(["-l", str(self.kbps)] if self.kbps else []), *([*self.options, self.to] if self.to else ["-D", SFTP_SERVER])]
+        r = subprocess.run(words, input="".join(line + "\n" for line in lines), capture_output=True, text=True, timeout=12 * 3600)      # a dead line ends by itself
+        if r.returncode:
+            last = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else f"sftp ended with {r.returncode}"
+            raise (RuntimeError if re.search(r"write remote|dest open", r.stderr) else Away)(last)      # it answers and takes no file: its disk is full, or closed
+        return r.stdout
+
+    def listing(self, folder=""):
+        """{name: size} of the files in the folder of the copies."""
+        said = self.sftp(f'cd "{self.dir}{folder}"', "ls -ln")
+        return {m[2]: int(m[1]) for m in re.finditer(r"^-\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s.*\s(\S+)$", said, re.M)}
+
+    def read_back(self, path):
+        """The digest of a file there, as that machine counts it."""
+        asked = self.digest_words.format(f'"{path}"')
+        r = subprocess.run(["ssh", *self.options, self.to, asked] if self.to else ["sh", "-c", asked], capture_output=True, text=True, timeout=1800)
+        found = re.search(r"\b[0-9a-f]{64}\b", r.stdout.lower())
+        if not found:
+            raise Away(f"it gave no digest of {path}: {(r.stderr or r.stdout).strip()[-200:]}")
+        return found[0]
+
+    def whole(self, names):
+        """Without the files that are there and are not what was sent, as one that a power cut emptied."""
+        return {name: size for name, size in names.items() if size and self.has["sizes"].get(name, size) == size}
+
+    # what it lacks
+
+    def lacks(self, sources):
+        """(whether the memory is due, the conversations that are, the snapshot that is or None), from the note of the last run."""
+        has, again, full = self.has, self.has["again"], None
+        if self.full_days:
+            begun = newest([p.name for p in self.spool.glob("second-brain-*.tar.gpg")], "second-brain-")      # a big one may take days
+            last = max((p.parent.name for p in SNAPSHOTS.glob("20??-??-??/.complete")), default=None)
+            full = begun or last and f"second-brain-{last}.tar.gpg"
+            if full and has["full"] and has["full"] not in again and (age(has["full"]) < self.full_days or moment(full) <= moment(has["full"])):
+                full = None
+        due = not has["assistant"] or has["assistant"] in again or not -1 < age(has["assistant"]) * 24 < EVERY
+        return due, [name for name in sources if name not in has["records"] or name in again], full
+
+    def send(self, name, make, folder=""):
+        """Seal a file, unless it waits in the spool, send it and look at what arrived."""
+        sealed = self.spool / name
+        if not sealed.exists():
+            make(sealed)
+        size, sum_ = sealed.stat().st_size, digest(sealed)
+        there, part = self.listing(folder), f"{name}.{sum_[:12]}.part"      # the sum in its name: another sealing is never mixed in
+        path, got = f"{self.dir}{folder}/{part}", there.get(part, 0)
+        room = re.search(r"^\s*\d+\s+\d+\s+(\d+)\s+\d+\s+\d+%", self.sftp(f'-df "{self.dir}"'), re.M)      # Windows doesn't tell
+        if room and int(room[1]) * 1024 - (size - got) < ROOM:
+            self.sftp(f'-rm "{path}"')
+            raise RuntimeError(f"no room on {self.name} for {name}")
+        if got != size:
+            try:
+                self.sftp(*([f'-rm "{path}"'] if got > size else []), f'{"reput" if 0 < got < size else "put"} "{sealed}" "{path}"')
+            except RuntimeError:
+                self.sftp(f'-rm "{path}"')
+                raise
+        if self.read_back(path) != sum_:
+            self.sftp(f'-rm "{path}"')
+            raise RuntimeError(f"{name} did not arrive whole on {self.name}, and is sent again the next time")
+        self.sftp(f'-rm "{self.dir}{folder}/{name}"', f'rename "{path}" "{self.dir}{folder}/{name}"', f'-chmod 600 "{self.dir}{folder}/{name}"')
+        self.has["sizes"][name] = size
+        self.has["again"] = [one for one in self.has["again"] if one != name]
+        sealed.unlink()
+
+    def plain(self, name, source, mode):
+        """A small file that lies there unsealed, sent when it changed."""
+        sum_ = digest(source)
+        if self.has["plain"].get(name) != sum_:
+            path = f"{self.dir}/{name}"
+            self.sftp(f'put "{source}" "{path}.part"')
+            if self.read_back(f"{path}.part") != sum_:
+                raise RuntimeError(f"{name} did not arrive whole on {self.name}, and is sent again the next time")
+            self.sftp(f'-rm "{path}"', f'rename "{path}.part" "{path}"', f'-chmod {mode} "{path}"')
+            self.has["plain"][name], self.has["sizes"][name] = sum_, source.stat().st_size
+            self.keep_note()
+
+    def keep_note(self):
+        write(self.note, json.dumps(self.has, indent=1))
+
+    def take_away(self, folder, gone):
+        """What a newer copy replaced, and a part that nothing goes on with."""
+        if gone:
+            self.sftp(*(f'-rm "{self.dir}{folder}/{name}"' for name in gone))
+
+    def begin(self, sources):
+        """What is known before the machine is asked."""
+        sealed_with = PASSPHRASE.stat().st_mtime_ns
+        if self.has["phrase"] not in (None, sealed_with):
+            self.has["again"] = [name for name in self.has["records"] if name in sources] + [name for name in (self.has["assistant"], self.has["full"]) if name]
+            for old in self.spool.glob("*"):
+                old.unlink()
+        self.has["phrase"] = sealed_with
+        never = [key for key in ["assistant"] + ["full"] * bool(self.full_days) if not self.has[key]]
+        self.has["since"] = {name: self.has["since"].get(name, now().isoformat()) for name in never + self.lacks(sources)[1]}
+
+    def run(self, conf, sources):
+        self.begin(sources)
+        due, waiting, full = self.lacks(sources)
+        wanted = [(GO_ON.name, GO_ON, 755)] + ([("READ-ME.md", Path(conf["note"]), 644)] if conf.get("note") else [])
+        faults = [f"{source} is gone" for _, source, _ in wanted if not source.is_file()]
+        wanted = [one for one in wanted if one[1].is_file()]
+        if not due and not waiting and not full and not faults and all(self.has["plain"].get(name) == digest(source) for name, source, _ in wanted):
+            return f"{self.name}: has everything"
+        self.spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.keep_note()
+        lower, steps = Path(self.dir, "records"), []
+        self.sftp(*(f'-mkdir "{folder}"' for folder in [*reversed(lower.parents), lower] if folder.name), f'-chmod 700 "{lower}"')
+        top, there = self.whole(self.listing()), self.whole(self.listing("/records"))      # what it says now goes before what was noted
+        self.has |= {"assistant": newest(top, "assistant-"), "full": newest(top, "second-brain-"),
+                     "records": [name for name in there if re.fullmatch(rf"[0-9a-f]{{8,12}}{SEALED}", name)],
+                     "plain": {name: sum_ for name, sum_ in self.has["plain"].items() if name in top}}
+        self.keep_note()
+        due, waiting, full = self.lacks(sources)
+        for old in self.spool.iterdir():             # what arrived already, was cut while it was sealed, or changed since
+            if old.name.endswith(".making") or old.name in {**top, **there} and old.name not in self.has["again"] or re.match(r"[0-9a-f]{8,12}-", old.name) and old.name not in waiting:
+                old.unlink()
+        if due:
+            begun = next((p for p in self.spool.glob("assistant-*.tar.gpg") if -1 < age(p.name) * 24 < EVERY), None)
+            for old in self.spool.glob("assistant-*"):
+                if old != begun:
+                    old.unlink()
+            name = begun.name if begun else f"assistant-{now():{STAMP}}.tar.gpg"
+            try:
+                self.send(name, lambda place: assistant(conf, place))
+                self.has["assistant"] = name
+                self.keep_note()
+                steps.append("the memory")
+            except RuntimeError as e:                # the conversations go all the same
+                faults.append(str(e))
+        for name, source, mode in wanted:
+            self.plain(name, source, mode)
+        sent = 0
+        for name in waiting:
+            source = sources[name]
+            if time.monotonic() > self.until:
+                break
+            if records(conf).get(name) != source:        # it changed or went since the list was made: the next run takes it
+                continue
+            if not is_whole(source):
+                faults.append(f"{source} is damaged, so the copy that is there stays")
+                continue
+            try:
+                self.send(name, lambda place, source=source: seal(place, ["-f", "-", "-C", source.parent, "--", source.name], compress=False), "/records")
+            except RuntimeError as e:
+                faults.append(str(e))
+                break
+            self.has["records"].append(name)
+            self.keep_note()
+            sent += 1
+        if waiting:
+            steps.append(f"{sent} conversation" + "s" * (sent != 1) + f", {len(waiting) - sent} wait for the next turn" * (sent < len(waiting)))
+        if full and time.monotonic() <= self.until:
+            stamp = full.removeprefix("second-brain-").removesuffix(".tar.gpg")
+            try:
+                self.snapshot(full, stamp)
+                steps.append(f"the snapshot of {stamp}")
+            except RuntimeError as e:
+                faults.append(str(e))
+        self.tidy(sources)
+        if faults:
+            raise RuntimeError("; ".join(faults))
+        return f"{self.name}: got {', '.join(steps) or 'the program or its page'}"
+
+    def snapshot(self, full, stamp):
+        if not (self.spool / full).exists():
+            size = sum(p.stat().st_size for p in (SNAPSHOTS / stamp).rglob("*") if p.is_file())
+            if shutil.disk_usage(self.spool).free < 3 * size:
+                raise RuntimeError(f"no room here to seal {full}")
+        for old in self.spool.glob("second-brain-*"):
+            if old.name != full:
+                old.unlink()
+        self.has["snapshots"].append(full)
+        self.keep_note()                             # before it goes: one that this program doesn't know as its own is never deleted
+        self.send(full, lambda place: seal(place, ["-f", "-", "-C", SNAPSHOTS, stamp]))
+        self.has["full"] = full
+        self.keep_note()
+
+    def tidy(self, sources):
+        """Take away what a newer copy replaced, and a part that nothing goes on with. Only what this program sent."""
+        top, lower = self.listing(), self.listing("/records")
+        _, waiting, full = self.lacks(sources)       # the part of one that is still on its way stays
+        good, last = self.whole(top), newest(self.whole(top), "second-brain-")
+        memories = sorted((one for one in good if re.fullmatch(f"assistant{SEALED}", one) and moment(one) and age(one) > -1 / 24), key=moment)
+        kept = {*memories[-KEEP:], *{moment(one).date(): one for one in memories if age(one) < DAYS}.values()}
+        self.take_away("", [one for one in top if one not in kept and re.fullmatch(f"assistant{SEALED}(?:{PART})?", one)] if kept else [])
+        self.take_away("", [one for one in top if self.full_days and one != last and (one in self.has["snapshots"] or re.fullmatch(rf"second-brain-[\d-]+\.tar\.gpg{PART}", one)) and not one.startswith(f"{full}.")])
+        whole, lasts = self.whole(lower), {}         # of each conversation
+        for name in sorted((one for one in whole if re.fullmatch(rf"[0-9a-f]{{8,12}}{SEALED}", one) and moment(one)), key=lambda one: (one in sources, moment(one))):
+            lasts[name.split("-")[0]] = name
+        self.take_away("/records", [one for one in lower if one not in lasts.values() and re.fullmatch(rf"[0-9a-f]{{8,12}}{SEALED}(?:{PART})?", one)
+                                    and re.sub(f"{PART}$", "", one) not in waiting])
+        self.has |= {"full": last, "records": sorted(lasts.values()), "snapshots": [one for one in self.has["snapshots"] if one == last]}
+        self.has["sizes"] = {name: size for name, size in self.has["sizes"].items() if name in top or name in lower}
+        self.keep_note()
+
+    def too_old(self, sources):
+        """What the health check has to say of it. A machine that is new here has the same days to get its first copy."""
+        def is_new(key):
+            return key in self.has["since"] and (now() - datetime.datetime.fromisoformat(self.has["since"][key])).days < OLD
+        if not self.has["assistant"]:
+            if not is_new("assistant"):
+                yield f"{self.name} has no copy of the assistant yet"
+            return
+        if age(self.has["assistant"]) > OLD:
+            yield f"{self.name}: its newest copy of the assistant is {age(self.has['assistant']):.0f} days old"
+        waits = [datetime.datetime.fromisoformat(self.has["since"][name]) for name in self.lacks(sources)[1] if name in self.has["since"]]
+        if waits and (now() - min(waits)).days >= OLD:
+            yield f"{self.name}: {len(waits)} saved conversation{'s' * (len(waits) > 1)} not sent, the oldest since {min(waits):%Y-%m-%d}"
+        if self.full_days and not self.has["full"] and not is_new("full"):
+            yield f"{self.name} has no nightly snapshot yet"
+        elif self.has["full"] and age(self.has["full"]) > OLD + (self.full_days or 0) + 1:      # its date is a day, not an hour
+            yield f"{self.name}: its newest nightly snapshot is of {moment(self.has['full']):%Y-%m-%d}"
+
+
+def attempt(machine, conf, sources):
+    """(True, or None for a machine that is off, which is no fault, or False when something broke; what to say)"""
+    try:
+        return True, machine.run(conf, sources)
+    except Away as e:
+        return None, f"{machine.name}: not now ({e})"
+    except Exception as e:                   # one machine never stops the others
+        return False, f"FAILED: {machine.name}: {e}" if isinstance(e, RuntimeError | OSError) else f"FAILED: {machine.name}: {type(e).__name__}: {e}"
+
+
+def is_news(faults, away=()):
+    """Whether one of these faults, {whose: what}, has to be told: the same one once a day and not every ten minutes, since each time
+    sends a mail. What was wrong with a machine still holds while it is away."""
+    before = read_json(TOLD)
+    after, news = {who: before[who] for who in away if who in before}, False
+    for who, said in faults.items():
+        was = before.get(who, {})
+        fresh = re.sub(r"\S*\d\S*", "", was.get("said", "")) != re.sub(r"\S*\d\S*", "", said) or time.time() - was.get("at", 0) > 86400      # names and numbers change
+        after[who] = {"said": said, "at": time.time() if fresh else was["at"]}
+        news |= fresh
+    write(TOLD, json.dumps(after))
+    return news
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="say which machine has a copy that is too old")
+    args = parser.parse_args()
+    if not CONF.exists():
+        lost = args.check and any(STATE.glob("*.json"))
+        print(f"{CONF} is gone, so no machine gets copies any more" if lost else f"nothing to do: {CONF} does not exist")
+        return 1 if lost else 0
+    try:
+        conf = tomllib.loads(CONF.read_text())
+        wrong = [f"{CONF.name}: {one}" for one in mistakes(conf)]
+    except ValueError as e:
+        conf, wrong = {}, [f"{CONF.name}: {e}"]
+    machines, sources = [] if wrong else [Machine(name, one) for name, one in conf["machines"].items()], {} if wrong else records(conf)
+    if conf.get("records") and not sources and not wrong:
+        wrong.append(f"{CONF.name}: {conf['records']} holds no saved conversation")
+    if args.check:
+        said = wrong + [line for machine in machines for line in machine.too_old(sources)]
+        said += [one["said"] for one in read_json(TOLD).values() if one["said"] not in said and not wrong]
+        waits = [f"{machine.name} still waits for its first copy" for machine in machines if not machine.has["assistant"]]
+        print("\n".join(said or waits) or "every machine has a copy that is new enough")
+        return 1 if said else 0
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not machines:
+        print("\n".join(f"FAILED: {one}" for one in wrong))
+        return 1 if is_news({"": "; ".join(wrong)}) else 0
+    with (STATE / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another run is at work")
+            return 0
+        state = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", "second-brain-backup.service"], capture_output=True, text=True).stdout.strip()
+        if state == "activating":
+            print("the nightly backup is running, so the line and the newest snapshot are left to it")
+            return 0
+        if not PASSPHRASE.exists() or not PASSPHRASE.read_text().strip():
+            print(f"FAILED: {PASSPHRASE} holds no passphrase, so nothing can be sealed")
+            return 1 if is_news({"": f"{PASSPHRASE} holds no passphrase"}) else 0
+        for old in STATE.glob("spool/*/*"):          # for a machine that is gone, or stays away
+            if old.parent.name not in conf["machines"] or time.time() - old.stat().st_mtime > SPOOLED * 86400:
+                old.unlink()
+        with concurrent.futures.ThreadPoolExecutor(max(1, len(machines))) as pool:      # a slow machine holds up no other
+            done = list(pool.map(lambda machine: attempt(machine, conf, sources), machines))
+        for said in [*(f"FAILED: {one}" for one in wrong), *(said for _, said in done)]:
+            print(said)
+        faults = {machine.name: said.removeprefix("FAILED: ") for machine, (good, said) in zip(machines, done, strict=True) if good is False}
+        return 1 if is_news(faults | ({"": "; ".join(wrong)} if wrong else {}), [machine.name for machine, (good, _) in zip(machines, done, strict=True) if good is None]) else 0
+
+
+if __name__ == "__main__":
+    began = time.monotonic()
+    code = main()
+    if time.monotonic() - began > 60:
+        print(f"took {(time.monotonic() - began) / 60:.0f} minutes")
+    sys.exit(code)

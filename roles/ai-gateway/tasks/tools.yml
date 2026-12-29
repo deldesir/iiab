@@ -9,7 +9,10 @@
     mode: "0755"
   loop:
     - second-brain-backup
+    - second-brain-copies
+    - go-on
     - fleet-backup-mail
+    - fleet-backup-again
     - jwlinker-refresh
     - hermes-elevate
     - pipeline-health-check
