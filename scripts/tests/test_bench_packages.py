@@ -64,6 +64,17 @@ def test_a_release_takes_the_packages_that_were_a_week_old_when_it_was_captured(
     assert verdict(lab.upgrade(lab.C)) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.9.0"      # a release that names no day: a week old today
 
 
+def upgrade_of_two_that_disagree(lab: Lab) -> str:
+    (lab.root / "apps-disagree").touch()
+    other = lab.bench / "apps" / "print_designer"
+    lab.git("clone", "-q", str(lab.upstream), str(other), cwd=lab.root)
+    lab.git("checkout", "-q", "-B", "develop", lab.A, cwd=other)
+    (lab.bench / "sites" / "apps.txt").write_text("frappe\nprint_designer\n")
+    manifest = lab.root / "manifest"
+    manifest.write_text(f"release=lab\nfrappe={lab.B}\nprint_designer={lab.A}\n")
+    return lab._run("bench-upgrade.sh", MANIFEST=str(manifest))
+
+
 def chosen_in(lab: Lab) -> list:
     return [line.split()[0] for line in (lab.root / "uv-folders").read_text().splitlines() if "--exclude-newer" in line]
 
@@ -80,6 +91,13 @@ def test_an_app_that_asks_for_a_younger_package_gets_it(lab):
     assert verdict(out) == "UPGRADE-OK" and packages(lab)["urllib3"] == "2.9.1" and "less than a week old: the newest ones of 2026-11-01T" in out, out
 
 
+def test_an_app_that_no_packages_fit_leaves_the_site_open_on_its_old_release(lab):
+    (lab.root / "none-for").write_text("print_designer")                       # frappe's are there by then: half a list
+    out = upgrade_of_two_that_disagree(lab)
+    assert verdict(out).startswith("UPGRADE-FAILED: the packages of the new release could not be fetched. Nothing was stopped"), out
+    assert "systemctl" not in lab.calls() and packages(lab)["urllib3"] == "2.8.0" and lab.head() == lab.A
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 def test_a_package_that_is_newer_already_stays_where_the_apps_accept_it(lab, accepted):
     (lab.bench / "env" / "list").write_text("click==9.0.0\nurllib3==2.8.0\n")
@@ -91,14 +109,7 @@ def test_a_package_that_is_newer_already_stays_where_the_apps_accept_it(lab, acc
 
 def test_apps_that_ask_for_different_releases_are_installed_one_by_one(lab):
     # python-barcode, 26 December 2026: frappe asks for 0.16 and print_designer for 0.15
-    (lab.root / "apps-disagree").touch()
-    other = lab.bench / "apps" / "print_designer"
-    lab.git("clone", "-q", str(lab.upstream), str(other), cwd=lab.root)
-    lab.git("checkout", "-q", "-B", "develop", lab.A, cwd=other)
-    (lab.bench / "sites" / "apps.txt").write_text("frappe\nprint_designer\n")
-    manifest = lab.root / "manifest"
-    manifest.write_text(f"release=lab\nfrappe={lab.B}\nprint_designer={lab.A}\n")
-    out = lab._run("bench-upgrade.sh", MANIFEST=str(manifest))
+    out = upgrade_of_two_that_disagree(lab)
     assert verdict(out) == "UPGRADE-OK" and "the apps do not agree on every package: one by one, as bench does" in out, out
     calls = [line for line in before_the_stop(lab).splitlines() if line.startswith("uv pip install")]
     together, bare, first, last = calls

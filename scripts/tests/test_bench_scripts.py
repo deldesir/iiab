@@ -163,6 +163,7 @@ case "$1 $2" in
       freeze) cat "$list" 2>/dev/null; exit 0;;
       check) grep -qxFf "$LAB/not-accepted" "$list" 2>/dev/null && { echo "The package \`frappe\` requires another release"; exit 1; }; exit 0;;
     esac
+    [ "$deps" = 0 ] || [ ! -e "$LAB/none-for" ] || [[ "${apps[*]}" != *"/$(cat "$LAB/none-for")"* ]] || { echo "No solution found" >&2; exit 1; }
     [ ${#apps[@]} -lt 2 ] || [ "$deps" = 0 ] || [ ! -e "$LAB/apps-disagree" ] || { echo "No solution found" >&2; exit 1; }
     [ ${#apps[@]} -eq 0 ] || [ "$deps" = 0 ] || [[ ! "$until" < "$(cat "$LAB/too-old" 2>/dev/null)" ]] || { echo "No solution found" >&2; exit 1; }
     [ ${#want[@]} -eq 0 ] || [ ! -e "$LAB/fail-pins-offline$UV_OFFLINE" ] || exit 2
