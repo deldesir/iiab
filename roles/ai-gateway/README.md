@@ -45,6 +45,24 @@ Then run:
 cd /opt/iiab/iiab && ./runrole ai-gateway
 ```
 
+## Copies on other machines
+
+`second-brain-copies` keeps sealed copies of the assistant's memory, its rules and its saved conversations on other
+machines, so that the work goes on there when this server is lost. It does nothing until
+`/etc/iiab/second-brain-copies.toml` exists; the top of `files/second-brain-copies` shows that file.
+
+- The memory goes every six hours, a conversation only when it changed. A machine that was off gets its copies within ten
+  minutes of coming on, and an upload that was cut goes on where it stopped.
+- Every file is sealed with `/etc/iiab/fleet-backup.passphrase` before it leaves, and opens with `gpg -d FILE | tar x`.
+- `second-brain-copies --check` names a machine whose newest copy is older than three days. `pipeline-health-check` asks it
+  every day.
+
+On such a machine, `sudo ./go-on` in the folder of the copies puts them in place and starts a session. It refuses while
+the server still answers. `sudo ./go-on --practice` starts one while the server is alive, in memory only, and leaves nothing.
+
+Once the server is back, `sudo ./go-on --back` seals what was written there in one file, `back-STAMP.tar.gpg`. A session on
+the server fetches it, compares and merges, and nothing is overwritten by itself.
+
 ## Logs
 
 ```bash

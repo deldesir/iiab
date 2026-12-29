@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer for the sealed copies (a machine that was off gets its own soon after it comes on)
+
+[Timer]
+OnBootSec=10min
+# Counted from the end of a run, so that a long one is never followed at once by the next.
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target
