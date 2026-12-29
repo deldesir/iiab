@@ -37,7 +37,7 @@ def test_a_session_with_an_assistant_gets_no_name(page, mark):
 
 
 def test_a_list_nobody_replaced_says_so(page):
-    then = time.time() - 9 * 86400
+    then = time.time() - 7 * 86400 - 3600      # an hour after the next one was due
     os.utime(page, (then, then))
     shown = visits(page)
     assert shown.stdout == PAGE and "more than a week old" in shown.stderr
