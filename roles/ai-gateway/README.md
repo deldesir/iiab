@@ -25,6 +25,8 @@ that sits between RapidPro (messaging) and the LLM provider (native Gemini by de
 | `ai_gateway_rapidpro_host` | `http://localhost:8080` | RapidPro URL |
 | `ai_gateway_rapidpro_token` | `{{ rapidpro_auth_token }}` | RapidPro API token |
 | `ai_gateway_admin_phone` | `` | Optional admin phone number |
+| `ai_gateway_brief_command` | `` | What root runs when the operator writes "brief me" on WhatsApp; empty = off |
+| `ai_gateway_brief_titles` | `[]` | The repositories whose titles may appear in that answer |
 | `ai_gateway_postgres_uri` | `` | Optional PostgreSQL URI (SQLite used if empty) |
 
 ## Usage
