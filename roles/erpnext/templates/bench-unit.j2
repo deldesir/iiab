@@ -1,0 +1,31 @@
+# Written by IIAB's erpnext role, whose next run puts it back as it is here. For a change of one's
+# own, add a drop-in: systemctl edit {{ item.unit }}
+[Unit]
+{% if item.command is defined %}
+Description=The bench: {{ item.what }}
+PartOf=frappe-bench-{{ item.part }}.target
+{% if item.after is defined %}
+After={{ item.after }}
+{% endif %}
+
+[Service]
+User={{ erpnext_user_name }}
+Group={{ erpnext_user_name }}
+WorkingDirectory={{ item.folder }}
+ExecStart={{ item.command }}
+Restart=always
+# systemd opens these before it becomes {{ erpnext_user_name }}, so they are never in that account's folder
+StandardOutput=append:/var/log/frappe-bench-{{ item.log }}.log
+StandardError=append:/var/log/frappe-bench-{{ item.log }}.error.log
+{% else %}
+Description=The bench: {{ item.what }}
+After=network.target
+{% if item.requires is defined %}
+Requires={{ item.requires | join(' ') }}
+{% else %}
+Wants={{ item.wants | join(' ') }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target
+{% endif %}

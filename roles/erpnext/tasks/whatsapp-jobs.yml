@@ -4,6 +4,8 @@
 #   fleet runrole ID erpnext --tags whatsapp-jobs
 
 - name: Deploy the script that sets WhatsApp's nightly job
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.template:
     src: whatsapp_jobs.py.j2
     dest: /home/{{ erpnext_user_name }}/frappe-bench/whatsapp_jobs.py

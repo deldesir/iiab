@@ -426,8 +426,7 @@ The check also reads the keys of every other account that may become root (the p
 there too, and any other is CRIT. An account counts when
 
 - its number is 0, or it is in the group `sudo`, `admin`, `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`;
-- sudo lets it run anything as root or as one of these groups, one command included. `frappe` is such an account on every shop,
-  since it may run nginx and supervisorctl;
+- sudo lets it run anything as root or as one of these groups, one command included;
 - sudo lets it become another account that may.
 
 `fleet keys` shows such a key with its account, "(as ubuntu, which may become root)". `fleet keys apply`

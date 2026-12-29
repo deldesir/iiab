@@ -107,6 +107,8 @@
       changed_when: true   # same
 
     - name: Deploy IIAB asset patching script
+      become: true
+      become_user: "{{ erpnext_user_name }}"
       ansible.builtin.template:
         src: patch_erpnext_assets.py.j2
         dest: /home/{{ erpnext_user_name }}/frappe-bench/patch_erpnext_assets.py
@@ -126,6 +128,8 @@
       changed_when: "'Patching /' in erpnext_assets_patch.stdout"
 
     - name: Deploy IIAB About page translation and custom styling script
+      become: true
+      become_user: "{{ erpnext_user_name }}"
       ansible.builtin.template:
         src: update_about_page.py.j2
         dest: /home/{{ erpnext_user_name }}/frappe-bench/update_about_page.py

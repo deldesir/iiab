@@ -22,6 +22,8 @@
     )
 
 - name: Drop ERPNext Site Directory (ONLY when erpnext_force_drop_db is set or site config is missing)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.file:
     path: /home/{{ erpnext_user_name }}/frappe-bench/sites/{{ erpnext_site_name }}
     state: absent
@@ -98,6 +100,8 @@
   failed_when: "'ERROR' in erpnext_site_db_password.stdout"
 
 - name: Ensure currentsite.txt exists (Frappe needs this to resolve the active site)
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.copy:
     content: "{{ erpnext_site_name }}\n"
     dest: /home/{{ erpnext_user_name }}/frappe-bench/sites/currentsite.txt

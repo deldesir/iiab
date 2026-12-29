@@ -1,0 +1,153 @@
+---
+# The bench's systemd units, each a file of root's own in /etc/systemd/system, and an account that
+# asks root for nothing: bench needs neither sudo nor supervisor. Every run brings a bench in step and
+# restarts nothing: a service takes its new unit at its next start. On a box already installed, this
+# step alone:
+#   fleet runrole ID erpnext --tags bench-units
+
+- name: Bring the bench's units in step
+  tags: [bench-units]
+  vars:
+    bench_home: "/home/{{ erpnext_user_name }}"
+    bench_dir: "{{ bench_home }}/frappe-bench"
+    bench_command: "{{ bench_home }}/.local/bin/bench"
+    bench_units:
+      - unit: frappe-bench-frappe-web.service
+        what: the web service
+        part: web
+        command: "{{ bench_dir }}/env/bin/gunicorn -b 127.0.0.1:8000 -w {{ erpnext_web_workers }} -t 300 --max-requests 5000 --max-requests-jitter 500 frappe.app:application --preload"
+        folder: "{{ bench_dir }}/sites"
+        log: web
+      - unit: frappe-bench-node-socketio.service
+        what: the realtime service
+        part: web
+        after: frappe-bench-frappe-web.service
+        command: "{{ bench_command }} socketio"
+        folder: "{{ bench_dir }}"
+        log: node-socketio
+      - unit: frappe-bench-frappe-schedule.service
+        what: the scheduler
+        part: workers
+        command: "{{ bench_command }} schedule"
+        folder: "{{ bench_dir }}"
+        log: schedule
+      - unit: frappe-bench-frappe-default-worker@.service
+        what: the worker of ordinary jobs, %I
+        part: workers
+        command: "{{ bench_command }} worker --queue default"
+        folder: "{{ bench_dir }}"
+        log: worker
+      - unit: frappe-bench-frappe-short-worker@.service
+        what: the worker of short jobs, %I
+        part: workers
+        command: "{{ bench_command }} worker --queue short"
+        folder: "{{ bench_dir }}"
+        log: worker
+      - unit: frappe-bench-frappe-long-worker@.service
+        what: the worker of long jobs, %I
+        part: workers
+        command: "{{ bench_command }} worker --queue long"
+        folder: "{{ bench_dir }}"
+        log: worker
+      - unit: frappe-bench-redis-cache.service
+        what: Redis, for the cache
+        part: redis
+        command: "/usr/bin/redis-server {{ bench_dir }}/config/redis_cache.conf"
+        folder: "{{ bench_dir }}/sites"
+        log: redis-cache
+      - unit: frappe-bench-redis-queue.service
+        what: Redis, for the queue of jobs
+        part: redis
+        command: "/usr/bin/redis-server {{ bench_dir }}/config/redis_queue.conf"
+        folder: "{{ bench_dir }}/sites"
+        log: redis-queue
+      - unit: frappe-bench-web.target
+        what: the site
+        wants: [frappe-bench-frappe-web.service, frappe-bench-node-socketio.service]
+      - unit: frappe-bench-workers.target
+        what: its workers
+        wants: [frappe-bench-frappe-default-worker@1.service, frappe-bench-frappe-short-worker@1.service, frappe-bench-frappe-long-worker@1.service]
+      - unit: frappe-bench-redis.target
+        what: its Redis services
+        wants: [frappe-bench-redis-cache.service, frappe-bench-redis-queue.service]
+      - unit: frappe-bench.target
+        what: all of it
+        requires: [frappe-bench-web.target, frappe-bench-workers.target, frappe-bench-redis.target]
+
+  block:
+    - name: Rotate the logs of the services
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/frappe-bench
+        content: |
+          /var/log/frappe-bench-*.log {
+              weekly
+              maxsize 50M
+              rotate 4
+              compress
+              missingok
+              notifempty
+              copytruncate
+          }
+        mode: "0644"
+
+    - name: Make a folder of root's own, beside the units, to write the new ones in
+      ansible.builtin.tempfile:
+        path: /etc/systemd
+        prefix: .bench-units.
+        state: directory
+      register: bench_units_new
+      changed_when: false   # it goes at the end of this step
+
+    - name: Write the units
+      ansible.builtin.template:
+        src: bench-unit.j2
+        dest: "{{ bench_units_new.path }}/{{ item.unit }}"
+        mode: "0644"
+      loop: "{{ bench_units }}"
+      loop_control:
+        label: "{{ item.unit }}"
+      changed_when: false   # the next task says which ones differ from those in use
+
+    - name: Put in place those that differ, without a restart
+      ansible.builtin.script: "place-bench-units.sh {{ bench_units_new.path }} /etc/systemd/system {{ bench_home }}"
+      register: bench_units_placed
+      changed_when: bench_units_placed.stdout_lines | reject('match', 'WARNING') | list | length > 0
+
+    - name: Say what changed
+      ansible.builtin.debug:
+        msg: "{{ bench_units_placed.stdout_lines }}"
+      when: bench_units_placed.stdout_lines | length > 0
+
+    - name: Tell bench who restarts its services, before the sudo rule goes
+      ansible.builtin.include_tasks: restart-command.yml
+
+    - name: Take away the account's sudo rule, which bench has no use for
+      ansible.builtin.file:
+        path: /etc/sudoers.d/frappe
+        state: absent
+
+    - name: Does supervisor run a program of anything else here?
+      ansible.builtin.find:
+        paths: /etc/supervisor/conf.d
+        file_type: any
+      register: supervisor_programs
+
+    - name: Remove supervisor when nothing uses it
+      ansible.builtin.apt:
+        name: supervisor
+        state: absent
+        lock_timeout: 600
+      environment:
+        NEEDRESTART_SUSPEND: "1"   # it would restart the services that sell
+      when:
+        - supervisor_programs.matched == 0
+        - lokole_installed is undefined
+        - not (lokole_install | default(False) | bool)
+
+  always:
+    - name: Remove the folder the units were written in
+      ansible.builtin.file:
+        path: "{{ bench_units_new.path }}"
+        state: absent
+      when: bench_units_new.path is defined
+      changed_when: false
