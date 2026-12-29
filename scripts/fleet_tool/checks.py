@@ -108,7 +108,7 @@ def standby_notes() -> list[str]:
 
 PROBE = SCRIPTS / "fleet-probe"   # the box-side probe, one file for the hub's check and fleet-agent
 PROBE_KEYS = ("targets", "failed_units", "failed_list", "errorlog_rows_today", "open_shifts", "hotel_business_date", "disk_free_gb",
-              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys", "root_key_lines",
+              "ram_avail_mb", "load1", "box_backup_age_h", "maintenance_mode", "uptime_s", "reboot_required", "kernel_running", "kernel_newest", "lease", "root_keys", "root_key_lines", "other_root_keys",
               "iiab_release", "content_root", "content_mount", "content_free_gb", "iiab_edition", "edition_line", "edition_until", "edition_commit",
               "edition_moving", "edition_hold", "iiab_commit", "python_version", "hardening",
               "reboot_for", "os_release", "php", "security_updates", "security_left", "security_list_h", "auto_update_h")
