@@ -63,6 +63,8 @@
           value: "{{ fleet_hub_enabled }}"
         - option: fleet_hub_console
           value: "{{ fleet_hub_console }}"
+        - option: fleet_hub_buttons
+          value: "{{ fleet_hub_buttons }}"
 
   rescue:
     - name: 'SEE ERROR ABOVE (skip_role_on_error: {{ skip_role_on_error }})'

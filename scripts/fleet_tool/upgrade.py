@@ -367,7 +367,11 @@ def cmd_reboot(a, inv):
         return 1
     print(f"== {box['id']}: rebooting")
     log_action(f"reboot {box['id']} now={a.now}")
-    run_on(box, "systemd-run --on-active=2 --collect /bin/systemctl reboot", timeout=30)
+    rc, out = run_on(box, "systemd-run --on-active=2 --collect /bin/systemctl reboot", timeout=30)
+    if rc:                                      # its web still answers, which says nothing of a restart
+        print("   the box did not answer in time: whether it restarts is not known" if rc == 124
+              else "   the box did not take the restart: " + (out.strip().splitlines() or ["no reason given"])[-1][-220:])
+        return 1
     time.sleep(30)
     door = "/erp/api/method/ping" if is_frappe(box) else "/"            # what answers when the box is back
     for i in range(40):
