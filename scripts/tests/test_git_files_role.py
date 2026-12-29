@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,8 +23,9 @@ def test_the_defaults_name_no_repository_and_no_file():
     assert defaults["git_files_repo"] == "" and defaults["git_files_list"] == []
     assert defaults["git_files_overwrite"] is False
     assert defaults["git_files_timers"] == [] and defaults["git_files_packages"] == [] and defaults["git_files_secrets"] == []
+    assert defaults["git_files_merge"] == []
     assert set(defaults) == {"git_files_repo", "git_files_version", "git_files_dir", "git_files_list", "git_files_overwrite", "git_files_packages",
-                             "git_files_secrets", "git_files_timers"}
+                             "git_files_secrets", "git_files_timers", "git_files_merge"}
 
 
 def test_no_port_or_web_page():
@@ -83,10 +85,12 @@ def play(box, *options, check=False, only=None, **extra):
     (box["tmp"] / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n" + (
         f"  tasks: [include_role: {{name: git_files, tasks_from: {only}}}]\n" if only else "  roles: [git_files]\n"))
     (box["tmp"] / "ansible.cfg").write_text("[defaults]\n")    # not the repository's own, which names the box's Python
-    env = dict(os.environ, ANSIBLE_CONFIG=str(box["tmp"] / "ansible.cfg"), ANSIBLE_ROLES_PATH=str(ROLES),
+    env = dict(os.environ, ANSIBLE_CONFIG=str(box["tmp"] / "ansible.cfg"), ANSIBLE_ROLES_PATH=str(ROLES), ANSIBLE_LIBRARY=str(ROLES.parent / "modules"),
                ANSIBLE_PYTHON_INTERPRETER="auto_silent", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false",
                ANSIBLE_INVENTORY_UNPARSED_WARNING="false", ANSIBLE_RETRY_FILES_ENABLED="false")
-    run = subprocess.run([PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
+    # Played by root, the role would stop the timers of the machine the tests run on, so it sees an empty folder of units instead.
+    alone = ["unshare", "-m", "sh", "-ec", 'mount -t tmpfs none /etc/systemd/system; exec "$@"', "sh"] if os.geteuid() == 0 else []
+    run = subprocess.run([*alone, PLAYBOOK, "-i", "localhost,", "-c", "local", "-e", f"@{box['tmp'] / 'vars.json'}",
                           *(["--check"] if check else []), *options, str(box["tmp"] / "play.yml")],
                          capture_output=True, text=True, env=env, timeout=300,
                          cwd=box["tmp"])
@@ -408,7 +412,7 @@ def test_a_changed_secret_replaces_the_file_whatever_was_there(box):
 @needs_ansible
 @pytest.mark.parametrize("entry", [
     {"dest": "/x/y"}, {"content": {"password": SECRET}}, {"dest": "relative", "content": {"password": SECRET}},
-    {"dest": "/x/", "content": {"password": SECRET}}, {"dest": "/x/y", "content": ""}, SECRET, "a link", "a listed place"], ids=str)
+    {"dest": "/x/", "content": {"password": SECRET}}, {"dest": "/x/y", "content": ""}, SECRET, "a link", "a listed place", "a merged place"], ids=str)
 def test_a_wrong_entry_stops_the_run_without_showing_its_content(box, entry):
     if entry == "a link":
         (box["place"] / "private").mkdir()
@@ -416,7 +420,10 @@ def test_a_wrong_entry_stops_the_run_without_showing_its_content(box, entry):
         entry = secrets(box, {"password": SECRET})[0]
     elif entry == "a listed place":
         entry = {"dest": str(box["place"] / "notes.txt"), "content": {"password": SECRET}}
-    rc, out, _ = play(box, "-vvv", only="secrets.yml", git_files_secrets=[entry])
+    merged = [{"src": "tidy.yaml", "dest": "/x/y"}] if entry == "a merged place" else []
+    if merged:
+        entry = {"dest": "/x/y", "content": {"password": SECRET}}
+    rc, out, _ = play(box, "-vvv", only="secrets.yml", git_files_secrets=[entry], git_files_merge=merged)
     assert rc != 0 and SECRET not in out
     assert "PLEASE GIVE EACH ITEM OF 'git_files_secrets'" in out or "NOT A PLAIN FILE ON THE BOX" in out
     assert not (box["place"] / "elsewhere").exists()
@@ -441,3 +448,95 @@ def test_the_diagnostics_mask_the_secrets_as_the_readme_writes_them():
     assert SECRET in sample
     out = subprocess.run(["sed", mask], input=sample, capture_output=True, text=True, check=True).stdout
     assert "password: [REDACTED]" in out and SECRET not in out
+
+
+def settings(box, text, **more):
+    """The repository holds values for a settings file that a program on the box writes too."""
+    (box["repo"] / "tidy.yaml").write_text(text)
+    git(box["repo"], "add", "-A")
+    git(box["repo"], "commit", "-q", "-m", "settings")
+    return {"git_files_merge": [{"src": "tidy.yaml", "dest": str(box["place"] / "home" / "config.yaml")}],
+            "ansible_python_interpreter": sys.executable, **more}            # one that has PyYAML, as Ansible's own does
+
+
+@needs_ansible
+def test_values_are_set_in_a_settings_file_and_the_rest_is_kept_and_never_shown(box):
+    place = box["place"] / "home" / "config.yaml"
+    place.parent.mkdir()
+    place.write_text(f"model:\n  key: {SECRET}   # by hand\n")
+    place.chmod(0o640)
+    extra = settings(box, "tools:\n  folders: [/srv/tools]\n  limit: 90\n")
+    shown = []
+    for wanted, changed in (90, True), (90, False), (90, True), (30, True):
+        if len(shown) >= 2:                                                   # a version without the limit, then one with another
+            settings(box, "tools:\n  folders: [/srv/tools]\n" + "  limit: 30\n" * (wanted == 30))
+        rc, out, recap = play(box, "-vvv", "--diff", **extra)
+        shown.append(out)
+        assert rc == 0 and ("changed=0" not in recap) is changed, out
+        assert place.read_text() == f"model:\n  key: {SECRET}   # by hand\ntools:\n  folders:\n  - /srv/tools\n  limit: {wanted}\n"
+        assert stat.S_IMODE(place.stat().st_mode) == 0o640
+    assert SECRET not in "".join(shown)
+
+
+@needs_ansible
+def test_a_value_set_by_hand_stops_the_run_before_any_copy(box):
+    extra = settings(box, "tools: {limit: 90}\n")
+    place = box["place"] / "home" / "config.yaml"
+    place.parent.mkdir()
+    place.write_text(f"tools:\n  limit: {SECRET}\n")
+    first = box["place"] / "first.yaml"                                      # one before it that nobody changed
+    extra["git_files_merge"].insert(0, {"src": "tidy.yaml", "dest": str(first)})
+    rc, out, _ = play(box, "-vvv", **extra)
+    assert not first.exists()
+    assert rc != 0 and f"CHANGED ON THE BOX SINCE THE LAST RUN: tools.limit IN {place}" in out and SECRET not in out
+    assert place.read_text() == f"tools:\n  limit: {SECRET}\n" and not (box["place"] / "notes.txt").exists()
+    rc, out, _ = play(box, "-vvv", **extra, git_files_overwrite=True)
+    assert rc == 0 and place.read_text() == "tools:\n  limit: 90\n" and SECRET not in out, out
+
+
+@needs_ansible
+def test_a_settings_file_that_is_missing_is_made_for_root_alone(box):
+    extra = settings(box, "tools: {limit: 90}\n")
+    place = box["place"] / "home" / "config.yaml"
+    rc, out, _ = play(box, **extra)
+    assert rc == 0 and place.read_text() == "tools:\n  limit: 90\n", out
+    assert stat.S_IMODE(place.stat().st_mode) == 0o600 and stat.S_IMODE(place.parent.stat().st_mode) == 0o700
+
+
+@needs_ansible
+def test_check_mode_sets_no_value(box):
+    assert play(box)[0] == 0                                                  # check mode needs the clone
+    extra = settings(box, "tools: {limit: 90}\n")
+    git(box["tmp"] / "clone", "fetch", "-q")
+    git(box["tmp"] / "clone", "reset", "-q", "--hard", "origin/main")
+    rc, out, _ = play(box, check=True, **extra)
+    assert rc == 0 and not (box["place"] / "home").exists(), out
+
+
+@needs_ansible
+@pytest.mark.parametrize("entry", ["link", "copied", "outside", "missing", "a name used twice", "not UTF-8", "not a list"])
+def test_a_wrong_settings_entry_stops_the_run_before_any_copy(box, entry):
+    extra = settings(box, "tools: {limit: 90}\n")
+    one = extra["git_files_merge"][0]
+    if entry == "link":
+        (box["place"] / "real.yaml").write_text("a: 1\n")
+        (box["place"] / "home").mkdir()
+        os.symlink(box["place"] / "real.yaml", one["dest"])
+    elif entry in ("a name used twice", "not UTF-8"):                         # with a value to write over besides, which is seen first
+        extra["git_files_overwrite"] = True
+        (box["place"] / "home").mkdir()
+        Path(one["dest"]).write_bytes(b"tools: &a {limit: 5}\nother: *a\n" if entry == "a name used twice" else b"tools: \xe9\n")
+    elif entry == "copied":
+        one["dest"] = str(box["place"] / "tools" / "run.sh")                  # a place of the list, inside a folder
+    elif entry == "outside":
+        one["src"] = "../tidy.yaml"
+    elif entry == "missing":
+        one["src"] = "other.yaml"
+    else:
+        extra["git_files_merge"] = one
+    rc, out, _ = play(box, **extra)
+    said = {"link": "NOT A PLAIN FILE ON THE BOX", "copied": "two files for one place on the box", "missing": "NOT A PLAIN FILE OF THE REPOSITORY",
+            "a name used twice": "WITHOUT TOUCHING THE REST OF", "not UTF-8": "NOT A TEXT IN UTF-8"}
+    assert rc != 0 and said.get(entry, "THOSE OF 'git_files_merge' TOO") in out, out
+    assert not (box["place"] / "notes.txt").exists()
+    assert entry != "link" or (box["place"] / "real.yaml").read_text() == "a: 1\n"
