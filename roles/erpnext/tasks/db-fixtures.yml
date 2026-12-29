@@ -3,6 +3,8 @@
 # Automatically ensures that POSNext and Webshop Workspaces and Desktop Icons exist
 
 - name: Deploy IIAB database fixtures script
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.template:
     src: db_fixtures.py.j2
     dest: /home/{{ erpnext_user_name }}/frappe-bench/db_fixtures.py

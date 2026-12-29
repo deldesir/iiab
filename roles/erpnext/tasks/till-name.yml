@@ -3,6 +3,8 @@
 #   fleet runrole ID erpnext --tags till-name
 
 - name: Deploy the script that names the till
+  become: true
+  become_user: "{{ erpnext_user_name }}"
   ansible.builtin.template:
     src: till_name.py.j2
     dest: /home/{{ erpnext_user_name }}/frappe-bench/till_name.py
