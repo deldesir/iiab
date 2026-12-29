@@ -549,7 +549,8 @@ def main():
     if args.check:
         said = wrong + [line for machine in machines for line in machine.too_old(sources)]
         said += [one["said"] for one in read_json(TOLD).values() if one["said"] not in said and not wrong]
-        print("\n".join(said) or "every machine has a copy that is new enough")
+        waits = [f"{machine.name} still waits for its first copy" for machine in machines if not machine.has["assistant"]]
+        print("\n".join(said or waits) or "every machine has a copy that is new enough")
         return 1 if said else 0
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)

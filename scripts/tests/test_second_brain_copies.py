@@ -455,7 +455,7 @@ def test_a_new_machine_has_three_days_to_get_its_first_copy(server):
     server.conf("full_days = 3")
     server.laptop.write_text("off")
     server.run()
-    assert server.run("--check")[0] == 0
+    assert server.run("--check") == (0, "laptop still waits for its first copy\n")
     note = server.note()
     note["since"] = {name: (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=3, hours=1)).isoformat() for name in note["since"]}
     (server.tmp / "state/laptop.json").write_text(json.dumps(note))
