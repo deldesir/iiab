@@ -14,6 +14,11 @@ UNIT="${1:-unknown}"
 ENVF=/opt/iiab/email-bridge/.env
 PORT=8096
 
+# A service that restarts itself fails again at each try, and systemd calls this script each time.
+# One mail an hour is enough. The mark is only made once a mail has left.
+SENT="/run/notify-failure/$UNIT"
+[ -n "$(find "$SENT" -mmin -60 2>/dev/null)" ] && exit 0
+
 AUTH=$(grep -oP '^EMAIL_SEND_AUTH=\K.*' "$ENVF" 2>/dev/null)
 TO=$(grep -oP '^EMAIL_ALLOWED_SENDERS=\K[^,]*' "$ENVF" 2>/dev/null)
 
@@ -35,6 +40,7 @@ if curl -sf -m 15 -X POST "http://127.0.0.1:$PORT/send" \
         -H "Authorization: $AUTH" \
         --data-urlencode "to=$TO" \
         --data-urlencode "text=${BODY:0:7900}" >/dev/null; then
+    mkdir -p "${SENT%/*}" && touch "$SENT"
     logger -t notify-failure "emailed alert for $UNIT"
 else
     logger -t notify-failure "could not email alert for $UNIT (bridge down?)"
