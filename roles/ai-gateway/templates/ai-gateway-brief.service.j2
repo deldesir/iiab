@@ -1,5 +1,7 @@
 # Started by ai-gateway-brief.path alone. The file that asks is removed first and never opened, so one asked for while
 # this runs starts it once more. rm takes away whatever stands at that name and follows no link.
+# The pause at the end keeps a flood of requests, or one that can't be taken away, to a few runs a minute: each run asks
+# GitHub several times. The gateway reads the page at once, so one it no longer waits for doesn't stay.
 [Unit]
 Description=Write the operator's briefing page for the gateway
 StartLimitIntervalSec=0
@@ -9,6 +11,8 @@ Type=oneshot
 Environment=HOME=/root
 ExecStartPre=/usr/bin/rm -rf {{ ai_gateway_brief_dir }}/ask/now
 ExecStart=/usr/local/sbin/brief-page --to {{ ai_gateway_brief_dir }}/page --owner {{ ai_gateway_user }} --titles={{ ai_gateway_brief_titles | join(',') }} -- {{ ai_gateway_brief_command }}
+ExecStopPost=-/usr/bin/sleep 8
+ExecStopPost=-/usr/bin/rm -f {{ ai_gateway_brief_dir }}/page
 TimeoutStartSec=60
 NoNewPrivileges=yes
 Nice=5

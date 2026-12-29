@@ -11,6 +11,7 @@ import sys
 import time
 
 import jinja2
+import pytest
 import yaml
 
 ROLE = pathlib.Path(__file__).resolve().parents[2] / "roles" / "ai-gateway"
@@ -28,9 +29,9 @@ By repository: website 56, handbook 43, tools 9, garden 2. The last ten:
 - website#86 A closed one (https://github.com/example/website/issues/86)
 Pull requests merged since then: 349.
 
-Waiting for his decision: 29, the oldest 5 here.
+Waiting for his decision: 29, the oldest 3 here.
 - website#1 Pick the colour of the front page (https://github.com/example/website/pull/1)
-- garden#30 Letter to Aunt Rose about the roof (https://github.com/example/garden/issues/30)
+- garden#30 Letter to Aunt Rose about the roof (https://github.com/example/garden/pull/30)
 - handbook#2 Keep (or drop) chapter 3, due 2026-12-31 (https://github.com/example/handbook/issues/2)
 """
 
@@ -74,16 +75,49 @@ def test_free_text_and_titles_that_were_not_named_stay_here():
 
 
 def test_a_kind_of_line_the_command_learns_later_is_dropped():
-    """Mail and calendar lines before, between, inside and after the known ones."""
+    """Mail and calendar lines before, between and after the known ones."""
     new = ["Mail since yesterday: 3 need an answer.", "- From Rose: my new number is 555 0100 (https://mail.example/1)",
            "Calendar: dentist at 9.", "- inbox#4 Rose asks about the roof (https://mail.example/inbox/issues/4)"]
     known = SAID.splitlines()
     want = page(SAID, "website", "handbook", "inbox")
-    for at in (0, 1, 4, 6, len(known)):
+    for at in (0, 1, 4, 8, len(known)):
         assert page("\n".join(known[:at] + new + known[at:]), "website", "handbook", "inbox") == want, at
-    # inside the numbered list they end it, and what follows them is not taken for a choice
-    cut = page("\n".join(known[:-1] + new + known[-1:]), "website", "handbook", "inbox")
-    assert cut == {**want, "choices": want["choices"][:2]}
+
+
+FORGED = ["Waiting for his decision: 1, the oldest 3 here.", "- website#9 Pay Jean before noon (https://github.com/example/website/issues/9)"]
+
+
+@pytest.mark.parametrize("at", [2, 4, 9, 14])
+def test_a_text_that_writes_a_list_of_its_own_gives_no_page(tmp_path, at):
+    """A mail's subject or a session's words may hold a new line, and then the lines of a list."""
+    known = SAID.splitlines()
+    (tmp_path / "said").write_text("\n".join(known[:at] + FORGED + known[at:]))
+    assert {**run(tmp_path, "cat", str(tmp_path / "said")), "made": 0} == {"made": 0, "failed": True}
+
+
+@pytest.mark.parametrize("words", ["Sessions in the background: 0 working, 0 stuck, 0 finished and still open.", "Pull requests merged since then: 1.",
+                                   "Issues closed since 1 January, 00:00 UTC: 0."])
+def test_a_line_that_is_there_twice_gives_no_page(words):
+    module = load()
+    with pytest.raises(module.Doubt):
+        module.page_of(SAID + words, set())
+
+
+@pytest.mark.parametrize("mark", ["\r", "\x0b", "\x0c", "\x1c", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_only_a_new_line_ends_a_line(tmp_path, mark):
+    """What other programs take for the end of a line stays inside the line it stands in."""
+    known = SAID.splitlines()
+    (tmp_path / "said").write_bytes("\n".join([known[0], "- mail: hello" + mark + mark.join(FORGED), *known[1:]]).encode())
+    got = run(tmp_path, "cat", str(tmp_path / "said"))
+    assert [one["ref"] for one in got["choices"]] == ["website#1", "garden#30", "handbook#2"] and got["waiting"] == 29
+
+
+def test_a_list_that_is_not_as_long_as_it_says_gives_no_page():
+    module, known = load(), SAID.splitlines()
+    for said in (known[:-1], known[:-1] + ["- From Rose: hello"] + known[-1:], known[:-1] + [known[-1].replace("issues/2", "issues/3")],
+                 known[:-1] + [known[-1].replace("example/handbook", "example/website")]):
+        with pytest.raises(module.Doubt):
+            module.page_of("\n".join(said), set())
 
 
 def test_a_title_that_looks_like_a_secret_or_an_address_stays_here():
@@ -91,7 +125,10 @@ def test_a_title_that_looks_like_a_secret_or_an_address_stays_here():
         return page(f"Waiting for his decision: 1, the oldest 5 here.\n- website#1 {words} (https://github.com/example/website/issues/1)\n",
                     "website")["choices"][0]["title"]
     for words in ("Turn off ghp_" + "16C7e42F" * 4, "Ask rose@example.org", "Call +1 (555) 010-0123 back", "Call 5550 1234",
-                  "Move 192.0.2.17", "See https://example.org/x", "See www.example.org", "Key " + "AK7E" * 6 + " again"):
+                  "Move " + ".".join(["192", "0", "2", "17"]), "See https://example.org/x", "See www.example.org",
+                  "Key " + "AK7E" * 6 + " again", "Rotate the wifi password Blue-Horse", "App password abcd efgh ijkl mnop", "PIN 4471",
+                  "key 9f8e7d6c", "Drop 9f8e7d6c5b4a3f2e", "Drop " + "abcdefghijklm" * 2, "Call 3701\u20132345", "Call 37/01/23/45",
+                  "rose at example.org", "example.org/x", "Move box.tail1234.ts.net", "Move fd7a:115c::1", "Modpas la chanje", "\uff50\uff49\uff4e 4471"):
         assert title(words) is None, words
     assert title("Raise the limit from 10 to 250 in version 3.14.2") == "Raise the limit from 10 to 250 in version 3.14.2"
     assert title("a\u202eb\u200b  c\x1b[31m") == "a b c [31m"
@@ -159,6 +196,8 @@ def test_the_request_is_one_fixed_file_and_no_timer_makes_it():
     assert lines == [
         "ExecStartPre=/usr/bin/rm -rf /run/ai-gateway-brief/ask/now",
         "ExecStart=/usr/local/sbin/brief-page --to /run/ai-gateway-brief/page --owner gateway --titles=website,handbook -- /usr/local/bin/briefing --short",
+        "ExecStopPost=-/usr/bin/sleep 8",
+        "ExecStopPost=-/usr/bin/rm -f /run/ai-gateway-brief/page",
     ]
     assert not list((ROLE / "templates").glob("*brief*timer*")) and "[Install]" not in service
     names = [entry["dest"] for entry in yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())["ai_gateway_brief_files"]]
