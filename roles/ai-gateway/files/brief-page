@@ -38,11 +38,11 @@ WAITING = re.compile(r"Waiting for his decision: (\d+), the oldest (\d+) here\."
 CHOICE = re.compile(r"- ([\w.-]+)#(\d+) (.*) \(https://github\.com/[\w.-]+/([\w.-]+)/(?:issues|pull)/(\d+)\)")
 UNFIT = re.compile(r"""
     \S@\S | :// | \b[\w-]+\.[a-z]{2,}\b                 # an address, a link, the name of a machine or a site
-  | \d(?:\W{0,2}\d){7,}                                 # a phone number, or any long number
+  | \d(?:\W{0,2}\d){6,}                                 # a phone number, or any long number
   | \b\d{1,3}(?:\.\d{1,3}){3}\b | [0-9a-f]*:[0-9a-f]*:   # a machine's address
   | (?=[\w+/=]*\d)(?=[\w+/=]*[a-z])[\w+/=]{16,}          # a key: letters and figures in one long word,
   | [\w+/=-]{24,}                                       #   or any word that long
-  | \b(?:pass(?:word|phrase|code)|mot\ de\ passe|modpas|pin|secret|token|credential|api\ ?key|key\ \S*\d\S*)s?\b
+  | \b(?:pass(?:word|phrase|code)|mot\ de\ passe|modpas|pin|secret|token|credential|api\ ?key|(?:key|code)\ \S*\d\S*)s?\b
 """, re.VERBOSE | re.IGNORECASE)
 DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")          # digits enough for a phone number, and no secret
 REPOSITORIES, LENGTH = 3, 90

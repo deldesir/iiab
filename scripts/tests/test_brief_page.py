@@ -126,7 +126,7 @@ def test_a_title_that_looks_like_a_secret_or_an_address_stays_here():
                     "website")["choices"][0]["title"]
     for words in ("Turn off ghp_" + "16C7e42F" * 4, "Ask rose@example.org", "Call +1 (555) 010-0123 back", "Call 5550 1234",
                   "Move " + ".".join(["192", "0", "2", "17"]), "See https://example.org/x", "See www.example.org",
-                  "Key " + "AK7E" * 6 + " again", "Rotate the wifi password Blue-Horse", "App password abcd efgh ijkl mnop", "PIN 4471",
+                  "Key " + "AK7E" * 6 + " again", "Rotate the wifi password Blue-Horse", "App password abcd efgh ijkl mnop", "PIN 4471", "Door code 4471", "Call 555-0123",
                   "key 9f8e7d6c", "Drop 9f8e7d6c5b4a3f2e", "Drop " + "abcdefghijklm" * 2, "Call 3701\u20132345", "Call 37/01/23/45",
                   "rose at example.org", "example.org/x", "Move box.tail1234.ts.net", "Move fd7a:115c::1", "Modpas la chanje", "\uff50\uff49\uff4e 4471"):
         assert title(words) is None, words
