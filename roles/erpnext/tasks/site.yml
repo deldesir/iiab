@@ -14,7 +14,7 @@
   ansible.mysql.mysql_db:
     name: "{{ erpnext_db_name }}"
     state: absent
-    login_unix_socket: /run/mysqld/mysqld.sock
+    login_unix_socket: "{{ mariadb_socket }}"
   when: >
     erpnext_enabled | bool and (
     (erpnext_force_drop_db | default(False) | bool) or
@@ -46,7 +46,7 @@
   ansible.mysql.mysql_db:
     name: "{{ erpnext_db_name }}"
     state: present
-    login_unix_socket: /run/mysqld/mysqld.sock
+    login_unix_socket: "{{ mariadb_socket }}"
   when: erpnext_enabled | bool
 
 - name: Create ERPNext database user
@@ -55,7 +55,7 @@
     password: "{{ erpnext_db_password }}"
     priv: "{{ erpnext_db_name }}.*:ALL"
     state: present
-    login_unix_socket: /run/mysqld/mysqld.sock
+    login_unix_socket: "{{ mariadb_socket }}"
   when: erpnext_enabled | bool
 
 - name: Create ERPNext Site

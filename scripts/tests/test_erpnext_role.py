@@ -8,6 +8,7 @@ import sys
 import types
 from pathlib import Path
 
+import jinja2
 import pytest
 import yaml
 
@@ -276,6 +277,31 @@ def test_whatsapps_nightly_job_runs_only_with_an_active_account(monkeypatch, acc
 
 def test_the_whatsapp_tag_runs_that_step_alone(tmp_path):
     assert _files_a_run_includes(tmp_path, tags="whatsapp-jobs") == ["whatsapp-jobs.yml"]
+
+
+@pytest.mark.parametrize("own_folder, settings", [(False, "/etc/mysql/mariadb.conf.d/99-erpnext.cnf"), (True, "/etc/mariadb/mariadb.conf.d/99-erpnext.cnf")])
+def test_mariadb_is_found_where_each_ubuntu_keeps_it(own_folder, settings):
+    # the folders of the mariadb-common packages of Ubuntu 26.04 and 27.04
+    tasks = {name: yaml.safe_load((ROLE / "tasks" / name).read_text()) for name in ("dependencies.yml", "site.yml")}
+    looked, = [t for t in tasks["dependencies.yml"] if t.get("register") == "mariadb_own_folder"]
+    assert looked["ansible.builtin.stat"]["path"] == "/etc/mariadb/mariadb.conf.d"
+    written, = [t["ansible.builtin.template"] for t in tasks["dependencies.yml"] if t.get("notify") == "Restart mariadb"]
+    assert jinja2.Template(written["dest"]).render(mariadb_own_folder={"stat": {"exists": own_folder}}) == settings
+    asked = [value["login_unix_socket"] for t in tasks["site.yml"] for key, value in t.items() if key.startswith("ansible.mysql.")]
+    assert asked == ["{{ mariadb_socket }}"] * 3
+
+
+@pytest.mark.parametrize(("release", "library"), [
+    ("ubuntu-2404", "libmysqlclient-dev"), ("ubuntu-2604", "libmysqlclient-dev"), ("ubuntu-2704", "libmariadb-dev"),
+])
+def test_the_database_client_can_log_in_to_mariadb(release, library):
+    # libmysqlclient 9.7 of Ubuntu 27.04 has no mysql_native_password, the login of a MariaDB user with a password
+    tasks = yaml.safe_load((ROLE / "tasks" / "dependencies.yml").read_text())
+    packages, = [t["ansible.builtin.apt"]["name"] for t in tasks if t["name"] == "Install ERPNext system dependencies"]
+    env = jinja2.Environment(autoescape=True)
+    env.tests["version"] = lambda ours, other, how: {">=": ours >= other}[how]
+    asked = {env.from_string(p).render(is_ubuntu=True, os_ver=release) for p in packages}
+    assert asked & {"libmysqlclient-dev", "libmariadb-dev"} == {library}
 
 
 def test_a_build_starts_every_service_it_stopped():
