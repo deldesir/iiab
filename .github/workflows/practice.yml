@@ -2,9 +2,9 @@ name: Practice disk
 permissions:
   contents: write
 jobs:
-  again-1:
+  page-1:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -13,14 +13,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:0.2,head:2r
+    - run: python3 src/practice/frompage.py straight exfat
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-1.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-1.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-1.tgz
-  again-2:
+        shots-page-1.tgz
+  page-2:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -29,14 +29,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:0.5,head:4.3
+    - run: python3 src/practice/frompage.py straight ntfs
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-2.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-2.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-2.tgz
-  again-3:
+        shots-page-2.tgz
+  page-3:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -45,14 +45,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:1,head:7.7r
+    - run: python3 src/practice/frompage.py mistakes ext4 40%
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-3.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-3.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-3.tgz
-  again-4:
+        shots-page-3.tgz
+  page-4:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -61,14 +61,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:6,head:13.1
+    - run: python3 src/practice/frompage.py mistakes exfat head:2
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-4.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-4.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-4.tgz
-  again-5:
+        shots-page-4.tgz
+  page-5:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -77,14 +77,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:11.4,head:17.9
+    - run: python3 src/practice/frompage.py mistakes ntfs 90%
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-5.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-5.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-5.tgz
-  again-6:
+        shots-page-5.tgz
+  stick:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -93,43 +93,11 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:23.3+5.3
+    - run: python3 src/practice/stick.py
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-6.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-stick.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-6.tgz
-  again-7:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:3.1+4.7
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-7.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-7.tgz
-  again-8:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/moment.py head:0.1r,head:9.2
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-again-8.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-again-8.tgz
+        shots-stick.tgz
 'on':
   push:
     branches:
