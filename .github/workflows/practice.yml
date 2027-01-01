@@ -2,70 +2,6 @@ name: Practice disk
 permissions:
   contents: write
 jobs:
-  evening-whole:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/evening.py exfat plug
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-evening-whole.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-evening-whole.tgz
-  evening-encrypt:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/evening.py ext4 ctrlc encrypt
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-evening-encrypt.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-evening-encrypt.tgz
-  copy-ntfs:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/evening.py ntfs plug copy,back
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-copy-ntfs.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-copy-ntfs.tgz
-  copy-ext4:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/evening.py ext4 plug copy,back
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-copy-ext4.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-copy-ext4.tgz
   geometry:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -82,7 +18,7 @@ jobs:
       run: cd $WS; mkdir -p shots; tar czf shots-geometry.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
         shots-geometry.tgz
-  pictures:
+  moment-1:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -93,12 +29,12 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/pictures.py
+    - run: python3 src/practice/moment.py tail:0,head:0.5
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-pictures.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-1.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-pictures.tgz
-  cut-1:
+        shots-moment-1.tgz
+  moment-2:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -109,12 +45,12 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 0.3
+    - run: python3 src/practice/moment.py tail:0.03,head:1
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-1.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-2.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-1.tgz
-  cut-2:
+        shots-moment-2.tgz
+  moment-3:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -125,12 +61,12 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 1.5
+    - run: python3 src/practice/moment.py tail:0.1,head:2
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-2.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-3.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-2.tgz
-  cut-3:
+        shots-moment-3.tgz
+  moment-4:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -141,12 +77,12 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 2.5
+    - run: python3 src/practice/moment.py head:0,head:4
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-3.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-4.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-3.tgz
-  cut-4:
+        shots-moment-4.tgz
+  moment-5:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -157,12 +93,12 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 3.5
+    - run: python3 src/practice/moment.py head:0.03,head:0.2
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-4.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-5.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-4.tgz
-  cut-5:
+        shots-moment-5.tgz
+  moment-6:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -173,75 +109,11 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 5
+    - run: python3 src/practice/moment.py head:0.1,head:6again
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-5.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-moment-6.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-5.tgz
-  cut-6:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 20%
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-6.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-6.tgz
-  cut-7:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 55%
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-7.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-7.tgz
-  cut-8:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 20%+60%
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-8.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-8.tgz
-  cut-9:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      WS: /home/runner/ws
-      PYTHONUNBUFFERED: '1'
-    steps:
-    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
-        src
-    - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/cuts.py 98%
-    - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-cut-9.tgz shots run-*/console.txt
-        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-cut-9.tgz
+        shots-moment-6.tgz
 'on':
   push:
     branches:
