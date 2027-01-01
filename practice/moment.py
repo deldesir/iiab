@@ -1,6 +1,6 @@
 """The plug is pulled at the instant the encryption first touches the disk, seen from outside in the disk's file.
-usage: moment.py EVENT:SECONDS[,...]   EVENT is tail (the last 32 MiB change) or head (the new header is there); 'again' after it
-types the first line again in place of the one that goes on"""
+usage: moment.py EVENT:SECONDS[,...]   EVENT is tail (the last 32 MiB change) or head (the new header is there); '+S' cuts
+the going-on too, S seconds after its passphrase; 'r' at the end repairs even when nothing asks for it"""
 import os, re, sys, time
 from vm import *
 os.chdir(WS)
@@ -17,9 +17,14 @@ n = 0
 def live():
     global n; n += 1
     v = VM(f"m{n}", "disk.raw", iso="live.iso", append=LIVE); v.shell(300); return v
+REP = "cryptsetup repair /dev/nvme0n1p2"
+WHO = (r"Enter passphrase[^:\n]*: ", PASS)
+def state(v):
+    v.do("lsblk -o NAME,SIZE,FSTYPE /dev/nvme0n1; cryptsetup luksDump /dev/nvme0n1p2 | grep -E -A30 'Requirements|Data segments' | grep -E 'Requirements|in-reenc'")
+    return v.do("blkid -p -s TYPE -o value /dev/nvme0n1p2")[1]
 bad = []
 for case in sys.argv[1].split(","):
-    again = case.endswith("again"); event, after = case.removesuffix("again").split(":")
+    first = case.endswith("r"); event, after = case.removesuffix("r").split(":"); after, *more = after.split("+")
     print(f"\n######## case {case}", flush=True)
     sh("cp --sparse=always ready.raw disk.raw; cp base-vars.fd vars.fd")
     v = live(); c = v.c; c.send(ENC + "\n")
@@ -34,20 +39,31 @@ for case in sys.argv[1].split(","):
         if "head" not in seen and os.pread(f, 4, P2) == b"LUKS": seen["head"] = time.time() - t0
     time.sleep(float(after)); v.off("cut"); os.close(f)
     print(f"=== plug pulled {after} s after {event}; seen {seen}", flush=True)
-    v = live()
-    v.do("lsblk -o NAME,SIZE,FSTYPE /dev/nvme0n1; cryptsetup luksDump /dev/nvme0n1p2 | grep -E -A18 'Requirements|Data segments'")
-    _, fs = v.do("blkid -p -s TYPE -o value /dev/nvme0n1p2")
     try:
-        if "crypto_LUKS" in fs and not again:
-            v.do(GO, [(r"Enter passphrase for [^:\n]*: ", PASS), (r"capital letters\): ", "YES")], timeout=900)
+        for m in more:
+            v = live(); state(v)
+            if "repair first" in v.do(GO, [WHO, (r"Progress:", lambda vm: (time.sleep(float(m)), vm.p.kill(), vm.p.wait(), setattr(vm, "gone", 1), (_ for _ in ()).throw(KeyError()))[0])], timeout=900)[1]:
+                v.do(REP, [WHO, (r"\(y/N\)[:?]? ?|capital letters\)[:?]? ?", "YES")], timeout=300)
+                c = v.c; c.send(GO + "\n"); c.expect(WHO[0], timeout=60); c.send(PASS + "\n"); c.expect("Progress:", timeout=120); time.sleep(float(m)); v.off("cut")
+            print(f"=== plug pulled again {m} s into the going-on", flush=True)
+    except KeyError:
+        v.s.close(); v.c = None; print("=== plug pulled again", flush=True)
+    v = live()
+    try:
+        if "crypto_LUKS" in state(v):
+            if first: v.do(REP, [WHO, (r"\(y/N\)[:?]? ?|capital letters\)[:?]? ?", "YES")], timeout=300)
+            if "repair first" in v.do(GO, [WHO], timeout=900)[1]:
+                v.do(REP, [WHO, (r"\(y/N\)[:?]? ?|capital letters\)[:?]? ?", "YES")], timeout=300)
+                v.do(GO, [WHO], timeout=900, want="Finished")
         else:
-            if "crypto_LUKS" not in fs: v.do("e2fsck -f -n /dev/nvme0n1p2")
-            v.do(ENC, ask + [(r"\(y/N\): ?|\(Y/n\): ?", "y")], timeout=900)
-            if again: v.do(GO, [(r"Enter passphrase for [^:\n]*: ", PASS)], timeout=900)
-        v.do("cryptsetup open /dev/nvme0n1p2 cryptroot", [(r"Enter passphrase for [^:\n]*: ", PASS)])
+            v.do("e2fsck -f -n /dev/nvme0n1p2"); v.do(ENC, ask, timeout=900, want="Finished")
+        v.do(REP, [WHO, (r"\(y/N\)[:?]? ?|capital letters\)[:?]? ?", "YES")], timeout=100)       # when nothing is left to do
+        v.do(GO, [WHO], timeout=100, want="not in progress")
+        v.do("cryptsetup luksDump /dev/nvme0n1p2 | grep -E -A8 'Requirements|Data segments'", not_want="Requirements|linear")
+        v.do("cryptsetup open /dev/nvme0n1p2 cryptroot", [WHO], not_want="not a valid")
         v.do("e2fsck -f -n /dev/mapper/cryptroot")
         v.do("mount /dev/mapper/cryptroot /mnt && chroot /mnt sha256sum -c --quiet /root/sums.txt && echo ALL FILES SAME", timeout=300, want="ALL FILES SAME")
-        print(f"CASE {case}: every file same")
+        print(f"CASE {case}: every file same, encrypted to the end")
     except (SystemExit, Exception) as e:
         bad.append(case); print(f"CASE {case}: LOST: {type(e).__name__} {str(e)[:600]}")
         try: v.do("cryptsetup luksDump /dev/nvme0n1p2; dmesg | tail -5")
