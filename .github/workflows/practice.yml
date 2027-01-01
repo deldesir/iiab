@@ -1,0 +1,21 @@
+name: Practice disk
+on:
+  push:
+    branches: [smoke/disk-in-place]
+permissions:
+  contents: write
+jobs:
+  base:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env: {GH_TOKEN: "${{ github.token }}", WS: /home/runner/ws, PYTHONUNBUFFERED: "1"}
+    steps:
+      - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" src
+      - run: bash src/practice/setup.sh
+      - run: python3 src/practice/base.py
+      - run: |
+          cd $WS; gh release view practice-disk -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh release create practice-disk -R "$GITHUB_REPOSITORY" --draft --title "Practice disk" --notes "A practice disk for a test. It goes away after it."
+          zstd -q -T0 -3 base.raw -c | split -b 1900M - disk.zst.; ls -la disk.zst.*
+          gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber disk.zst.* base-vars.fd
+      - if: always()
+        run: cd $WS; tar czf shots-base.tgz shots run-*/console.txt run-*/qemu.log; gh release create practice-disk -R "$GITHUB_REPOSITORY" --draft --title "Practice disk" --notes "A practice disk for a test. It goes away after it." 2>/dev/null; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber shots-base.tgz
