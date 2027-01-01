@@ -32,7 +32,7 @@ ANSWER = [("parted .* resizepart", [(r"Yes/No\? ?", "Yes")]),
           ("--resume-only|cryptsetup open", [(r"Enter passphrase for [^:\n]*: ", PASS)]),
           ("systemd-cryptenroll --recovery", [(r"passphrase for[^:]*: ?", PASS)])]
 WANT = [("^sudo -i", "^$"), ("^ls /sys", "efivars"), ("^systemctl mask", "Created symlink"), ("^lsblk -e7", r"nvme0n1p2 +[0-9.]+G (ext4|crypto_LUKS)"),
-        ("^df -h /copy", r"/dev/sd[ab]1 .*/copy"), ("^dd if=/dev/nvme", "256060514304 bytes .* copied"), ("^cmp", "SAME"), ("^e2fsck", "files .* blocks"),
+        ("^df -h /copy", r"/dev/sd[ab]1 .*/copy$"), ("^dd if=/dev/nvme", "256060514304 bytes .* copied"), ("^cmp", "SAME"), ("^e2fsck", "files .* blocks"),
         ("^resize2fs .* 230G", r"is (now|already) 60293120 \(4k\) blocks long"), ("^resize2fs /dev/mapper", "blocks long"), ("^mkfs", "done"), ("reencrypt --encrypt", "Finished"),
         ("^cat ", "nvme0n1p3 /boot ext4 defaults 0 2"), ("^cat ", "cryptroot /dev/nvme0n1p2 none luks"), ("update-initramfs", "Generating"),
         ("grub-install", "No error reported"), ("update-grub", "done$"), ("lsinitrd", "etc/crypttab"), ("^dd if=/copy", "256060514304 bytes .* copied"),
@@ -43,7 +43,7 @@ def fit(s):
 def line(v, cmd, **kw):
     USED.add(cmd)
     if cmd == "sudo -i": return ""                      # this shell is root's already; stick.py types it on the screen
-    real = fit(cmd).replace("sda1", getattr(v, "o", "sda1"))
+    real = fit(cmd).replace("sdX1", getattr(v, "o", "sdX1"))
     ans = next((a for p, a in ANSWER if re.search(p, cmd)), [])
     rc, t = v.do(real, ans + kw.pop("more", []), timeout=1800)
     for p, w in WANT:
@@ -57,6 +57,13 @@ def live(tag, outside):
     for _ in range(40):
         if "running" in v.do("systemctl is-system-running", show=False)[1] or time.time() - v.t0 > 120: break
         time.sleep(3)
+    for _ in range(60):                                  # the installer's window opens by itself, and is closed
+        if "shutdown" in v.do("systemd-inhibit --list --no-pager | grep gnome-session", show=False)[1]: break
+        time.sleep(3)
+    for _ in range(5):
+        time.sleep(4); v.mon("sendkey alt-f4"); time.sleep(4)
+        if "shutdown" not in v.do("systemd-inhibit --list --no-pager | grep gnome-session", show=False)[1]: print(f"the window is closed after {time.time()-v.t0:.0f} s"); break
+    else: raise SystemExit("the installer's window stays open")
     for c in step("1."): t = line(v, c)
     if outside: v.o = re.search(r"(sd[a-z]1) +\S+ (exfat|ntfs|ext4)", t).group(1); print("the outside disk is", v.o)
     return v
@@ -77,7 +84,8 @@ def leave(v, tag):
         if i < 12: v.shot(f"{STORY}-{tag}-{i:02d}")
         if i == 8: v.mon("sendkey ret"); pressed = ", after Enter was pressed at 27 s"
     print(f"=== reboot ended after {time.time()-t:.0f} s{pressed}", flush=True)
-    v.p.wait(5); v.s.close(); v.c = None
+    if v.p.poll() is None: print(v.c.read_nonblocking(4000, 5)); raise SystemExit("FAILED: no restart")
+    v.s.close(); v.c = None
 
 sh("cp --sparse=always base.raw disk.raw; cp base-vars.fd vars.fd"); outside_disk()
 v = live("evening", STORY != "months")

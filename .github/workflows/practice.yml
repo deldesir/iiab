@@ -2,9 +2,9 @@ name: Practice disk
 permissions:
   contents: write
 jobs:
-  restart-open:
+  page-1:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -13,14 +13,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/restart.py open
+    - run: python3 src/practice/frompage.py straight exfat
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-restart-open.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-1.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-restart-open.tgz
-  restart-closed:
+        shots-page-1.tgz
+  page-2:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -29,14 +29,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/restart.py closed
+    - run: python3 src/practice/frompage.py straight ntfs
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-restart-closed.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-2.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-restart-closed.tgz
-  restart-closed-mounts:
+        shots-page-2.tgz
+  page-3:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -45,14 +45,14 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/restart.py closed-mounts
+    - run: python3 src/practice/frompage.py mistakes ext4 40%
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-restart-closed-mounts.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-3.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-restart-closed-mounts.tgz
-  restart-open-mounts:
+        shots-page-3.tgz
+  page-4:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
       WS: /home/runner/ws
@@ -61,11 +61,43 @@ jobs:
     - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
         src
     - run: bash src/practice/setup.sh disk
-    - run: python3 src/practice/restart.py open-mounts
+    - run: python3 src/practice/frompage.py mistakes exfat head:2
     - if: always()
-      run: cd $WS; mkdir -p shots; tar czf shots-restart-open-mounts.tgz shots run-*/console.txt
+      run: cd $WS; mkdir -p shots; tar czf shots-page-4.tgz shots run-*/console.txt
         run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
-        shots-restart-open-mounts.tgz
+        shots-page-4.tgz
+  page-5:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WS: /home/runner/ws
+      PYTHONUNBUFFERED: '1'
+    steps:
+    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
+        src
+    - run: bash src/practice/setup.sh disk
+    - run: python3 src/practice/frompage.py mistakes ntfs 90%
+    - if: always()
+      run: cd $WS; mkdir -p shots; tar czf shots-page-5.tgz shots run-*/console.txt
+        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
+        shots-page-5.tgz
+  months:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WS: /home/runner/ws
+      PYTHONUNBUFFERED: '1'
+    steps:
+    - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY"
+        src
+    - run: bash src/practice/setup.sh disk
+    - run: python3 src/practice/frompage.py months ext4
+    - if: always()
+      run: cd $WS; mkdir -p shots; tar czf shots-months.tgz shots run-*/console.txt
+        run-*/qemu.log; gh release upload practice-disk -R "$GITHUB_REPOSITORY" --clobber
+        shots-months.tgz
 'on':
   push:
     branches:

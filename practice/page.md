@@ -16,8 +16,8 @@ lsblk -e7 -o NAME,SIZE,FSTYPE,MOUNTPOINTS
 ### 2. The full copy, compared
 ```sh
 mkdir /copy
-umount /dev/sda1
-mount /dev/sda1 /copy
+umount /dev/sdX1
+mount /dev/sdX1 /copy
 ```
 ```sh
 df -h /copy
@@ -27,7 +27,7 @@ dd if=/dev/nvme0n1 of=/copy/all.img bs=4M conv=fsync status=progress
 ```
 ```sh
 umount /copy
-mount /dev/sda1 /copy
+mount /dev/sdX1 /copy
 cmp /dev/nvme0n1 /copy/all.img && echo SAME
 ```
 ```sh
@@ -115,8 +115,8 @@ sudo shred -n 1 -u all.img
 ### The way back
 ```sh
 mkdir /copy
-umount /dev/sda1
-mount -o ro /dev/sda1 /copy
+umount /dev/sdX1
+mount -o ro /dev/sdX1 /copy
 ls -l /copy/all.img
 ```
 ```sh
