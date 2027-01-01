@@ -80,12 +80,13 @@ def leave(v, tag):
     v.p.wait(5); v.s.close(); v.c = None
 
 sh("cp --sparse=always base.raw disk.raw; cp base-vars.fd vars.fd"); outside_disk()
-v = live("evening", True)
+v = live("evening", STORY != "months")
 v.do("systemctl suspend; sleep 5; echo still here", want="still here")
-for c in step("2."): line(v, c)
-v.mon("device_del usbout"); time.sleep(3)
+if STORY != "months":
+    for c in step("2."): line(v, c)
+    v.mon("device_del usbout"); time.sleep(3)
 
-if STORY == "straight":
+if STORY != "mistakes":
     for c in step("3."): line(v, c)
     for c in step("4."): t = line(v, c)
     assert "not in progress" in t
@@ -129,6 +130,17 @@ v = start("first", PASS)
 for c in step("6."):
     t = line(v, c)
     if "recovery-key" in c: key = re.search(r"([cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7})", t).group(1)
+if STORY == "months":                                        # the updates of the months after, then two more starts
+    v.do("for i in $(seq 30); do getent hosts archive.ubuntu.com > /dev/null && break; sleep 2; done; df -h /boot; ls -la /boot; dpkg -l | grep -c cryptsetup")
+    v.do("export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a; apt-get -q update 2>&1 | tail -2", timeout=300)
+    v.do("apt-get -qy -o Dpkg::Options::=--force-confold full-upgrade 2>&1 | tail -25", timeout=1500)
+    v.do("apt-get -qy install --reinstall $(dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-[0-9]*' | awk '$2==\"installed\"{print $1}') 2>&1 | tail -25", timeout=1500)
+    v.do("apt-get -qy install linux-image-generic-hwe-26.04 2>&1 | tail -15; apt-get -qy autoremove 2>&1 | tail -4", timeout=1500)
+    v.do("df -h /boot; ls -la /boot; for i in /boot/initrd.img-*; do echo $i; lsinitrd $i | grep -E 'etc/crypttab|systemd-cryptsetup$'; done", want="etc/crypttab")
+    v.off(); v = start("after-updates", PASS); v.do("uname -r")
+    v.do("update-initramfs -u -k all; update-grub", timeout=600); v.off()
+    v = start("after-updates-recovery", key); v.do("uname -r"); v.off()
+    print("\nTHE UPDATES WENT THROUGH"); sys.exit()
 v.off()
 v = start("recovery", key); v.off()
 back = step("The way back")
